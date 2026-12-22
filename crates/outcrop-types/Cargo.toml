@@ -1,0 +1,20 @@
+[package]
+name = "outcrop-types"
+description = "Contract types shared by every crate: ids, coordinates, directions, time, items and errors. No I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+glam.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

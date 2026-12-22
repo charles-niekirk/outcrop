@@ -1,0 +1,100 @@
+//! Every message must survive encoding, or the serialized transport and real networking break.
+
+use std::sync::Arc;
+
+use glam::DVec3;
+use outcrop_protocol::{ClientMsg, MoveInput, PROTOCOL_VERSION, ServerMsg};
+use outcrop_types::{
+    BlockPos, BlockState, ColumnPos, Direction, GameMode, PlayerId, SectionPos, WorldTime,
+};
+use outcrop_world::{Column, Light, LightSection};
+use serde::{Serialize, de::DeserializeOwned};
+
+fn round_trip<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(msg: T) {
+    let bytes = postcard::to_stdvec(&msg).unwrap();
+    assert_eq!(postcard::from_bytes::<T>(&bytes).unwrap(), msg);
+}
+
+fn sample_column() -> Column {
+    let mut column = Column::empty(ColumnPos::new(-3, 9));
+    let origin = column.pos.section(6).origin();
+    for i in 0..32 {
+        column.set(
+            BlockPos::new(origin.x + i, origin.y + i, origin.z),
+            BlockState(i as u16),
+        );
+    }
+    column.heights_mut()[5] = 99;
+    column
+}
+
+#[test]
+fn client_messages() {
+    round_trip(ClientMsg::Hello {
+        protocol: PROTOCOL_VERSION,
+        name: "tester".into(),
+        view_distance: 16,
+    });
+    round_trip(ClientMsg::Move(MoveInput {
+        seq: 9,
+        position: DVec3::new(1.0e6, 70.5, -3.25),
+        velocity: glam::Vec3::new(0.0, -3.0, 1.0),
+        yaw: 1.5,
+        pitch: -0.5,
+        on_ground: true,
+        sneaking: false,
+        flying: false,
+    }));
+    round_trip(ClientMsg::PlaceBlock {
+        seq: 1,
+        against: BlockPos::new(-1, 64, 3),
+        face: Direction::Up,
+        state: BlockState(300),
+    });
+    round_trip(ClientMsg::Goodbye);
+}
+
+#[test]
+fn server_messages() {
+    round_trip(ServerMsg::Welcome {
+        protocol: PROTOCOL_VERSION,
+        player: PlayerId(1),
+        position: DVec3::new(0.5, 80.0, 0.5),
+        yaw: 0.0,
+        pitch: 0.0,
+        time: WorldTime(6_000),
+        game_mode: GameMode::Creative,
+    });
+    round_trip(ServerMsg::ColumnLoaded(Arc::new(sample_column())));
+    round_trip(ServerMsg::BlocksChanged {
+        section: SectionPos::new(1, 2, -3),
+        blocks: vec![(BlockPos::new(4, 5, 6).local(), BlockState(7))],
+    });
+    round_trip(ServerMsg::LightChanged {
+        section: SectionPos::new(1, 2, -3),
+        light: Arc::new(LightSection::uniform(Light::new(3, 12))),
+    });
+    round_trip(ServerMsg::EditResult {
+        seq: 4,
+        accepted: false,
+    });
+}
+
+#[test]
+fn damaged_bytes_are_an_error_not_a_panic() {
+    let bytes = postcard::to_stdvec(&ServerMsg::ColumnLoaded(Arc::new(sample_column()))).unwrap();
+    // Cut the message short, and flip bytes throughout it.
+    for len in (0..bytes.len()).step_by(997) {
+        assert!(postcard::from_bytes::<ServerMsg>(&bytes[..len]).is_err());
+    }
+    for i in (0..bytes.len()).step_by(997) {
+        let mut damaged = bytes.clone();
+        damaged[i] ^= 0xFF;
+        if let Ok(ServerMsg::ColumnLoaded(column)) = postcard::from_bytes(&damaged) {
+            // Whatever decoded must still be safe to read everywhere.
+            let origin = column.pos.section(6).origin();
+            let _ = column.get(origin);
+            let _ = column.height(origin.x, origin.z);
+        }
+    }
+}

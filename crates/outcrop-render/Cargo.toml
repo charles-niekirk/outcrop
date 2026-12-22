@@ -1,0 +1,20 @@
+[package]
+name = "outcrop-render"
+description = "The wgpu renderer, with an offscreen target for tests and screenshots."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+wgpu.workspace = true
+bytemuck.workspace = true
+png.workspace = true
+pollster.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

@@ -1,0 +1,11 @@
+/target/
+**/target/
+.DS_Store
+/out/
+/worlds/
+/dist/
+*.profraw
+.env
+.env.*
+.claude/settings.local.json
+.claude/worktrees/

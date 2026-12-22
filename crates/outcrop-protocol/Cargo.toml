@@ -1,0 +1,21 @@
+[package]
+name = "outcrop-protocol"
+description = "Contract between client and server: messages, transports, storage and generation traits."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+outcrop-types.workspace = true
+outcrop-world.workspace = true
+glam.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+postcard.workspace = true

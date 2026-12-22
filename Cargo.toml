@@ -1,0 +1,108 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "app/outcrop", "xtask"]
+default-members = ["app/outcrop"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/charles-niekirk/outcrop"
+publish = false
+
+# Every shared dependency is declared once here. A crate opts in with
+# `dep.workspace = true` in the PR that first uses it.
+[workspace.dependencies]
+outcrop-types = { path = "crates/outcrop-types" }
+outcrop-world = { path = "crates/outcrop-world" }
+outcrop-protocol = { path = "crates/outcrop-protocol" }
+outcrop-jobs = { path = "crates/outcrop-jobs" }
+outcrop-content = { path = "crates/outcrop-content" }
+outcrop-physics = { path = "crates/outcrop-physics" }
+outcrop-worldgen = { path = "crates/outcrop-worldgen" }
+outcrop-sim = { path = "crates/outcrop-sim" }
+outcrop-save = { path = "crates/outcrop-save" }
+outcrop-mesh = { path = "crates/outcrop-mesh" }
+outcrop-render = { path = "crates/outcrop-render" }
+outcrop-ui = { path = "crates/outcrop-ui" }
+outcrop-audio = { path = "crates/outcrop-audio" }
+outcrop-client = { path = "crates/outcrop-client" }
+
+# Graphics and windowing. wgpu stays on 30 until egui-wgpu supports 31 (ADR 0002).
+# Bumping any of these is always its own PR.
+wgpu = "=30.0.2"
+winit = "=0.30.13"
+egui = "=0.38.1"
+egui-wgpu = "=0.38.1"
+egui-winit = { version = "=0.38.1", default-features = false }
+bytemuck = { version = "1.25", features = ["derive"] }
+glam = { version = "0.34", features = ["serde"] }
+pollster = "1.0"
+png = "0.18"
+
+# Simulation, storage and data
+bevy_ecs = { version = "=0.20.1", default-features = false, features = ["std"] }
+redb = "5.0"
+zstd = "0.14"
+serde = { version = "1.0", features = ["derive", "rc"] }
+ron = "0.12"
+postcard = { version = "1.1", default-features = false, features = ["use-std"] }
+libm = "0.2"
+rustc-hash = "2.1"
+smallvec = "1.15"
+crossbeam-channel = "0.5"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+
+# Audio and input devices
+kira = "0.12"
+gilrs = "0.11"
+
+# Errors, logging, CLI
+thiserror = "2.0"
+anyhow = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+clap = { version = "4.6", features = ["derive"] }
+
+# Tests and benches
+proptest = "1.12"
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+tempfile = "3.27"
+
+[workspace.lints.rust]
+# A crate that needs unsafe opts in per item with #[allow(unsafe_code)] and a SAFETY comment.
+unsafe_code = "deny"
+
+[workspace.lints.cargo]
+# Dependencies are declared ahead of use so that parallel PRs do not collide in this file.
+unused_workspace_dependencies = "allow"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+undocumented_unsafe_blocks = "warn"
+
+# Unoptimised voxel code is unplayable, so even dev builds optimise.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+debug = "line-tables-only"
+
+# Shipping builds (PR-605).
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+debug = false
+strip = "symbols"
