@@ -14,7 +14,7 @@ One **orchestrator** session coordinates self-contained PRs built by **worker** 
 2. The worker implements, tests, runs `cargo xtask check`, pushes and opens the PR.
 3. When CI is green, spawn a reviewer. Send findings to the **same** worker. Do not poll CI in a loop: use the PR tools.
 4. After 3 failed rounds, restart an S PR on Opus. For an O PR, stop and ask the owner.
-5. Re-run the brief's acceptance checks on the branch yourself. Look at attached images yourself.
+5. Re-run `cargo xtask check` and the brief's acceptance checks on the branch yourself, on the Mac: CI does not require macOS. Look at attached images yourself.
 6. `gh pr merge <n> --squash --delete-branch`, mark it `merged` in `ROADMAP.md` (batched into the next docs PR), remove the worktree and local branch, and tell running workers to rebase.
 
 ### Worker prompt
@@ -61,7 +61,7 @@ Read the briefs of the phase against the code as it now is. Fix names and signat
 
 ## CI
 
-Required on `main`: `check (macos-15)`, `check (ubuntu-24.04)`, `check (windows-2025)`, `fmt and licences`. Golden images are compared on Ubuntu only. To update one, run the test with `OUTCROP_GOLDEN=update` and look at the image; if Ubuntu still differs, take its version from the `golden-ubuntu-24.04` artifact and look at that.
+Required on `main`: `check (ubuntu-24.04)`, `check (windows-2025)`, `fmt and licences`. **macOS is not required**, because hosted runners can take very long to become free. Workers run on a Mac, so `cargo xtask check` covers it before each push, and the orchestrator repeats it before merging. The separate `macOS` workflow runs on `main` for information; never wait for it, but look into a failure. Golden images are compared on Ubuntu only. To update one, run the test with `OUTCROP_GOLDEN=update` and look at the image; if Ubuntu still differs, take its version from the `golden-ubuntu-24.04` artifact and look at that.
 
 ## Safety
 

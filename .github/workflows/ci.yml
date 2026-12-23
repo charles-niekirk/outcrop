@@ -27,7 +27,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, ubuntu-24.04, windows-2025]
+        # macOS has its own workflow, so that waiting for a runner never holds this one up.
+        os: [ubuntu-24.04, windows-2025]
     steps:
       - uses: actions/checkout@v7
       - name: Install Linux libraries and Mesa's software Vulkan driver
@@ -47,6 +48,9 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: test
         run: cargo test --workspace --locked
+      # Also puts the name of the graphics driver in the log.
+      - name: The game renders without a window
+        run: cargo run --locked -p outcrop -- --headless --screenshot out/smoke.png
       - name: Upload images that differ
         if: failure()
         uses: actions/upload-artifact@v4
