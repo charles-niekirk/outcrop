@@ -124,12 +124,20 @@ pub fn gravel() -> Canvas {
 /// Smooth, cool grey with a few shallow thumb marks.
 pub fn clay() -> Canvas {
     let shades = ramp(hex(0x9C_9EAB), 9);
+    // Fine noise on top of the broad, so that the tones meet raggedly and no patch has a
+    // straight edge to line up with its neighbours in the next block.
     let bands = noise::bands(
         71,
-        |x, y| 2 * noise::value(72, x, y, 8, 4) + noise::value(73, x, y, 4, 2),
-        &[14, 72, 14],
+        |x, y| {
+            noise::value(72, x, y, 8, 4)
+                + noise::value(73, x, y, 4, 2)
+                + noise::value(74, x, y, 2, 2)
+        },
+        &[10, 76, 14],
     );
-    let mut canvas = Canvas::from_fn(|x, y| opaque(shades[1 + bands.at(x, y)]));
+    // The darker tone is only half a step from the body.
+    let tones = [shade(hex(0x9C_9EAB), -1, 5), shades[2], shades[3]];
+    let mut canvas = Canvas::from_fn(|x, y| opaque(tones[bands.at(x, y)]));
     // Dimples of different lengths, each with a lit lip.
     for (x, y, length) in [(2, 3, 3), (11, 7, 2), (5, 12, 2)] {
         for dx in 0..length {

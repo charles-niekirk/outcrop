@@ -263,3 +263,22 @@ impl Image {
         Ok(bytes)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Both sides of the tint mask, with the colours worked out by hand.
+    #[test]
+    fn the_tint_mask_tints_where_alpha_is_full_and_nowhere_else() {
+        let grass = Look {
+            layer: RenderLayer::Opaque,
+            tint: Tint::Grass,
+        };
+        // Grey 200 times (142, 181, 87) / 255.
+        let tinted = grass.shade([200, 200, 200, 255], BACKGROUND);
+        assert_eq!(tinted, [111, 142, 68]);
+        let untinted = grass.shade([124, 85, 58, 0], BACKGROUND);
+        assert_eq!(untinted, [124, 85, 58]);
+    }
+}

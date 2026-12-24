@@ -2,7 +2,7 @@
 
 use super::canvas::{Canvas, opaque};
 use super::noise::{self, hash};
-use super::palette::{hex, ramp};
+use super::palette::{hex, ramp, shade};
 
 const BARK: u32 = 0x66_4A34;
 
@@ -65,37 +65,67 @@ pub fn log_top() -> Canvas {
     })
 }
 
-/// Four boards with staggered butt joints and nail heads.
+/// Three boards of unequal width: one butted and pegged, one spliced on the slant, one with a
+/// knot. The grain wanders from line to line.
 pub fn planks() -> Canvas {
-    /// Where each board ends, from the top one down.
-    const JOINT: [i32; 4] = [11, 3, 14, 7];
+    /// The first row of each board, its rows without the gap below, and its tone.
+    const BOARDS: [(i32, i32, usize); 3] = [(0, 4, 2), (5, 5, 1), (11, 4, 2)];
+    /// Runs of grain: where each starts, its length, and whether it is darker or lighter.
+    const GRAIN: [(i32, i32, i32, i32); 15] = [
+        (1, 1, 5, -1),
+        (6, 2, 4, -1),
+        (13, 3, 6, -1),
+        (3, 3, 3, 1),
+        (7, 6, 7, -1),
+        (14, 7, 4, -1),
+        (6, 8, 5, -1),
+        (11, 9, 3, -1),
+        (9, 7, 3, 1),
+        (0, 9, 3, 1),
+        (6, 11, 6, -1),
+        (13, 12, 3, -1),
+        (0, 13, 6, -1),
+        (7, 14, 5, -1),
+        (2, 11, 3, 1),
+    ];
     let shades = ramp(hex(0xB0_8350), 12);
-    let seam = hex(0x66_4530);
-    let mut canvas = Canvas::from_fn(|x, y| {
-        if y % 4 == 3 {
-            return opaque(seam);
+    let gap = hex(0x66_4530);
+    let mut canvas = Canvas::filled(opaque(gap));
+    for (top, rows, tone) in BOARDS {
+        for y in top..top + rows {
+            for x in 0..16 {
+                canvas.put(x, y, shades[tone]);
+            }
         }
-        let board = y / 4;
-        let mut level: i32 = if board % 2 == 0 { 2 } else { 1 };
-        if y % 4 == 0 {
-            level += 1;
+    }
+    for (x, y, length, step) in GRAIN {
+        for x in x..x + length {
+            let [r, g, b, _] = canvas.get(x, y);
+            canvas.put(x, y, shade([r, g, b], step, 12));
         }
-        // Grain: short runs along the board.
-        match hash(94, (x + 3 * board) / 4, y) % 5 {
-            0 => level -= 1,
-            1 if hash(95, x, y).is_multiple_of(2) => level += 1,
-            _ => {}
-        }
-        opaque(shades[level.clamp(0, 4) as usize])
-    });
-    for (joint, board) in JOINT.into_iter().zip(0..) {
-        let top = board * 4;
-        for y in top..top + 3 {
-            canvas.put(joint, y, seam);
-            canvas.put(joint + 1, y, shades[3]);
-        }
-        canvas.put(joint - 2, top + 1, shades[0]);
-        canvas.put(joint + 3, top + 1, shades[0]);
+    }
+
+    // The butt joint of the top board, with a peg on either side.
+    for y in 0..4 {
+        canvas.put(12, y, gap);
+        canvas.put(13, y, shades[3]);
+    }
+    for x in [10, 14] {
+        canvas.put(x, 2, shades[0]);
+        canvas.put(x, 1, shades[4]);
+    }
+    // The splice of the middle board.
+    for (x, y) in [(2, 5), (3, 6), (3, 7), (4, 8), (5, 9)] {
+        canvas.put(x, y, gap);
+        canvas.put(x + 1, y, shades[3]);
+    }
+    // The knot of the lower board.
+    for (x, y) in [(9, 12), (10, 12), (9, 13), (10, 13)] {
+        canvas.put(x, y, shades[0]);
+    }
+    canvas.put(9, 12, gap);
+    for (x, y) in [(8, 12), (8, 13), (11, 12), (11, 13)] {
+        canvas.put(x, y, shades[1]);
     }
     canvas
 }

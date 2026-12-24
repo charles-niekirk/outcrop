@@ -129,13 +129,28 @@ fn grass_block_takes_its_tint_where_it_should() {
     }
 }
 
+/// Noise tiles only if nothing jumps at the edge, so no step, the one from pixel 15 to pixel 16
+/// included, may be steeper than a lattice cell can be: smoothstep climbs at most 1.5 times as
+/// fast as a straight line from 0 to 255 over one cell.
 #[test]
-fn noise_repeats_every_16_pixels() {
-    for (cell_w, cell_h) in [(1, 1), (2, 2), (4, 2), (8, 4), (16, 16)] {
-        for (x, y) in canvas::points() {
-            let here = noise::value(7, x, y, cell_w, cell_h);
-            assert_eq!(here, noise::value(7, x + 16, y - 16, cell_w, cell_h));
-            assert!((0..=255).contains(&here));
+fn noise_has_no_seam_across_the_edges() {
+    /// What rounding in the fixed point can add.
+    const SLACK: i32 = 3;
+    for cell in [2, 4, 8, 16] {
+        let steepest = 255 * 3 / (2 * cell) + SLACK;
+        for seed in 0..32 {
+            for (along, across) in canvas::points() {
+                let x_step = noise::value(seed, along + 1, across, cell, 4)
+                    - noise::value(seed, along, across, cell, 4);
+                let y_step = noise::value(seed, across, along + 1, 4, cell)
+                    - noise::value(seed, across, along, 4, cell);
+                for (axis, step) in [("x", x_step), ("y", y_step)] {
+                    assert!(
+                        step.abs() <= steepest,
+                        "{axis} from {along}: a step of {step} with cells of {cell}, seed {seed}"
+                    );
+                }
+            }
         }
     }
 }

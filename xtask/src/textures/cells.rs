@@ -50,3 +50,33 @@ impl Cells {
         self.at(x + 1, y) != own || self.at(x, y + 1) != own
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The plain way to find the nearest point on a torus: lay copies of the points all around
+    /// the tile and search the nine of them.
+    #[test]
+    fn cells_agree_with_a_search_over_nine_copies() {
+        for (seed, columns, rows, jitter) in [(21, 3, 3, 26), (35, 5, 5, 30), (65, 4, 4, 18)] {
+            let cells = Cells::new(seed, columns, rows, jitter);
+            // One pixel beyond each edge too, as `seam` looks there.
+            for y in -1..=SIZE {
+                for x in -1..=SIZE {
+                    let centre = |v: i32| v.rem_euclid(SIZE) * UNIT + UNIT / 2;
+                    let (px, py) = (centre(x), centre(y));
+                    let distance = |&(cx, cy): &(i32, i32)| {
+                        [-SPAN, 0, SPAN]
+                            .into_iter()
+                            .flat_map(|sx| [-SPAN, 0, SPAN].map(|sy| (cx + sx - px, cy + sy - py)))
+                            .map(|(dx, dy)| dx * dx + dy * dy)
+                            .min()
+                    };
+                    let nearest = (0..cells.0.len()).min_by_key(|&i| distance(&cells.0[i]));
+                    assert_eq!(Some(cells.at(x, y)), nearest, "({x}, {y}), seed {seed}");
+                }
+            }
+        }
+    }
+}
