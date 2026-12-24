@@ -1,0 +1,65 @@
+use std::sync::Arc;
+
+use outcrop_types::{MIN_SECTION_Y, SECTIONS_PER_COLUMN, SectionPos};
+use outcrop_world::{LightSection, Section};
+
+/// A snapshot of a section and the 26 around it: all that its mesh depends on.
+///
+/// Holding one keeps the sections alive but blocks nobody, since edits copy them.
+#[derive(Clone, Debug)]
+pub struct Neighbourhood {
+    pos: SectionPos,
+    /// In `y`, `z`, `x` order, like the voxels in a section.
+    sections: [Option<(Arc<Section>, Arc<LightSection>)>; 27],
+}
+
+/// One of the 27 places.
+pub(crate) enum Place<'a> {
+    Loaded(&'a Section, &'a LightSection),
+    /// Above the world: air in full sky light.
+    Sky,
+    /// Not known, or below the world. Counts as solid, so no faces are made that would vanish as
+    /// soon as the section arrives.
+    Solid,
+}
+
+impl Neighbourhood {
+    /// Asks `section` for each of the 27 places. Those it does not have count as open air in full
+    /// sky light above the world, and as solid elsewhere.
+    pub fn gather(
+        pos: SectionPos,
+        mut section: impl FnMut(SectionPos) -> Option<(Arc<Section>, Arc<LightSection>)>,
+    ) -> Self {
+        let sections = std::array::from_fn(|i| {
+            let [dx, dy, dz] = offset(i);
+            section(SectionPos::new(pos.x + dx, pos.y + dy, pos.z + dz))
+        });
+        Self { pos, sections }
+    }
+
+    /// The section to mesh.
+    pub const fn pos(&self) -> SectionPos {
+        self.pos
+    }
+
+    /// Each of `dx`, `dy` and `dz` is -1, 0 or 1.
+    pub(crate) fn place(&self, [dx, dy, dz]: [i32; 3]) -> Place<'_> {
+        let index = (dy + 1) * 9 + (dz + 1) * 3 + (dx + 1);
+        match &self.sections[index as usize] {
+            Some((section, light)) => Place::Loaded(section, light),
+            None if self.pos.y + dy >= MIN_SECTION_Y + SECTIONS_PER_COLUMN as i32 => Place::Sky,
+            None => Place::Solid,
+        }
+    }
+
+    /// The places around the middle one.
+    pub(crate) fn around() -> impl Iterator<Item = [i32; 3]> {
+        (0..27).map(offset).filter(|&offset| offset != [0; 3])
+    }
+}
+
+/// `dx`, `dy`, `dz` of a place.
+fn offset(index: usize) -> [i32; 3] {
+    let i = index as i32;
+    [i % 3 - 1, i / 9 - 1, i / 3 % 3 - 1]
+}

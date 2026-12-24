@@ -1812,6 +1812,15 @@ version = "0.0.1"
 [[package]]
 name = "outcrop-mesh"
 version = "0.0.1"
+dependencies = [
+ "bytemuck",
+ "criterion",
+ "outcrop-content",
+ "outcrop-types",
+ "outcrop-world",
+ "proptest",
+ "tempfile",
+]
 
 [[package]]
 name = "outcrop-physics"
