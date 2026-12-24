@@ -15,7 +15,7 @@ One **orchestrator** session coordinates self-contained PRs built by **worker** 
 3. When CI is green, spawn a reviewer. Send findings to the **same** worker. Do not poll CI in a loop: use the PR tools.
 4. After 3 failed rounds, restart an S PR on Opus. For an O PR, stop and ask the owner.
 5. Re-run `cargo xtask check` and the brief's acceptance checks on the branch yourself, on the Mac: CI does not require macOS. Look at attached images yourself.
-6. `gh pr merge <n> --squash --delete-branch`, mark it `merged` in `ROADMAP.md` (batched into the next docs PR), remove the worktree and local branch, and tell running workers to rebase.
+6. `gh pr merge <n> --squash --delete-branch`, mark it `merged` in `ROADMAP.md` (batched into the next docs PR), and tell running workers to rebase. **Right after each merge, not at the gate:** confirm the PR shows as merged and the worktree has no uncommitted work, then delete the worker's session together with its worktree, `target/` and local branches, and check with `git worktree list` that they are gone. Rust build caches fill the disk quickly. Never delete a session whose PR is still open.
 
 ### Worker prompt
 
@@ -43,6 +43,7 @@ Report findings by severity with file:line and a concrete failure scenario. No s
 - Every path has one owner at a time. Briefs list them.
 - `outcrop-types` and `outcrop-protocol` change by addition only.
 - Block behaviours, screens, passes and sim systems are one module each, registered with one line.
+- `PROTOCOL_VERSION` stays at 1 until the first release: no older peer or save exists before that.
 - `Cargo.lock`: on conflict take `main`'s copy, run `cargo build`, commit. Never merge it by hand.
 - Ideas outside a brief go to `docs/BACKLOG.md`.
 
@@ -74,7 +75,7 @@ Required on `main`: `check (ubuntu-24.04)`, `check (windows-2025)`, `fmt and lic
 | Phase | State | Tag |
 | --- | --- | --- |
 | 0 Bootstrap | done | `phase-0` |
-| 1 Fly through an endless world | not started | |
+| 1 Fly through an endless world | in progress | |
 | 2 Touch the world | not started | |
 | 3 A world worth exploring | not started | |
 | 4 Survive | not started | |

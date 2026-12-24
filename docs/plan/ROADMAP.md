@@ -8,12 +8,12 @@ Outcrop v0.1.0 in six phases after the bootstrap. Each PR has a brief in [`prs/`
 
 | PR | Scope | Depends | Model | Status |
 | --- | --- | --- | --- | --- |
-| [101](prs/PR-101.md) | Bit-packed sections, heightmaps, raycast | P0 | **O** | |
-| [102](prs/PR-102.md) | Content packs and registries | P0 | **S** | |
-| [103](prs/PR-103.md) | Renderer foundation | P0 | **O** | |
-| [104](prs/PR-104.md) | Procedural texture painter | P0 | **S** | |
-| [105](prs/PR-105.md) | Binary greedy mesher | 101, 102 | **O** | |
-| [106](prs/PR-106.md) | Deterministic terrain | 101, 102 | **O** | |
+| [101](prs/PR-101.md) | Bit-packed sections, heightmaps, raycast | P0 | **O** | merged |
+| [102](prs/PR-102.md) | Content packs and registries | P0 | **S** | merged |
+| [103](prs/PR-103.md) | Renderer foundation | P0 | **O** | merged |
+| [104](prs/PR-104.md) | Procedural texture painter | P0 | **S** | merged |
+| [105](prs/PR-105.md) | Binary greedy mesher | 101, 102 | **O** | merged |
+| [106](prs/PR-106.md) | Deterministic terrain | 101, 102 | **O** | merged |
 | [107](prs/PR-107.md) | Terrain renderer | 103, 104, 105 | **O** | |
 | [108](prs/PR-108.md) | Server thread, transports and job pool | 101, 106 | **O** | |
 | [109](prs/PR-109.md) | Playable client: fly around | 107, 108 | **O** | |
