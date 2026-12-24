@@ -1,0 +1,15 @@
+{
+    "log": (
+        properties: [Axis],
+        textures: ["block/log_top", "block/log_top", "block/log_side"],
+        hardness: 3.0,
+        material: Wood,
+    ),
+    "leaves": (
+        render: Cutout,
+        light_filter: 1,
+        tint: Foliage,
+        hardness: 0.3,
+        material: Leaves,
+    ),
+}

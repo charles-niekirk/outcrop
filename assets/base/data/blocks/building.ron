@@ -1,0 +1,5 @@
+{
+    "planks": (hardness: 2.5, material: Wood),
+    "bricks": (hardness: 4.5),
+    "glass": (render: Translucent, hardness: 0.4, material: Glass),
+}

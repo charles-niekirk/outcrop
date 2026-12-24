@@ -1,0 +1,265 @@
+//! The shipped pack in `assets/base`.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use outcrop_content::{Content, RenderLayer, Shape, Tint};
+use outcrop_types::{BlockId, BlockState, Direction, ItemId};
+
+fn base() -> Arc<Content> {
+    let pack = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/base"));
+    Content::load(&[pack]).expect("the base pack loads")
+}
+
+const BLOCKS: [&str; 20] = [
+    "air",
+    "stone",
+    "cobble",
+    "dirt",
+    "grass_block",
+    "sand",
+    "sandstone",
+    "gravel",
+    "clay",
+    "bedrock",
+    "log",
+    "leaves",
+    "planks",
+    "bricks",
+    "glass",
+    "ice",
+    "snow_block",
+    "water",
+    "coal_ore",
+    "iron_ore",
+];
+
+fn textures_of<'a>(content: &'a Content, state: &str) -> [&'a str; 6] {
+    let state = content.blocks.state(state).expect(state);
+    content
+        .blocks
+        .props(state)
+        .textures
+        .map(|id| content.textures()[id.index()].as_str())
+}
+
+#[test]
+fn holds_the_first_blocks() {
+    let content = base();
+    for name in BLOCKS {
+        assert!(content.blocks.state(name).is_some(), "{name}");
+    }
+    // 19 blocks of one state and the log of three.
+    assert_eq!(content.blocks.len(), 22);
+    assert_eq!(content.blocks.state("air"), Some(BlockState::AIR));
+}
+
+#[test]
+fn blocks_are_numbered_by_name_after_air() {
+    let content = base();
+    let mut sorted = BLOCKS[1..].to_vec();
+    sorted.sort_unstable();
+    let states: Vec<_> = sorted
+        .iter()
+        .map(|name| content.blocks.state(name).unwrap())
+        .collect();
+    assert!(states.is_sorted());
+    for (i, &state) in states.iter().enumerate() {
+        let id = BlockId(i as u16 + 1);
+        assert_eq!(content.blocks.block_of(state), id);
+        assert_eq!(content.blocks.default_state(id), state);
+    }
+}
+
+#[test]
+fn two_loads_are_identical() {
+    let (a, b) = (base(), base());
+    assert_eq!(a.textures(), b.textures());
+    assert_eq!(a.blocks.len(), b.blocks.len());
+    for i in 0..a.blocks.len() {
+        let state = BlockState(i as u16);
+        assert_eq!(a.blocks.name(state), b.blocks.name(state));
+        assert_eq!(a.blocks.props(state), b.blocks.props(state));
+    }
+    assert_eq!(a.items.len(), b.items.len());
+    for i in 0..a.items.len() {
+        let item = ItemId(i as u16);
+        assert_eq!(a.items.name(item), b.items.name(item));
+        assert_eq!(a.items.get(item), b.items.get(item));
+    }
+}
+
+#[test]
+fn every_state_round_trips_through_its_name() {
+    let content = base();
+    for i in 0..content.blocks.len() {
+        let state = BlockState(i as u16);
+        let name = content.blocks.name(state);
+        assert_eq!(content.blocks.state(&name), Some(state), "{name}");
+    }
+}
+
+#[test]
+fn state_strings() {
+    let blocks = &base().blocks;
+    let log = blocks.state("log").unwrap();
+    assert_eq!(blocks.name(log), "log[axis=y]");
+    assert_eq!(blocks.state("log[axis=y]"), Some(log));
+    let across = blocks.state("log[axis=x]").unwrap();
+    assert_ne!(across, log);
+    assert_eq!(blocks.block_of(across), blocks.block_of(log));
+    assert_eq!(blocks.name(blocks.state("stone").unwrap()), "stone");
+    for wrong in [
+        "",
+        "Stone",
+        "nothing",
+        "stone[axis=x]",
+        "stone[]",
+        "log[",
+        "log[]",
+        "log[axis]",
+        "log[axis=w]",
+        "log[facing=x]",
+        "log[axis=x]y",
+        "log[axis=x,axis=x]",
+        "log[axis=x,]",
+    ] {
+        assert_eq!(blocks.state(wrong), None, "{wrong}");
+    }
+}
+
+#[test]
+fn foreign_ids_read_as_air() {
+    let content = base();
+    let blocks = &content.blocks;
+    for state in [BlockState(blocks.len() as u16), BlockState(u16::MAX)] {
+        assert_eq!(blocks.props(state), blocks.props(BlockState::AIR));
+        assert_eq!(blocks.block_of(state), BlockId::AIR);
+        assert_eq!(blocks.name(state), "air");
+    }
+    assert_eq!(blocks.default_state(BlockId(u16::MAX)), BlockState::AIR);
+    assert_eq!(content.items.get(ItemId(u16::MAX)), None);
+    assert_eq!(content.items.name(ItemId(u16::MAX)), None);
+}
+
+#[test]
+fn properties() {
+    let content = base();
+    let props = |name: &str| *content.blocks.props(content.blocks.state(name).unwrap());
+
+    let air = props("air");
+    assert_eq!(air.shape, Shape::None);
+    assert!(!air.occludes && !air.collision && air.replaceable);
+    assert_eq!(air.light_filter, 0);
+
+    let stone = props("stone");
+    assert_eq!(stone.shape, Shape::Cube);
+    assert!(stone.occludes && stone.collision && !stone.replaceable);
+    assert_eq!(stone.light_filter, 15);
+
+    let water = props("water");
+    assert_eq!(water.shape, Shape::Fluid);
+    assert_eq!(water.render, RenderLayer::Translucent);
+    assert_eq!(water.tint, Tint::Water);
+    assert!(!water.occludes && !water.collision && water.replaceable);
+    assert_eq!(water.light_filter, 2);
+
+    let leaves = props("leaves");
+    assert_eq!(leaves.render, RenderLayer::Cutout);
+    assert_eq!(leaves.tint, Tint::Foliage);
+    assert!(!leaves.occludes && leaves.collision);
+
+    for glass in ["glass", "ice"] {
+        assert_eq!(props(glass).render, RenderLayer::Translucent);
+        assert!(!props(glass).occludes && props(glass).collision);
+    }
+    assert_eq!(props("grass_block").tint, Tint::Grass);
+    assert!(props("bedrock").hardness.is_infinite());
+}
+
+#[test]
+fn textures() {
+    let content = base();
+    assert!(content.textures().is_sorted());
+    assert!(content.textures().windows(2).all(|w| w[0] != w[1]));
+    // The painter (PR-104) draws exactly these.
+    assert_eq!(
+        content.textures(),
+        [
+            "bedrock",
+            "bricks",
+            "clay",
+            "coal_ore",
+            "cobble",
+            "dirt",
+            "glass",
+            "grass_block_side",
+            "grass_block_top",
+            "gravel",
+            "ice",
+            "iron_ore",
+            "leaves",
+            "log_side",
+            "log_top",
+            "planks",
+            "sand",
+            "sandstone",
+            "snow_block",
+            "stone",
+            "water",
+        ]
+        .map(|name| format!("block/{name}"))
+    );
+
+    assert_eq!(textures_of(&content, "stone"), ["block/stone"; 6]);
+
+    let grass = textures_of(&content, "grass_block");
+    assert_eq!(grass[Direction::Up.index()], "block/grass_block_top");
+    assert_eq!(grass[Direction::Down.index()], "block/dirt");
+    for side in [
+        Direction::North,
+        Direction::South,
+        Direction::West,
+        Direction::East,
+    ] {
+        assert_eq!(grass[side.index()], "block/grass_block_side");
+    }
+}
+
+#[test]
+fn log_textures_turn_with_the_axis() {
+    let content = base();
+    for (state, ends) in [
+        ("log[axis=y]", [Direction::Down, Direction::Up]),
+        ("log[axis=x]", [Direction::West, Direction::East]),
+        ("log[axis=z]", [Direction::North, Direction::South]),
+    ] {
+        let faces = textures_of(&content, state);
+        for face in Direction::ALL {
+            let expected = if ends.contains(&face) {
+                "block/log_top"
+            } else {
+                "block/log_side"
+            };
+            assert_eq!(faces[face.index()], expected, "{state} {face:?}");
+        }
+    }
+}
+
+#[test]
+fn items_place_their_blocks() {
+    let content = base();
+    for name in BLOCKS {
+        let item = content.items.id(name);
+        if name == "air" || name == "water" {
+            assert_eq!(item, None, "{name}");
+            continue;
+        }
+        let item = item.expect(name);
+        assert_eq!(content.items.name(item), Some(name));
+        let props = content.items.get(item).unwrap();
+        assert_eq!(props.places, content.blocks.state(name));
+        assert_eq!(props.max_stack.get(), 64);
+    }
+    assert_eq!(content.items.len(), 18);
+}
