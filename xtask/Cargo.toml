@@ -14,3 +14,9 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+outcrop-content.workspace = true
+outcrop-types.workspace = true
+png.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

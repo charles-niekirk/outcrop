@@ -1,0 +1,186 @@
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::Cursor;
+
+use outcrop_content::{Content, RenderLayer, Tint};
+use outcrop_types::BlockState;
+
+use super::*;
+
+fn content() -> std::sync::Arc<Content> {
+    Content::load(&[base_pack()]).expect("the base pack loads")
+}
+
+fn painted(name: &str) -> Canvas {
+    let (_, paint) = PAINTERS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .unwrap_or_else(|| panic!("nothing paints {name}"));
+    paint()
+}
+
+fn pixels(canvas: &Canvas) -> impl Iterator<Item = canvas::Rgba> {
+    canvas::points().map(move |(x, y)| canvas.get(x, y))
+}
+
+fn is_grey([r, g, b, _]: canvas::Rgba) -> bool {
+    r == g && g == b
+}
+
+/// The acceptance check of the brief: `cargo xtask textures --check` passes twice in a row. On
+/// CI this also shows that other systems paint the same bytes.
+#[test]
+fn files_on_disk_are_what_the_painter_makes() {
+    let folder = base_pack().join("textures");
+    check(&folder).expect("first check");
+    check(&folder).expect("second check");
+}
+
+#[test]
+fn painted_textures_are_exactly_those_the_content_names() {
+    let content = content();
+    let named: BTreeSet<&str> = content.textures().iter().map(String::as_str).collect();
+    let painters: BTreeSet<&str> = PAINTERS.iter().map(|&(name, _)| name).collect();
+    assert_eq!(painters, named);
+    assert_eq!(painters.len(), PAINTERS.len(), "a name is listed twice");
+
+    let folder = base_pack().join("textures");
+    let on_disk: BTreeSet<PathBuf> = files(&folder).unwrap().into_iter().collect();
+    let wanted: BTreeSet<PathBuf> = named.iter().map(|name| file(&folder, name)).collect();
+    assert_eq!(on_disk, wanted);
+}
+
+#[test]
+fn files_decode_to_the_painted_pixels_as_16x16_rgba() {
+    for (name, canvas) in paint_all() {
+        let decoder = png::Decoder::new(Cursor::new(encode(&canvas).unwrap()));
+        let mut reader = decoder.read_info().unwrap();
+        let mut bytes = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut bytes).unwrap();
+        assert_eq!((info.width, info.height), (16, 16), "{name}");
+        assert_eq!(info.color_type, png::ColorType::Rgba, "{name}");
+        assert_eq!(info.bit_depth, png::BitDepth::Eight, "{name}");
+        assert_eq!(bytes, canvas.bytes(), "{name}");
+    }
+}
+
+/// The rules of `docs/content.md` for alpha and tinting, applied to whatever uses each texture.
+#[test]
+fn alpha_and_grey_follow_how_each_texture_is_drawn() {
+    let content = content();
+    let states = (1..content.blocks.len()).map(|state| BlockState(state as u16));
+    let mut tint_masked = BTreeSet::new();
+    let mut uses = Vec::new();
+    for state in states {
+        let props = content.blocks.props(state);
+        for id in props.textures {
+            let name = content.textures()[id.index()].as_str();
+            if props.render == RenderLayer::Opaque && props.tint != Tint::None {
+                tint_masked.insert(name);
+            }
+            uses.push((name, props.render, props.tint));
+        }
+    }
+
+    for (name, layer, tint) in uses {
+        let canvas = painted(name);
+        match layer {
+            RenderLayer::Opaque if tint_masked.contains(name) => {
+                assert!(
+                    pixels(&canvas).all(|p| p[3] == 0 || (p[3] == 255 && is_grey(p))),
+                    "{name}: a tint mask is 0, or 255 over grey"
+                );
+            }
+            RenderLayer::Opaque => {
+                assert!(pixels(&canvas).all(|p| p[3] == 255), "{name}");
+            }
+            RenderLayer::Cutout => {
+                assert!(pixels(&canvas).all(|p| matches!(p[3], 0 | 255)), "{name}");
+                assert!(pixels(&canvas).any(|p| p[3] == 0), "{name} has no holes");
+            }
+            RenderLayer::Translucent => {
+                assert!(pixels(&canvas).all(|p| p[3] > 0), "{name}");
+                assert!(pixels(&canvas).any(|p| p[3] < 255), "{name}");
+            }
+        }
+        if tint != Tint::None && layer != RenderLayer::Opaque {
+            assert!(pixels(&canvas).all(is_grey), "{name} is tinted");
+        }
+    }
+}
+
+#[test]
+fn grass_block_takes_its_tint_where_it_should() {
+    let (top, side, dirt) = (
+        painted("block/grass_block_top"),
+        painted("block/grass_block_side"),
+        painted("block/dirt"),
+    );
+    assert!(pixels(&top).all(|p| p[3] == 255 && is_grey(p)));
+    // The underside of a tinted block: any alpha would turn it green.
+    assert!(pixels(&dirt).all(|p| p[3] == 0));
+    // Grass hangs from the upper edge of the side, and dirt fills the rest.
+    for x in 0..SIZE {
+        assert_eq!(side.get(x, 0)[3], 255, "no grass at column {x}");
+        let depth = (0..SIZE).take_while(|&y| side.get(x, y)[3] == 255).count() as i32;
+        assert!((depth..SIZE).all(|y| side.get(x, y)[3] == 0), "column {x}");
+        // Below the shadow of the overhang it is the dirt texture.
+        assert!((depth + 1..SIZE).all(|y| side.get(x, y) == dirt.get(x, y)));
+    }
+}
+
+/// Noise tiles only if nothing jumps at the edge, so no step, the one from pixel 15 to pixel 16
+/// included, may be steeper than a lattice cell can be: smoothstep climbs at most 1.5 times as
+/// fast as a straight line from 0 to 255 over one cell.
+#[test]
+fn noise_has_no_seam_across_the_edges() {
+    /// What rounding in the fixed point can add.
+    const SLACK: i32 = 3;
+    for cell in [2, 4, 8, 16] {
+        let steepest = 255 * 3 / (2 * cell) + SLACK;
+        for seed in 0..32 {
+            for (along, across) in canvas::points() {
+                let x_step = noise::value(seed, along + 1, across, cell, 4)
+                    - noise::value(seed, along, across, cell, 4);
+                let y_step = noise::value(seed, across, along + 1, 4, cell)
+                    - noise::value(seed, across, along, 4, cell);
+                for (axis, step) in [("x", x_step), ("y", y_step)] {
+                    assert!(
+                        step.abs() <= steepest,
+                        "{axis} from {along}: a step of {step} with cells of {cell}, seed {seed}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn check_names_changed_missing_and_stray_files() {
+    let folder = tempfile::tempdir().unwrap();
+    assert_eq!(write(folder.path()).unwrap(), PAINTERS.len());
+    assert_eq!(write(folder.path()).unwrap(), 0, "nothing left to write");
+    check(folder.path()).unwrap();
+
+    let (changed, missing) = (PAINTERS[0].0, PAINTERS[1].0);
+    fs::write(file(folder.path(), changed), b"not a png").unwrap();
+    fs::remove_file(file(folder.path(), missing)).unwrap();
+    fs::write(folder.path().join("block/stray.png"), b"").unwrap();
+    fs::write(folder.path().join("block/.DS_Store"), b"").unwrap();
+
+    let error = check(folder.path()).unwrap_err().to_string();
+    assert!(error.contains("differs:"), "{error}");
+    assert!(error.contains("missing:"), "{error}");
+    assert!(error.contains("stray.png"), "{error}");
+    assert!(!error.contains("DS_Store"), "{error}");
+}
+
+#[test]
+fn the_contact_sheet_is_drawn_for_the_base_pack() {
+    let bytes = sheet::draw(&content(), &paint_all())
+        .unwrap()
+        .encode()
+        .unwrap();
+    let reader = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
+    assert!(reader.info().width >= 3 * 16 * 8);
+}
