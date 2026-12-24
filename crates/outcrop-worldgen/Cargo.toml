@@ -11,4 +11,24 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[lib]
+# Criterion's own arguments would confuse the default harness.
+bench = false
+
+[[bench]]
+name = "generate"
+harness = false
+
 [dependencies]
+outcrop-content.workspace = true
+outcrop-protocol.workspace = true
+outcrop-types.workspace = true
+outcrop-world.workspace = true
+
+[dev-dependencies]
+clap.workspace = true
+criterion.workspace = true
+png.workspace = true
+proptest.workspace = true
+tempfile.workspace = true
+xxhash-rust.workspace = true

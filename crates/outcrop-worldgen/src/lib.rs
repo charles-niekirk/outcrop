@@ -1,1 +1,180 @@
 //! Deterministic terrain generation: a pure function of seed and position.
+//!
+//! A column goes through internal stages:
+//!
+//! 1. **Terrain** depends on the column's position alone. 2D climate fields give a base height
+//!    and a roughness (`climate`), 3D noise breaks that up into a density (`density`), and
+//!    the surface rules choose the blocks (`surface`). Finished columns stay in a bounded cache.
+//! 2. **Features** may read the terrain of the 3×3 columns around it. Nothing does yet.
+//!
+//! Every machine must compute the same bits, so this crate uses `+ - * /`, `sqrt` and `libm`
+//! only. `tests/determinism.rs` compares hashes between systems.
+
+mod cache;
+mod climate;
+mod density;
+mod noise;
+mod spline;
+mod surface;
+
+use std::sync::Arc;
+
+use outcrop_content::Content;
+use outcrop_protocol::ColumnGenerator;
+use outcrop_types::{
+    BlockPos, BlockState, COLUMN_AREA, ColumnPos, MIN_Y, Result, SEA_LEVEL, SECTION_SIZE,
+    SECTION_VOLUME, SECTIONS_PER_COLUMN,
+};
+use outcrop_world::{Column, ColumnStage, Section};
+
+use cache::StageCache;
+use density::Terrain;
+use surface::Surface;
+
+/// Raise it with every change that gives a seed different terrain.
+const VERSION: u32 = 1;
+
+/// How far from the origin to look for a place to start, in columns.
+const SPAWN_SEARCH: i32 = 128;
+
+/// Generates endless terrain from a seed.
+///
+/// Shared by all worker threads. The cache is the only mutable state and never changes a result.
+#[derive(Debug)]
+pub struct TerrainGenerator {
+    content: Arc<Content>,
+    terrain: Terrain,
+    surface: Surface,
+    /// All air. Columns start as a clone, so that they share their empty sections.
+    empty: Column,
+    /// Columns at stage `Terrain`.
+    finished: StageCache<Arc<Column>>,
+}
+
+impl TerrainGenerator {
+    /// Fails if the packs lack a block that terrain is made of.
+    pub fn new(seed: u64, content: Arc<Content>) -> Result<Self> {
+        Ok(Self {
+            terrain: Terrain::new(seed),
+            surface: Surface::new(seed, &content)?,
+            content,
+            empty: Column::empty(ColumnPos::default()),
+            finished: StageCache::new(),
+        })
+    }
+
+    /// The column at stage `Terrain`, from the cache if it is there.
+    fn terrain(&self, pos: ColumnPos) -> Arc<Column> {
+        self.finished
+            .get_or_make(pos, || Arc::new(self.make_terrain(pos)))
+    }
+
+    fn make_terrain(&self, pos: ColumnPos) -> Column {
+        let mut column = self.empty.clone();
+        column.pos = pos;
+        column.stage = ColumnStage::Terrain;
+
+        let density = self.terrain.density(pos);
+        let section = |y: i32| ((y - MIN_Y).max(0) / SECTION_SIZE) as usize;
+        // Sections with a chance of anything but deep rock or air.
+        let first = section(density.solid_below() - Surface::DEPTH);
+        let last = section((density.open_from() - 1).max(SEA_LEVEL)).min(SECTIONS_PER_COLUMN - 1);
+
+        column.sections[..first].clone_from_slice(&self.surface.deep()[..first]);
+        let mut walk = self.surface.walk(pos);
+        let mut solid = [false; COLUMN_AREA];
+        let mut blocks = [BlockState::AIR; SECTION_VOLUME];
+        for i in (first..=last).rev() {
+            let bottom = MIN_Y + i as i32 * SECTION_SIZE;
+            let layers = blocks.as_chunks_mut::<COLUMN_AREA>().0.iter_mut();
+            for (y, layer) in (bottom..bottom + SECTION_SIZE).zip(layers).rev() {
+                density.solid(y, &mut solid);
+                walk.layer(y, &solid, layer);
+            }
+            column.sections[i] = Arc::new(Section::from_blocks(&blocks));
+        }
+
+        let blocks = &self.content.blocks;
+        column.recompute_heights(|state| blocks.props(state).light_filter > 0);
+        column
+    }
+
+    /// Whether the middle of a column could be a good place to start, judging by the climate
+    /// alone. Much cheaper than generating the column.
+    fn may_be_spawn(&self, pos: ColumnPos) -> bool {
+        let middle = |column: i32| [f64::from(column * SECTION_SIZE + SECTION_SIZE / 2)];
+        let [shape] = self.terrain.shapes(&middle(pos.x), &middle(pos.z));
+        let sea = SEA_LEVEL as f32;
+        shape.roughness < 6.0 && shape.base > sea + 4.0 && shape.base < sea + 40.0
+    }
+
+    /// A block column with level, dry ground around it and nothing above.
+    fn spawn_in(&self, pos: ColumnPos) -> Option<BlockPos> {
+        let column = self.terrain(pos);
+        let origin = pos.section(0).origin();
+        let mut places = (1..SECTION_SIZE - 1)
+            .flat_map(|z| (1..SECTION_SIZE - 1).map(move |x| (origin.x + x, origin.z + z)));
+        places.find_map(|(x, z)| {
+            let y = column.height(x, z);
+            let level = (-1..=1).all(|dz| (-1..=1).all(|dx| column.height(x + dx, z + dz) == y));
+            // Above the sea, `height` is the top of the ground: water is never higher.
+            (level && y > SEA_LEVEL + 1).then(|| BlockPos::new(x, y, z))
+        })
+    }
+}
+
+impl ColumnGenerator for TerrainGenerator {
+    fn generate(&self, pos: ColumnPos) -> Column {
+        // Nothing reads the neighbours yet: PR-303 places features here.
+        let mut column = Column::clone(&self.terrain(pos));
+        column.stage = ColumnStage::Features;
+        column
+    }
+
+    /// The block to put the player's feet in. Usually takes well under a millisecond. Where no
+    /// land is near, it searches 128 columns far, which takes tens of milliseconds.
+    fn spawn_point(&self) -> BlockPos {
+        rings(SPAWN_SEARCH)
+            .filter(|&pos| self.may_be_spawn(pos))
+            .find_map(|pos| self.spawn_in(pos))
+            .unwrap_or_else(|| {
+                let y = self.terrain(ColumnPos::default()).height(0, 0);
+                BlockPos::new(0, y, 0)
+            })
+    }
+
+    fn version(&self) -> u32 {
+        VERSION
+    }
+}
+
+/// All columns within `radius`, in square rings outwards from the origin.
+fn rings(radius: i32) -> impl Iterator<Item = ColumnPos> {
+    (0..=radius).flat_map(|r| {
+        (-r..=r).flat_map(move |z| {
+            // Whole rows at the ends of the ring, only the two sides in between.
+            let step = if z.abs() == r { 1 } else { (2 * r).max(1) };
+            (-r..=r)
+                .step_by(step as usize)
+                .map(move |x| ColumnPos::new(x, z))
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rings_visit_every_column_once_from_the_inside() {
+        let all: Vec<_> = rings(5).collect();
+        assert_eq!(all.len(), 11 * 11);
+        let ring = |pos: &ColumnPos| pos.x.abs().max(pos.z.abs());
+        assert!(all.is_sorted_by_key(ring));
+        for z in -5..=5 {
+            for x in -5..=5 {
+                assert!(all.contains(&ColumnPos::new(x, z)), "{x} {z}");
+            }
+        }
+    }
+}
