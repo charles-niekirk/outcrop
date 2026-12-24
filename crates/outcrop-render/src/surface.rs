@@ -41,6 +41,11 @@ impl WindowSurface {
         self.config.format
     }
 
+    /// Size in pixels of the images that [`Self::acquire`] returns.
+    pub fn size(&self) -> (u32, u32) {
+        (self.config.width, self.config.height)
+    }
+
     /// Ignores zero sizes, which some systems report for minimised windows.
     pub fn resize(&mut self, gpu: &Gpu, width: u32, height: u32) {
         if width > 0 && height > 0 {
@@ -54,13 +59,16 @@ impl WindowSurface {
     /// while the window is hidden. Present it with `gpu.queue.present`.
     pub fn acquire(&mut self, gpu: &Gpu) -> Option<wgpu::SurfaceTexture> {
         use wgpu::CurrentSurfaceTexture as Current;
-        match self.surface.get_current_texture() {
-            Current::Success(texture) | Current::Suboptimal(texture) => Some(texture),
-            Current::Outdated | Current::Lost => {
-                self.surface.configure(&gpu.device, &self.config);
-                None
+        // Twice, so that a surface that only had to be configured anew costs no frame.
+        for _ in 0..2 {
+            match self.surface.get_current_texture() {
+                Current::Success(texture) | Current::Suboptimal(texture) => return Some(texture),
+                Current::Outdated | Current::Lost => {
+                    self.surface.configure(&gpu.device, &self.config);
+                }
+                Current::Timeout | Current::Occluded | Current::Validation => return None,
             }
-            Current::Timeout | Current::Occluded | Current::Validation => None,
         }
+        None
     }
 }

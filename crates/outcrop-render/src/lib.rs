@@ -1,18 +1,40 @@
-//! The wgpu renderer, with an offscreen target for tests and screenshots.
+//! The wgpu renderer.
 //!
-//! Phase 0 holds only device setup, a surface, an offscreen target and a test pattern, enough
-//! to prove the toolchain. PR-103 builds the real frame structure on top.
+//! [`Renderer`] owns a short list of [`Pass`]es and draws them in [`Stage`] order to a window or
+//! to an [`Offscreen`] target. To add one:
+//!
+//! 1. Write a type that builds its pipelines from a [`PassSetup`] and implements [`Pass`].
+//!    [`DebugBoxes`] is a complete, small example.
+//! 2. Compile its shader with [`PassSetup::shader`], which declares the frame uniform `frame`.
+//!    In bind group 0 the renderer always binds that uniform; the pass has groups 1 and up.
+//! 3. Use [`depth_test`] for the pipeline's depth state: **depth is reversed**.
+//! 4. Cull with [`Prepare::frustum`], and send positions to the GPU as whole blocks plus a
+//!    small offset, for `camera_relative` in the shader.
+//! 5. Register it with [`Renderer::add`], and reach it later through [`Renderer::pass_mut`].
 
+mod boxes;
+mod camera;
+mod frame;
 mod gpu;
 mod image;
 mod offscreen;
+#[cfg(feature = "debug-ui")]
+mod overlay;
+mod pass;
+mod renderer;
 mod surface;
 mod test_pattern;
 pub mod testing;
+mod timing;
 
+pub use boxes::{DebugBox, DebugBoxes};
+pub use camera::{Camera, Frustum};
+pub use frame::{Fog, FrameInput, FrameStats, OverlayInput, PassStats};
 pub use gpu::{Gpu, GpuError};
 pub use image::{Image, ImageError};
 pub use offscreen::Offscreen;
+pub use pass::{DEPTH_FORMAT, Pass, PassSetup, Prepare, Stage, depth_test};
+pub use renderer::Renderer;
 pub use surface::WindowSurface;
 pub use test_pattern::TestPattern;
 // Callers name wgpu types through the renderer, so only one version is ever in play.
