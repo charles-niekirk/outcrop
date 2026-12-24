@@ -3679,6 +3679,10 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "clap",
+ "outcrop-content",
+ "outcrop-types",
+ "png",
+ "tempfile",
 ]
 
 [[package]]
