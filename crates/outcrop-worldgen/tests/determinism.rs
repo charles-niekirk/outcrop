@@ -52,6 +52,11 @@ impl Hasher {
                 hash.update(&column.height(x, z).to_le_bytes());
             }
         }
+        for z in 0..SECTION_SIZE {
+            for x in 0..SECTION_SIZE {
+                hash.update(&[column.biome(x, z).0]);
+            }
+        }
         hash.digest()
     }
 }
@@ -71,37 +76,37 @@ const HASHES: [(u64, [u64; PLACES.len()]); 3] = [
     (
         1,
         [
-            0x58BC_18A2_2825_5A75,
-            0xE521_1509_088F_D3D8,
-            0xD5CD_2C5A_E2C0_B1A5,
-            0xDB37_CF03_9D08_1DC5,
-            0x7ED6_F8EA_BB46_16ED,
-            0x3C6C_8588_D8A0_25E6,
-            0x22E0_F2CC_3801_4863,
+            0x0379_3584_25B0_D70C,
+            0x6FF0_55D8_6255_52EA,
+            0xA952_64F5_F580_E7A6,
+            0x3A28_C1A5_82F8_4729,
+            0xBAB5_7807_E662_A25C,
+            0x61B1_E567_A2E3_31DA,
+            0x6EA0_00B3_443E_BAFB,
         ],
     ),
     (
         0,
         [
-            0x5EE8_48B9_74C4_1531,
-            0x9D97_CC19_01AE_6B7A,
-            0x0BD3_525D_6DF5_EC61,
-            0x944C_7C12_6981_79BD,
-            0x5247_BC39_8CCA_3CF2,
-            0x79E0_92D2_4730_B447,
-            0x03C9_6F29_335B_28C7,
+            0x4185_E016_EACB_F3AF,
+            0x5DEF_A914_D2D2_6A5D,
+            0xCC92_8E59_9348_CBB5,
+            0x2F3C_10ED_F39F_7A2D,
+            0x91F2_C7D8_6BB6_9BB0,
+            0x4D6A_E374_799F_195E,
+            0x83F4_489C_29D0_7FB8,
         ],
     ),
     (
         0xFEDC_BA98_7654_3210,
         [
-            0x48CE_4E67_E5F3_CFA9,
-            0x16DF_DB5B_B06F_69A6,
-            0x0D91_EC34_759B_F41C,
-            0x0FC9_E639_0F0E_36D3,
-            0xDCF5_5794_F505_9EA6,
-            0xA5AF_09C8_AFEB_60A7,
-            0xB68F_4563_876F_F2B4,
+            0x7C0F_B5AE_2EBD_4549,
+            0xAE6A_F2D8_CDE7_077B,
+            0x7D16_AF84_0CE7_3E45,
+            0xC346_6956_91E8_3DDB,
+            0x25E6_07F9_427D_0379,
+            0xDBB3_54E6_D79C_6601,
+            0xA82E_05B3_EC1B_F7CA,
         ],
     ),
 ];

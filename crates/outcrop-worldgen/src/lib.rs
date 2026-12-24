@@ -121,6 +121,17 @@ impl TerrainGenerator {
             (level && y > SEA_LEVEL + 1).then(|| BlockPos::new(x, y, z))
         })
     }
+
+    /// See [`ColumnGenerator::spawn_point`]. `radius` is in columns.
+    fn spawn_within(&self, radius: i32) -> BlockPos {
+        rings(radius)
+            .filter(|&pos| self.may_be_spawn(pos))
+            .find_map(|pos| self.spawn_in(pos))
+            .unwrap_or_else(|| {
+                let y = self.terrain(ColumnPos::default()).height(0, 0);
+                BlockPos::new(0, y, 0)
+            })
+    }
 }
 
 impl ColumnGenerator for TerrainGenerator {
@@ -131,16 +142,14 @@ impl ColumnGenerator for TerrainGenerator {
         column
     }
 
-    /// The block to put the player's feet in. Usually takes well under a millisecond. Where no
-    /// land is near, it searches 128 columns far, which takes tens of milliseconds.
+    /// The block to put the player's feet in: level, dry ground under an open sky, as near to
+    /// the origin as the search finds it. Usually takes well under a millisecond.
+    ///
+    /// If there is no such place within 128 columns of the origin, this is the block above the
+    /// ground or the water at x = 0, z = 0. Over open sea that is not dry: the player starts at
+    /// the surface, in the air just above the water.
     fn spawn_point(&self) -> BlockPos {
-        rings(SPAWN_SEARCH)
-            .filter(|&pos| self.may_be_spawn(pos))
-            .find_map(|pos| self.spawn_in(pos))
-            .unwrap_or_else(|| {
-                let y = self.terrain(ColumnPos::default()).height(0, 0);
-                BlockPos::new(0, y, 0)
-            })
+        self.spawn_within(SPAWN_SEARCH)
     }
 
     fn version(&self) -> u32 {
@@ -164,6 +173,22 @@ fn rings(radius: i32) -> impl Iterator<Item = ColumnPos> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
+
+    /// Seed 3 has open sea at the origin and land about ten columns away.
+    #[test]
+    fn without_land_the_start_is_just_above_the_water() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/base");
+        let content = Content::load(&[pack]).unwrap();
+        let generator = TerrainGenerator::new(3, Arc::clone(&content)).unwrap();
+        let spawn = generator.spawn_within(2);
+        assert_eq!(spawn, BlockPos::new(0, SEA_LEVEL + 1, 0));
+        let column = generator.generate(spawn.column());
+        assert!(column.get(spawn).is_air());
+        let below = column.get(BlockPos::new(0, SEA_LEVEL, 0));
+        assert!(!below.is_air() && !content.blocks.props(below).collision);
+        assert_ne!(generator.spawn_point(), spawn);
+    }
 
     #[test]
     fn rings_visit_every_column_once_from_the_inside() {
