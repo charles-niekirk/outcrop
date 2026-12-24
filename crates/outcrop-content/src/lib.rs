@@ -1,1 +1,53 @@
 //! Loads content packs into registries of blocks, items, recipes, biomes and mobs.
+//!
+//! A pack is a directory with RON files under `data/`; `docs/content.md` describes them. Code
+//! everywhere else asks a registry for properties and never names a block.
+
+mod block;
+mod item;
+mod load;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use outcrop_types::Result;
+
+pub use block::{
+    BlockRegistry, MAX_TEXTURES, Material, Property, RenderLayer, Shape, StateProps, TextureId,
+    Tint,
+};
+pub use item::{ItemProps, ItemRegistry};
+
+/// Everything loaded from the content packs. Immutable, so it is shared as an `Arc`.
+#[derive(Debug)]
+pub struct Content {
+    pub blocks: BlockRegistry,
+    pub items: ItemRegistry,
+    textures: Vec<String>,
+}
+
+impl Content {
+    /// Loads the packs, each a directory holding a `data` folder.
+    ///
+    /// The result depends only on what the files say, never on the order the system lists them
+    /// in. Two entries with one name are an error, also across packs.
+    ///
+    /// Errors are [`outcrop_types::Error::Content`], naming the file and entry, or
+    /// [`outcrop_types::Error::Io`].
+    pub fn load(packs: &[PathBuf]) -> Result<Arc<Self>> {
+        let sources = load::read(packs)?;
+        let (blocks, textures) = BlockRegistry::build(sources.blocks)?;
+        let items = ItemRegistry::build(sources.items, &blocks)?;
+        Ok(Arc::new(Self {
+            blocks,
+            items,
+            textures,
+        }))
+    }
+
+    /// Texture names such as `block/stone`, sorted. A [`TextureId`] is an index into this list,
+    /// and the image is `textures/<name>.png` in the pack.
+    pub fn textures(&self) -> &[String] {
+        &self.textures
+    }
+}

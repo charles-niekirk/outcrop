@@ -1,0 +1,99 @@
+# Content packs
+
+Blocks and items are data. `Content::load` reads them from packs; the game asks the registries
+for properties and never names a block. The shipped pack is `assets/base`.
+
+## Layout
+
+```
+<pack>/
+  data/
+    blocks/*.ron
+    items/*.ron
+  textures/**/*.png
+```
+
+`data` must exist; `blocks` and `items` are optional. The loader refuses what it would otherwise
+ignore: any other file or folder in `data`, and any file in `blocks` or `items` that does not end
+in `.ron`. Hidden files (starting with `.`) are skipped. A file is at most 1 MiB of UTF-8, and a
+folder holds at most 1024 files.
+
+Every file is one RON map from name to definition:
+
+```ron
+{
+    "stone": (hardness: 4.0),
+    "dirt": (hardness: 0.8, material: Dirt),
+}
+```
+
+A name is 1 to 64 of `a`-`z`, `0`-`9` and `_`. How entries are spread over files does not matter.
+Two entries with one name are an error, also across packs (overriding comes with PR-603). Unknown
+fields are errors. Every error names the file and, unless the file itself does not parse, the
+entry. `Some(...)` may be left out around optional values.
+
+## Blocks
+
+`air` is built in and may not be defined. Every field is optional:
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `properties` | list of `Axis` | `[]` | What tells the states of the block apart. See below |
+| `shape` | `Cube`, `Cross`, `Slab`, `Stairs`, `Torch`, `Fluid`, `None` | `Cube` | Geometry. `None` draws nothing |
+| `render` | `Opaque`, `Cutout`, `Translucent` | `Opaque` | How the texture is drawn: solid, with holes, or blended |
+| `collision` | `true`, `false` | `false` for `None`, `Cross`, `Torch`, `Fluid`, else `true` | Whether bodies collide with the shape |
+| `light_emission` | 0 to 15 | `0` | Block light given off |
+| `light_filter` | 0 to 15 | `15` if the block occludes, else `0` | Light lost passing through; 0 is clear |
+| `textures` | list of 1, 3 or 6 names | `["block/<name>"]` | See below. Not allowed with shape `None` |
+| `tint` | `None`, `Grass`, `Foliage`, `Water` | `None` | Which colour of the surroundings the block takes on |
+| `replaceable` | `true`, `false` | `false` | Placing a block here replaces this one |
+| `hardness` | 0 or more, or `inf` | `1.0` | How hard it is to break, relative to other blocks. `inf` cannot be broken; a number too large to hold is an error, not `inf` |
+| `material` | `None`, `Stone`, `Dirt`, `Grass`, `Sand`, `Gravel`, `Wood`, `Leaves`, `Glass`, `Snow`, `Water` | `Stone` | Which sounds it makes. `None` is silent |
+
+A block **occludes** (hides its neighbours' faces) when its shape is `Cube` and its render layer
+is `Opaque`. This is derived, not written.
+
+### Textures
+
+A texture name such as `block/stone` stands for `textures/block/stone.png`. It is made of
+segments of `a`-`z`, `0`-`9` and `_`, joined by `/`, at most 128 bytes. The list is read by its
+length:
+
+| Names | Faces |
+| --- | --- |
+| 1 | all |
+| 3 | top, bottom, sides |
+| 6 | down, up, north, south, west, east (the order of `Direction`) |
+
+`Content::textures()` lists all names in use, sorted; a `TextureId` is an index into it. The
+packs name at most 4096 textures together (`MAX_TEXTURES`). Loading does not read the images.
+
+For tinted blocks: cutout and translucent textures are multiplied by the tint. In opaque
+textures, alpha is the tint mask (255 takes the tint, 0 stays as painted). That holds for every
+face of the block, so `block/dirt`, the underside of `grass_block`, needs alpha 0.
+
+### Properties and states
+
+A block has one state per combination of property values, each with its own `BlockState` number.
+A state is written `name[property=value,...]`, for example `log[axis=x]`. `BlockRegistry::state`
+accepts properties in any order and fills in missing ones with their default;
+`BlockRegistry::name` writes them all. Saves store these strings, never numbers.
+
+| Property | Values (first is the default) | Effect |
+| --- | --- | --- |
+| `Axis` (written `axis`) | `y`, `x`, `z` | The block turns a quarter turn, so that its top faces east (`x`) or south (`z`). Each face takes its texture along, but no texture is rotated within its face |
+
+## Items
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `max_stack` | 1 to 255 | `64` | The most one slot holds |
+| `places` | a block state string | nothing | What using the item places |
+
+## Numbering
+
+`BlockState(0)` and `BlockId(0)` are air. The other blocks are numbered by sorted name and the
+states of one block are consecutive; items are numbered by sorted name. There are at most
+65,536 block states, air included. Loading the same packs
+gives the same numbers on every system, but adding content changes them, so they are never
+stored.

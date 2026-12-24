@@ -1,0 +1,23 @@
+// Blocks the world is made of. Fields are described in docs/content.md.
+// Air is built in and must not be listed.
+{
+    "stone": (hardness: 4.0),
+    "cobble": (hardness: 4.5),
+    "dirt": (hardness: 0.8, material: Dirt),
+    "grass_block": (
+        // top, bottom, side
+        textures: ["block/grass_block_top", "block/dirt", "block/grass_block_side"],
+        tint: Grass,
+        hardness: 0.9,
+        material: Grass,
+    ),
+    "sand": (hardness: 0.8, material: Sand),
+    "sandstone": (hardness: 3.0),
+    "gravel": (hardness: 0.9, material: Gravel),
+    "clay": (hardness: 1.0, material: Dirt),
+    "bedrock": (hardness: inf),
+    "snow_block": (hardness: 0.4, material: Snow),
+    "ice": (render: Translucent, light_filter: 2, hardness: 1.0, material: Glass),
+    "coal_ore": (hardness: 5.0),
+    "iron_ore": (hardness: 6.0),
+}

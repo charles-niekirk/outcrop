@@ -1,0 +1,11 @@
+{
+    "water": (
+        shape: Fluid,
+        render: Translucent,
+        light_filter: 2,
+        tint: Water,
+        replaceable: true,
+        hardness: inf,
+        material: Water,
+    ),
+}

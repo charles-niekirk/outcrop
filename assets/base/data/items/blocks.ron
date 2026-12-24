@@ -1,0 +1,21 @@
+// One item per block that can be held.
+{
+    "stone": (places: "stone"),
+    "cobble": (places: "cobble"),
+    "dirt": (places: "dirt"),
+    "grass_block": (places: "grass_block"),
+    "sand": (places: "sand"),
+    "sandstone": (places: "sandstone"),
+    "gravel": (places: "gravel"),
+    "clay": (places: "clay"),
+    "bedrock": (places: "bedrock"),
+    "log": (places: "log"),
+    "leaves": (places: "leaves"),
+    "planks": (places: "planks"),
+    "bricks": (places: "bricks"),
+    "glass": (places: "glass"),
+    "ice": (places: "ice"),
+    "snow_block": (places: "snow_block"),
+    "coal_ore": (places: "coal_ore"),
+    "iron_ore": (places: "iron_ore"),
+}
