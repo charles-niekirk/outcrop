@@ -7,7 +7,10 @@ use outcrop_types::{BlockState, ItemId, Result};
 use serde::Deserialize;
 
 use crate::block::BlockRegistry;
-use crate::load::{Source, Sources, content_error};
+use crate::load::{Definition, Source, Sources, content_error};
+
+/// Far more than any block state string needs.
+const MAX_STATE_BYTES: usize = 256;
 
 /// Everything about one item.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,6 +29,17 @@ pub(crate) struct ItemDef {
     max_stack: NonZeroU8,
     #[serde(default)]
     places: Option<String>,
+}
+
+impl Definition for ItemDef {
+    fn check(&self) -> Result<(), String> {
+        match &self.places {
+            Some(state) if state.len() > MAX_STATE_BYTES => Err(format!(
+                "places: a block state is at most {MAX_STATE_BYTES} bytes"
+            )),
+            _ => Ok(()),
+        }
+    }
 }
 
 fn default_max_stack() -> NonZeroU8 {

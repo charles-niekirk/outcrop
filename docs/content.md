@@ -47,7 +47,7 @@ entry. `Some(...)` may be left out around optional values.
 | `textures` | list of 1, 3 or 6 names | `["block/<name>"]` | See below. Not allowed with shape `None` |
 | `tint` | `None`, `Grass`, `Foliage`, `Water` | `None` | Which colour of the surroundings the block takes on |
 | `replaceable` | `true`, `false` | `false` | Placing a block here replaces this one |
-| `hardness` | 0 or more, or `inf` | `1.0` | How hard it is to break, relative to other blocks. `inf` cannot be broken |
+| `hardness` | 0 or more, or `inf` | `1.0` | How hard it is to break, relative to other blocks. `inf` cannot be broken; a number too large to hold is an error, not `inf` |
 | `material` | `None`, `Stone`, `Dirt`, `Grass`, `Sand`, `Gravel`, `Wood`, `Leaves`, `Glass`, `Snow`, `Water` | `Stone` | Which sounds it makes. `None` is silent |
 
 A block **occludes** (hides its neighbours' faces) when its shape is `Cube` and its render layer
@@ -65,8 +65,8 @@ length:
 | 3 | top, bottom, sides |
 | 6 | down, up, north, south, west, east (the order of `Direction`) |
 
-`Content::textures()` lists all names in use, sorted; a `TextureId` is an index into it. Loading
-does not read the images.
+`Content::textures()` lists all names in use, sorted; a `TextureId` is an index into it. The
+packs name at most 4096 textures together (`MAX_TEXTURES`). Loading does not read the images.
 
 For tinted blocks: cutout and translucent textures are multiplied by the tint. In opaque
 textures, alpha is the tint mask (255 takes the tint, 0 stays as painted). That holds for every
@@ -81,7 +81,7 @@ accepts properties in any order and fills in missing ones with their default;
 
 | Property | Values (first is the default) | Effect |
 | --- | --- | --- |
-| `Axis` (written `axis`) | `y`, `x`, `z` | The textures turn: the top and bottom ones move to the ends of the axis. The side textures are not rotated in their faces |
+| `Axis` (written `axis`) | `y`, `x`, `z` | The block turns a quarter turn, so that its top faces east (`x`) or south (`z`). Each face takes its texture along, but no texture is rotated within its face |
 
 ## Items
 
@@ -93,6 +93,7 @@ accepts properties in any order and fills in missing ones with their default;
 ## Numbering
 
 `BlockState(0)` and `BlockId(0)` are air. The other blocks are numbered by sorted name and the
-states of one block are consecutive; items are numbered by sorted name. Loading the same packs
+states of one block are consecutive; items are numbered by sorted name. There are at most
+65,536 block states, air included. Loading the same packs
 gives the same numbers on every system, but adding content changes them, so they are never
 stored.

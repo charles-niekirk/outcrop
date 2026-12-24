@@ -27,6 +27,13 @@ const MAX_NAME_BYTES: usize = 64;
 /// The folders `data` may hold. Anything else is taken to be a typo.
 const FOLDERS: [&str; 2] = ["blocks", "items"];
 
+/// What a pack defines.
+pub(crate) trait Definition: DeserializeOwned {
+    /// What can be told from the definition alone. It runs as each file is read, so that
+    /// what is kept until the last one stays small whatever the packs hold.
+    fn check(&self) -> Result<(), String>;
+}
+
 /// One definition and the file it came from.
 #[derive(Debug)]
 pub(crate) struct Source<T> {
@@ -96,7 +103,7 @@ fn list(dir: &Path) -> Result<Vec<(String, PathBuf)>> {
     Ok(found)
 }
 
-fn read_folder<T: DeserializeOwned>(dir: &Path, kind: &str, into: &mut Sources<T>) -> Result<()> {
+fn read_folder<T: Definition>(dir: &Path, kind: &str, into: &mut Sources<T>) -> Result<()> {
     // A pack need not hold every kind of content.
     if !dir.try_exists().map_err(|e| io_error(dir, e))? {
         return Ok(());
@@ -129,7 +136,7 @@ fn read_text(path: &Path) -> Result<String> {
     String::from_utf8(bytes).map_err(|_| content_error(path, "not valid UTF-8"))
 }
 
-fn read_file<T: DeserializeOwned>(path: &Path, kind: &str, into: &mut Sources<T>) -> Result<()> {
+fn read_file<T: Definition>(path: &Path, kind: &str, into: &mut Sources<T>) -> Result<()> {
     let text = read_text(path)?;
     // Each entry is first cut out as raw text and then parsed by itself, so that a mistake in
     // it can be reported under its name.
@@ -158,6 +165,8 @@ fn read_file<T: DeserializeOwned>(path: &Path, kind: &str, into: &mut Sources<T>
             at.line += before.matches('\n').count();
             content_error(path, format!("{kind} `{name}`: {} at {at}", e.code))
         })?;
+        def.check()
+            .map_err(|message| content_error(path, format!("{kind} `{name}`: {message}")))?;
         if into.len() == MAX_ENTRIES {
             return Err(content_error(path, format!("too many {kind}s")));
         }

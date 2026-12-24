@@ -4,8 +4,8 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use outcrop_content::{Content, Material, RenderLayer, Shape, Tint};
-use outcrop_types::{BlockState, Error};
+use outcrop_content::{Content, MAX_TEXTURES, Material, RenderLayer, Shape, Tint};
+use outcrop_types::{BlockState, Direction, Error, ItemId};
 use tempfile::TempDir;
 
 /// A pack in a temporary directory holding the given files under `data/`.
@@ -155,6 +155,10 @@ fn bad_values() {
         ("light_filter", "16"),
         ("hardness", "-1.0"),
         ("hardness", "NaN"),
+        ("hardness", "-inf"),
+        ("hardness", "1e40"),
+        ("hardness", "1e400"),
+        ("hardness", "\"soft\""),
     ] {
         let message = refuse_block(&format!(r#"{{ "stone": ({field}: {value}) }}"#));
         assert_mentions(&message, &["block `stone`", field]);
@@ -293,4 +297,165 @@ fn numbering_ignores_how_files_split_the_blocks() {
     );
     assert_eq!(names(&one), names(&other));
     assert_eq!(one.textures(), other.textures());
+}
+
+#[test]
+fn only_inf_is_unbreakable() {
+    let content = load(&[(
+        "blocks/a.ron",
+        r#"{ "hard": (hardness: 1e38), "never": (hardness: /* bedrock */ inf ) }"#,
+    )])
+    .unwrap();
+    let hardness = |name| {
+        content
+            .blocks
+            .props(content.blocks.state(name).unwrap())
+            .hardness
+    };
+    assert_eq!(hardness("hard"), 1e38);
+    assert_eq!(hardness("never"), f32::INFINITY);
+}
+
+#[test]
+fn a_definition_is_checked_as_its_file_is_read() {
+    // The second file does not parse, so naming the first shows it was checked before.
+    for (folder, entry) in [
+        ("blocks", r#"{ "x": (textures: ["a", "b"]) }"#.to_owned()),
+        ("blocks", r#"{ "x": (textures: ["Bad"]) }"#.to_owned()),
+        (
+            "items",
+            format!(r#"{{ "x": (places: "{}") }}"#, "a".repeat(257)),
+        ),
+    ] {
+        let first = format!("{folder}/a.ron");
+        let second = format!("{folder}/b.ron");
+        let message = refuse(&[(&first, &entry), (&second, "{")], &first);
+        assert_mentions(&message, &["`x`"]);
+    }
+}
+
+#[test]
+fn a_quarter_turn_takes_each_texture_to_the_next_face() {
+    let content = load(&[(
+        "blocks/a.ron",
+        r#"{ "die": (properties: [Axis], textures: ["d", "u", "n", "s", "w", "e"]) }"#,
+    )])
+    .unwrap();
+    // In `Direction` order: down, up, north, south, west, east.
+    for (state, expected) in [
+        ("die[axis=y]", ["d", "u", "n", "s", "w", "e"]),
+        // Up goes to east, east to down, down to west and west to up.
+        ("die[axis=x]", ["e", "w", "n", "s", "d", "u"]),
+        // Up goes to south, south to down, down to north and north to up.
+        ("die[axis=z]", ["s", "n", "d", "u", "w", "e"]),
+    ] {
+        let state = content.blocks.state(state).unwrap();
+        let faces = content.blocks.props(state).textures;
+        for face in Direction::ALL {
+            assert_eq!(
+                content.textures()[faces[face.index()].index()],
+                expected[face.index()],
+                "{state:?} {face:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_order_of_packs_does_not_matter() {
+    let a = pack(&[
+        (
+            "blocks/a.ron",
+            r#"{ "m": (properties: [Axis]), "z": (textures: ["late"]) }"#,
+        ),
+        ("items/a.ron", r#"{ "z": (places: "z") }"#),
+    ]);
+    let b = pack(&[
+        ("blocks/b.ron", r#"{ "b": (textures: ["early"]) }"#),
+        // Places a block of the other pack.
+        ("items/b.ron", r#"{ "b": (places: "m[axis=x]") }"#),
+    ]);
+    let load = |packs: [&TempDir; 2]| {
+        Content::load(&packs.map(|p| p.path().to_owned())).expect("the packs load")
+    };
+    let (ab, ba) = (load([&a, &b]), load([&b, &a]));
+
+    assert_eq!(ab.textures(), ba.textures());
+    assert_eq!(ab.blocks.len(), ba.blocks.len());
+    for i in 0..ab.blocks.len() {
+        let state = BlockState(i as u16);
+        assert_eq!(ab.blocks.name(state), ba.blocks.name(state));
+        assert_eq!(ab.blocks.props(state), ba.blocks.props(state));
+    }
+    assert_eq!(ab.items.len(), 2);
+    assert_eq!(ba.items.len(), 2);
+    for i in 0..2 {
+        let item = ItemId(i);
+        assert_eq!(ab.items.name(item), ba.items.name(item));
+        assert_eq!(ab.items.get(item), ba.items.get(item));
+    }
+}
+
+/// A block file of `count` entries `b0`, `b1`, ... that all have the same fields.
+fn many(count: usize, fields: &str) -> String {
+    let entries: String = (0..count)
+        .map(|i| format!("\"b{i}\":({fields}),\n"))
+        .collect();
+    format!("{{\n{entries}}}")
+}
+
+#[test]
+fn state_limit() {
+    // Air and 21,845 blocks of three states are 65,536.
+    let full = many(21_845, "shape: None, properties: [Axis]");
+    let content = load(&[("blocks/a.ron", &full)]).unwrap();
+    assert_eq!(content.blocks.len(), 1 << 16);
+    let last = BlockState(u16::MAX);
+    assert_eq!(content.blocks.state(&content.blocks.name(last)), Some(last));
+
+    let message = refuse(
+        &[
+            ("blocks/a.ron", &full),
+            // Numbered last, so it is the one that does not fit.
+            ("blocks/b.ron", r#"{ "z": (shape: None) }"#),
+        ],
+        "blocks/b.ron",
+    );
+    assert_mentions(&message, &["block `z`", "too many block states"]);
+}
+
+#[test]
+fn texture_limit() {
+    let full = many(MAX_TEXTURES, "");
+    let content = load(&[("blocks/a.ron", &full)]).unwrap();
+    assert_eq!(content.textures().len(), MAX_TEXTURES);
+
+    let message = refuse(
+        &[("blocks/a.ron", &full), ("blocks/b.ron", r#"{ "z": () }"#)],
+        "blocks/b.ron",
+    );
+    assert_mentions(&message, &["block `z`", "too many textures"]);
+}
+
+#[test]
+fn default_light_filter() {
+    let content = load(&[(
+        "blocks/a.ron",
+        r#"{
+            "cube": (),
+            "cutout": (render: Cutout),
+            "translucent": (render: Translucent),
+            "slab": (shape: Slab),
+            "plant": (shape: Cross, render: Cutout),
+        }"#,
+    )])
+    .unwrap();
+    let filter = |name| {
+        let props = content.blocks.props(content.blocks.state(name).unwrap());
+        (props.occludes, props.light_filter)
+    };
+    assert_eq!(filter("cube"), (true, 15));
+    for name in ["cutout", "translucent", "slab", "plant"] {
+        assert_eq!(filter(name), (false, 0), "{name}");
+    }
 }

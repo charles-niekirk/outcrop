@@ -13,7 +13,8 @@ use std::sync::Arc;
 use outcrop_types::Result;
 
 pub use block::{
-    BlockRegistry, Material, Property, RenderLayer, Shape, StateProps, TextureId, Tint,
+    BlockRegistry, MAX_TEXTURES, Material, Property, RenderLayer, Shape, StateProps, TextureId,
+    Tint,
 };
 pub use item::{ItemProps, ItemRegistry};
 

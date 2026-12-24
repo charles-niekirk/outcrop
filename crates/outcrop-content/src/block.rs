@@ -4,9 +4,11 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 use outcrop_types::{BlockId, BlockState, Direction, Result};
+use ron::value::RawValue;
 use serde::Deserialize;
+use serde::de::{Deserializer, Error as _};
 
-use crate::load::{Source, Sources, content_error};
+use crate::load::{Definition, Source, Sources, content_error};
 
 /// The block of an empty voxel. It is built in, because [`BlockState::AIR`] is part of the
 /// contract and no pack may change what it means.
@@ -16,7 +18,10 @@ const MAX_STATES: usize = BlockState(u16::MAX).index() + 1;
 const MAX_LIGHT: u8 = 15;
 const MAX_TEXTURE_NAME_BYTES: usize = 128;
 
-/// A layer of the texture array.
+/// The most textures the packs may name together. A mesh stores a [`TextureId`] in 12 bits.
+pub const MAX_TEXTURES: usize = 1 << 12;
+
+/// A layer of the texture array, below [`MAX_TEXTURES`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TextureId(pub u16);
 
@@ -155,8 +160,28 @@ pub(crate) struct BlockDef {
     textures: Option<Vec<String>>,
     tint: Tint,
     replaceable: bool,
-    hardness: f32,
+    hardness: Hardness,
     material: Material,
+}
+
+/// A hardness, which is infinite only when the pack says `inf`.
+#[derive(Debug)]
+struct Hardness(f32);
+
+impl<'de> Deserialize<'de> for Hardness {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // A number too large for `f32` parses as infinity, so the text has to be seen too.
+        let raw = Box::<RawValue>::deserialize(deserializer)?;
+        let text = raw.trim().get_ron();
+        let value: f32 = ron::from_str(text)
+            .map_err(|e| D::Error::custom(format!("hardness `{text}`: {}", e.code)))?;
+        if value.is_nan() || value < 0.0 || (value.is_infinite() && text != "inf") {
+            return Err(D::Error::custom(format!(
+                "hardness `{text}`: expected a finite number of zero or more, or `inf`"
+            )));
+        }
+        Ok(Self(value))
+    }
 }
 
 impl Default for BlockDef {
@@ -171,13 +196,13 @@ impl Default for BlockDef {
             textures: None,
             tint: Tint::default(),
             replaceable: false,
-            hardness: 1.0,
+            hardness: Hardness(1.0),
             material: Material::default(),
         }
     }
 }
 
-impl BlockDef {
+impl Definition for BlockDef {
     fn check(&self) -> Result<(), String> {
         if self.light_emission > MAX_LIGHT {
             return Err(format!("light_emission is at most {MAX_LIGHT}"));
@@ -185,26 +210,41 @@ impl BlockDef {
         if self.light_filter.is_some_and(|f| f > MAX_LIGHT) {
             return Err(format!("light_filter is at most {MAX_LIGHT}"));
         }
-        if self.hardness.is_nan() || self.hardness < 0.0 {
-            return Err("hardness is zero or more, or `inf`".into());
-        }
         for (i, property) in self.properties.iter().enumerate() {
             if self.properties[..i].contains(property) {
                 return Err(format!("property `{}` is listed twice", property.name()));
             }
         }
-        Ok(())
-    }
-
-    /// The texture of each face in [`Direction`] order, `None` when nothing is drawn.
-    fn face_textures(&self, name: &str) -> Result<Option<[String; 6]>, String> {
+        let Some(textures) = &self.textures else {
+            return Ok(());
+        };
         if self.shape == Shape::None {
-            return match self.textures {
-                Some(_) => Err("textures: a block of shape `None` has none".into()),
-                None => Ok(None),
-            };
+            return Err("textures: a block of shape `None` has none".into());
         }
-        let faces = match self.textures.as_deref() {
+        if !matches!(textures.len(), 1 | 3 | 6) {
+            return Err(format!(
+                "textures: {} names given, expected 1 (all faces), 3 (top, bottom, side) \
+                 or 6 (down, up, north, south, west, east)",
+                textures.len()
+            ));
+        }
+        match textures.iter().find(|texture| !is_texture_name(texture)) {
+            Some(bad) => Err(format!(
+                "textures: `{bad}` is not a name like `block/stone` \
+                 (`a`-`z`, `0`-`9`, `_` and `/`)"
+            )),
+            None => Ok(()),
+        }
+    }
+}
+
+impl BlockDef {
+    /// The texture of each face in [`Direction`] order, `None` when nothing is drawn.
+    fn face_textures(&self, name: &str) -> Option<[String; 6]> {
+        if self.shape == Shape::None {
+            return None;
+        }
+        Some(match self.textures.as_deref() {
             None => std::array::from_fn(|_| format!("block/{name}")),
             Some([all]) => std::array::from_fn(|_| all.clone()),
             Some([top, bottom, side]) => std::array::from_fn(|face| {
@@ -215,22 +255,9 @@ impl BlockDef {
                 }
                 .clone()
             }),
-            Some(six @ [_, _, _, _, _, _]) => std::array::from_fn(|face| six[face].clone()),
-            Some(other) => {
-                return Err(format!(
-                    "textures: {} names given, expected 1 (all faces), 3 (top, bottom, side) \
-                     or 6 (down, up, north, south, west, east)",
-                    other.len()
-                ));
-            }
-        };
-        match faces.iter().find(|texture| !is_texture_name(texture)) {
-            Some(bad) => Err(format!(
-                "textures: `{bad}` is not a name like `block/stone` \
-                 (`a`-`z`, `0`-`9`, `_` and `/`)"
-            )),
-            None => Ok(Some(faces)),
-        }
+            // `check` lets no other length than six get here.
+            Some(six) => std::array::from_fn(|face| six[face].clone()),
+        })
     }
 }
 
@@ -239,16 +266,21 @@ fn is_texture_name(name: &str) -> bool {
     name.len() <= MAX_TEXTURE_NAME_BYTES && name.split('/').all(crate::load::is_name)
 }
 
-/// Turns the faces of a block standing along Y so that it lies along the axis.
-fn turn(mut faces: [TextureId; 6], axis: &str) -> [TextureId; 6] {
-    let (low, high) = match axis {
-        "x" => (Direction::West, Direction::East),
-        "z" => (Direction::North, Direction::South),
+/// Turns a block standing along Y by a quarter turn, so that its top faces east for `x` and
+/// south for `z`. Every face takes its texture along.
+fn turn(faces: [TextureId; 6], axis: &str) -> [TextureId; 6] {
+    let top = match axis {
+        "x" => Direction::East,
+        "z" => Direction::South,
         _ => return faces,
     };
-    faces.swap(Direction::Down.index(), low.index());
-    faces.swap(Direction::Up.index(), high.index());
-    faces
+    // Each face in the cycle moves to the next one.
+    let cycle = [Direction::Up, top, Direction::Down, top.opposite()];
+    let mut turned = faces;
+    for (from, to) in cycle.into_iter().zip(cycle.into_iter().cycle().skip(1)) {
+        turned[to.index()] = faces[from.index()];
+    }
+    turned
 }
 
 #[derive(Debug)]
@@ -298,9 +330,11 @@ impl BlockRegistry {
             if name == AIR {
                 return Err(fail("is built in and cannot be defined".into()));
             }
-            def.check().map_err(fail)?;
-            let faces = def.face_textures(&name).map_err(fail)?;
+            let faces = def.face_textures(&name);
             names.extend(faces.iter().flatten().cloned());
+            if names.len() > MAX_TEXTURES {
+                return Err(fail(format!("too many textures, at most {MAX_TEXTURES}")));
+            }
             defs.push((name, file, def, faces));
         }
         let textures: Vec<String> = names.into_iter().collect();
@@ -330,10 +364,9 @@ impl BlockRegistry {
                 for (id, face) in faces_by_id.iter_mut().zip(faces) {
                     let index = textures
                         .binary_search(face)
-                        .ok()
-                        .and_then(|i| u16::try_from(i).ok())
-                        .ok_or_else(|| entry_error(&file, &name, "too many textures"))?;
-                    *id = TextureId(index);
+                        .expect("every face name was collected");
+                    // Fits: there are at most `MAX_TEXTURES`.
+                    *id = TextureId(index as u16);
                 }
             }
 
@@ -356,7 +389,7 @@ impl BlockRegistry {
                 textures: faces_by_id,
                 tint: def.tint,
                 replaceable: def.replaceable,
-                hardness: def.hardness,
+                hardness: def.hardness.0,
                 material: def.material,
             };
             for offset in 0..count {
