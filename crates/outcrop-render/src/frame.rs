@@ -120,46 +120,60 @@ impl FrameUniform {
     }
 }
 
+/// Compares structs in Rust with their counterparts in WGSL, for tests.
 #[cfg(test)]
-mod tests {
-    use std::mem::{offset_of, size_of};
-
+pub(crate) mod layout {
     use wgpu::naga::{TypeInner, front::wgsl};
 
+    /// Names and offsets of a struct's members, and its size.
+    pub type Layout = (Vec<(String, usize)>, usize);
+
+    /// The layout of the struct `name` in `source`, which must compile on its own.
+    pub fn wgsl(source: &str, name: &str) -> Layout {
+        let module = wgsl::parse_str(source).unwrap();
+        module
+            .types
+            .iter()
+            .find_map(|(_, ty)| match &ty.inner {
+                TypeInner::Struct { members, span } if ty.name.as_deref() == Some(name) => {
+                    let members = members
+                        .iter()
+                        .map(|m| (m.name.clone().unwrap(), m.offset as usize))
+                        .collect();
+                    Some((members, *span as usize))
+                }
+                _ => None,
+            })
+            .expect("no such struct")
+    }
+
+    /// The layout of a Rust struct. Leave out padding, which WGSL does not name.
+    macro_rules! rust {
+        ($ty:ty: $($field:ident),* $(,)?) => {
+            (
+                vec![$((stringify!($field).to_owned(), std::mem::offset_of!($ty, $field))),*],
+                size_of::<$ty>(),
+            )
+        };
+    }
+    pub(crate) use rust;
+}
+
+#[cfg(test)]
+mod tests {
     use super::*;
 
     #[test]
     fn uniform_layout_matches_the_shader() {
-        let module = wgsl::parse_str(FRAME_WGSL).unwrap();
-        let (members, span) = module
-            .types
-            .iter()
-            .find_map(|(_, ty)| match &ty.inner {
-                TypeInner::Struct { members, span } if ty.name.as_deref() == Some("Frame") => {
-                    Some((members, *span))
-                }
-                _ => None,
-            })
-            .expect("no struct Frame");
-        let shader: Vec<_> = members
-            .iter()
-            .map(|m| (m.name.as_deref().unwrap(), m.offset as usize))
-            .collect();
-        macro_rules! offsets {
-            ($($field:ident),* $(,)?) => {
-                vec![$((stringify!($field), offset_of!(FrameUniform, $field))),*]
-            };
-        }
-        let rust = offsets![
-            view_projection,
+        let rust = layout::rust!(
+            FrameUniform: view_projection,
             camera_block,
             time_of_day,
             camera_fraction,
             fog_start,
             fog_colour,
             fog_end,
-        ];
-        assert_eq!(shader, rust);
-        assert_eq!(span as usize, size_of::<FrameUniform>());
+        );
+        assert_eq!(layout::wgsl(FRAME_WGSL, "Frame"), rust);
     }
 }

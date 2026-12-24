@@ -59,13 +59,16 @@ impl WindowSurface {
     /// while the window is hidden. Present it with `gpu.queue.present`.
     pub fn acquire(&mut self, gpu: &Gpu) -> Option<wgpu::SurfaceTexture> {
         use wgpu::CurrentSurfaceTexture as Current;
-        match self.surface.get_current_texture() {
-            Current::Success(texture) | Current::Suboptimal(texture) => Some(texture),
-            Current::Outdated | Current::Lost => {
-                self.surface.configure(&gpu.device, &self.config);
-                None
+        // Twice, so that a surface that only had to be configured anew costs no frame.
+        for _ in 0..2 {
+            match self.surface.get_current_texture() {
+                Current::Success(texture) | Current::Suboptimal(texture) => return Some(texture),
+                Current::Outdated | Current::Lost => {
+                    self.surface.configure(&gpu.device, &self.config);
+                }
+                Current::Timeout | Current::Occluded | Current::Validation => return None,
             }
-            Current::Timeout | Current::Occluded | Current::Validation => None,
         }
+        None
     }
 }

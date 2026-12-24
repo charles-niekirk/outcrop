@@ -1,6 +1,9 @@
-use std::{sync::Arc, time::Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, anyhow};
 use glam::{DVec3, Vec3};
 use outcrop_render::{
     Camera, DebugBox, DebugBoxes, Fog, FrameInput, Gpu, OverlayInput, Renderer, WindowSurface,
@@ -15,6 +18,12 @@ use winit::{
     window::{Window, WindowId},
 };
 
+/// How long to wait before trying to draw again when a frame could not be drawn, for example
+/// because the window is hidden.
+const RETRY: Duration = Duration::from_millis(100);
+/// With `--frames`, give up when nothing could be drawn for this long.
+const STALLED: Duration = Duration::from_secs(10);
+
 struct View {
     window: Arc<Window>,
     gpu: Gpu,
@@ -25,7 +34,10 @@ struct View {
 
 struct App {
     view: Option<View>,
+    /// Counts only frames that were drawn.
     frames_left: Option<u32>,
+    last_drawn: Instant,
+    retry_at: Instant,
     /// winit callbacks cannot return errors, so the first one is kept and returned from `run`.
     error: Option<anyhow::Error>,
 }
@@ -33,10 +45,11 @@ struct App {
 /// Opens the window and runs until it closes, or until `frames` frames were drawn.
 pub fn run(frames: Option<u32>) -> Result<()> {
     let event_loop = EventLoop::new().context("no display")?;
-    event_loop.set_control_flow(ControlFlow::Poll);
     let mut app = App {
         view: None,
         frames_left: frames,
+        last_drawn: Instant::now(),
+        retry_at: Instant::now(),
         error: None,
     };
     event_loop.run_app(&mut app)?;
@@ -114,6 +127,7 @@ impl ApplicationHandler for App {
             Ok(view) => {
                 view.window.request_redraw();
                 self.view = Some(view);
+                self.last_drawn = Instant::now();
             }
             Err(e) => {
                 self.error = Some(e);
@@ -131,18 +145,24 @@ impl ApplicationHandler for App {
                 view.renderer.resize(view.surface.size());
             }
             WindowEvent::RedrawRequested => {
-                if let Some(frame) = view.surface.acquire(&view.gpu) {
-                    let target = frame.texture.create_view(&Default::default());
-                    let yaw = view.opened.elapsed().as_secs_f32() * 0.2;
-                    let mut input = self::view(yaw, view.renderer.aspect());
-                    input.overlay = Some(OverlayInput {
-                        scale: view.window.scale_factor() as f32,
-                        text: "",
-                    });
-                    view.renderer.render(&target, &input);
-                    view.window.pre_present_notify();
-                    view.gpu.queue.present(frame);
-                }
+                let frame = view.surface.acquire(&view.gpu);
+                self.retry_at = Instant::now() + RETRY;
+                let Some(frame) = frame else {
+                    // `about_to_wait` tries again later. Asking for a redraw here would spin.
+                    return;
+                };
+                let target = frame.texture.create_view(&Default::default());
+                let yaw = view.opened.elapsed().as_secs_f32() * 0.2;
+                let mut input = self::view(yaw, view.renderer.aspect());
+                input.overlay = Some(OverlayInput {
+                    scale: view.window.scale_factor() as f32,
+                    text: "",
+                });
+                view.renderer.render(&target, &input);
+                view.window.pre_present_notify();
+                view.gpu.queue.present(frame);
+
+                self.last_drawn = Instant::now();
                 if let Some(left) = &mut self.frames_left {
                     *left = left.saturating_sub(1);
                     if *left == 0 {
@@ -153,5 +173,23 @@ impl ApplicationHandler for App {
             }
             _ => {}
         }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(view) = &self.view else { return };
+        let now = Instant::now();
+        if self.frames_left.is_some_and(|left| left > 0) && now - self.last_drawn > STALLED {
+            self.error.get_or_insert_with(|| {
+                anyhow!("nothing could be drawn for {STALLED:?}. Is the window hidden?")
+            });
+            event_loop.exit();
+            return;
+        }
+        if now >= self.retry_at {
+            self.retry_at = now + RETRY;
+            view.window.request_redraw();
+        }
+        // A redraw that was asked for wakes the loop earlier.
+        event_loop.set_control_flow(ControlFlow::WaitUntil(self.retry_at));
     }
 }

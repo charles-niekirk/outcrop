@@ -149,6 +149,7 @@ fn timing_changes_the_stats_but_not_the_picture() {
     let frame = frame(BlockPos::default());
     let target = Offscreen::new(&gpu, SIZE.0, SIZE.1);
 
+    renderer.set_gpu_timing(true);
     let first = renderer.render(target.view(), &frame);
     assert!(first.interval.is_none() && first.gpu.is_none());
     let timed = target.read(&gpu).unwrap();
@@ -176,10 +177,52 @@ fn timing_changes_the_stats_but_not_the_picture() {
     assert_eq!(testing::differing_pixels(&timed, &untimed, 0), 0.0);
 }
 
+/// With timing on, every pass gets a render pass of its own, and depth has to survive from one
+/// to the next: the far box is drawn last.
+#[test]
+fn depth_carries_over_between_passes_with_and_without_timing() {
+    let Some(gpu) = testing::gpu() else { return };
+    let boxes = [
+        DebugBox {
+            min: BlockPos::new(-1, -1, -5),
+            size: Vec3::splat(2.0),
+            colour: Vec3::X,
+        },
+        DebugBox {
+            min: BlockPos::new(-4, -4, -12),
+            size: Vec3::splat(8.0),
+            colour: Vec3::Z,
+        },
+    ];
+    let mut renderer = Renderer::new(&gpu, Offscreen::FORMAT, SIZE);
+    for shape in boxes {
+        let pass = DebugBoxes::new(&renderer.setup(), &[shape]);
+        renderer.add(pass);
+    }
+    let mut frame = frame(BlockPos::default());
+    frame.camera = Camera {
+        position: DVec3::ZERO,
+        yaw: 0.0,
+        pitch: 0.0,
+        ..frame.camera
+    };
+    let [timed, merged] = [true, false].map(|timing| {
+        renderer.set_gpu_timing(timing);
+        let image = draw(&gpu, &mut renderer, &frame);
+        let [r, _, b, _] = image.pixel(SIZE.0 / 2, SIZE.1 / 2);
+        assert!(r > 150 && b < 50, "red is in front, timing {timing}");
+        let [r, _, b, _] = image.pixel(SIZE.0 / 2, SIZE.1 / 2 - 50);
+        assert!(b > 150 && r < 50, "blue shows above it, timing {timing}");
+        image
+    });
+    assert_eq!(testing::differing_pixels(&timed, &merged, 0), 0.0);
+}
+
 #[test]
 fn many_frames_without_reading_back() {
     let Some(gpu) = testing::gpu() else { return };
     let mut renderer = renderer(&gpu, BlockPos::default());
+    renderer.set_gpu_timing(true);
     let target = Offscreen::new(&gpu, SIZE.0, SIZE.1);
     for _ in 0..50 {
         renderer.render(target.view(), &frame(BlockPos::default()));
@@ -291,8 +334,17 @@ fn overlay_covers_only_its_corner() {
     let mut renderer = Renderer::new(&gpu, Offscreen::FORMAT, (900, 700));
     let mut frame = frame(BlockPos::default());
     let target = Offscreen::new(&gpu, 900, 700);
-    renderer.render(target.view(), &frame);
+    let available = gpu
+        .device
+        .features()
+        .contains(wgpu::Features::TIMESTAMP_QUERY);
+    for _ in 0..3 {
+        let stats = renderer.render(target.view(), &frame);
+        assert!(stats.gpu.is_none(), "nobody asked for GPU times");
+        target.read(&gpu).unwrap();
+    }
     let without = target.read(&gpu).unwrap();
+    let mut gpu_time = None;
     for scale in [1.0, 1.5, 1.0] {
         frame.overlay = Some(OverlayInput {
             scale,
@@ -300,6 +352,7 @@ fn overlay_covers_only_its_corner() {
         });
         let stats = renderer.render(target.view(), &frame);
         assert_eq!(stats.passes.last().unwrap().name, "overlay");
+        gpu_time = stats.gpu;
         let with = target.read(&gpu).unwrap();
         let brightest = |x: std::ops::Range<u32>, y: std::ops::Range<u32>| {
             x.flat_map(|x| y.clone().map(move |y| (x, y)))
@@ -312,8 +365,9 @@ fn overlay_covers_only_its_corner() {
         with.save_png(std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("overlay.png"))
             .unwrap();
     }
+    assert_eq!(gpu_time.is_some(), available, "the overlay turns timing on");
 
-    // Passes added later are drawn below it, also when they share its render pass.
+    // Passes added later are drawn below it.
     renderer.add(Probe::<0> {
         name: "ui",
         stage: Stage::Overlay,
@@ -328,6 +382,7 @@ fn overlay_covers_only_its_corner() {
     }
 
     frame.overlay = None;
-    renderer.render(target.view(), &frame);
+    let stats = renderer.render(target.view(), &frame);
+    assert!(stats.gpu.is_none());
     assert_eq!(target.read(&gpu).unwrap(), without);
 }

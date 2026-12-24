@@ -23,6 +23,7 @@ pub struct Renderer {
     /// Sorted by stage.
     passes: Vec<Box<dyn Pass>>,
     timer: Option<GpuTimer>,
+    /// Whether the caller asked for GPU times.
     timing: bool,
     /// When the previous frame began.
     previous: Option<Instant>,
@@ -74,7 +75,7 @@ impl Renderer {
             frame_group,
             passes: Vec::new(),
             timer: GpuTimer::new(gpu),
-            timing: true,
+            timing: false,
             previous: None,
             stats: FrameStats::default(),
         };
@@ -127,16 +128,14 @@ impl Renderer {
         self.size.0 as f32 / self.size.1 as f32
     }
 
-    /// Whether passes are timed on the GPU, where it can. On by default.
+    /// Asks for GPU times in [`FrameStats`], where the adapter has them. Off by default; frames
+    /// that show the developer overlay are timed either way.
     ///
     /// Timestamps can only be taken around whole render passes. With timing on, every [`Pass`]
     /// therefore gets a render pass of its own, which costs a tile-based GPU a round trip to
     /// memory each. With timing off, they share one. The picture is the same.
     pub fn set_gpu_timing(&mut self, on: bool) {
         self.timing = on;
-        if let Some(timer) = &mut self.timer {
-            timer.clear();
-        }
     }
 
     /// Draws one frame to `target`, which must have the format and size given to the renderer.
@@ -176,10 +175,16 @@ impl Renderer {
             }
         }
 
-        let mut timer = self.timer.as_mut().filter(|_| self.timing);
+        let timing = self.timing || (cfg!(feature = "debug-ui") && frame.overlay.is_some());
+        let mut timer = self.timer.as_mut();
         if let Some(timer) = &mut timer {
-            timer.begin(device, &mut encoder);
+            if timing {
+                timer.begin(device, &mut encoder);
+            } else {
+                timer.clear();
+            }
         }
+        let mut timer = timer.filter(|_| timing);
 
         // One render pass per group. The first clears, even if there is nothing to draw.
         let passes = &self.passes;

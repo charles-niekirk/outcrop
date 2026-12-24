@@ -4,6 +4,8 @@ use outcrop_types::BlockPos;
 
 use crate::{Pass, PassSetup, Prepare, Stage, depth_test};
 
+const BOXES_WGSL: &str = include_str!("shaders/boxes.wgsl");
+
 /// An axis-aligned box in one colour.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DebugBox {
@@ -24,7 +26,7 @@ pub struct DebugBoxes {
     count: u32,
 }
 
-/// `Box` in `shaders/boxes.wgsl`.
+/// `Box` in `shaders/boxes.wgsl`. The layouts are compared in a test.
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 #[repr(C)]
 struct BoxData {
@@ -80,7 +82,7 @@ impl DebugBoxes {
                 resource: buffer.as_entire_binding(),
             }],
         });
-        let shader = setup.shader("boxes", include_str!("shaders/boxes.wgsl"));
+        let shader = setup.shader("boxes", BOXES_WGSL);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("boxes"),
             bind_group_layouts: &[Some(setup.frame_layout), Some(&layout)],
@@ -137,5 +139,18 @@ impl Pass for DebugBoxes {
         render_pass.set_pipeline(&self.pipeline);
         render_pass.set_bind_group(1, &self.group, &[]);
         render_pass.draw(0..36, 0..self.count);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frame::{FRAME_WGSL, layout};
+
+    #[test]
+    fn box_layout_matches_the_shader() {
+        let source = [FRAME_WGSL, BOXES_WGSL].concat();
+        let rust = layout::rust!(BoxData: min, size, colour);
+        assert_eq!(layout::wgsl(&source, "Box"), rust);
     }
 }

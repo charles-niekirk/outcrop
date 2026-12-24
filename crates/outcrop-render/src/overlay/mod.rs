@@ -26,6 +26,8 @@ pub(crate) struct DebugOverlay {
     history: [Duration; HISTORY],
     next: usize,
     primitives: Vec<epaint::ClippedPrimitive>,
+    /// Textures the last painted frame was the last to use.
+    to_free: Vec<egui::TextureId>,
     screen: egui_wgpu::ScreenDescriptor,
 }
 
@@ -48,6 +50,7 @@ impl DebugOverlay {
             history: [Duration::ZERO; HISTORY],
             next: 0,
             primitives: Vec::new(),
+            to_free: Vec::new(),
             screen: egui_wgpu::ScreenDescriptor {
                 size_in_pixels: [1, 1],
                 pixels_per_point: 1.0,
@@ -148,6 +151,10 @@ impl Pass for DebugOverlay {
             self.next = (self.next + 1) % HISTORY;
         }
         self.primitives.clear();
+        // The frame that still used these has been submitted by now.
+        for id in self.to_free.drain(..) {
+            self.painter.free_texture(&id);
+        }
         let Some(overlay) = ctx.frame.overlay else {
             return;
         };
@@ -202,9 +209,8 @@ impl Pass for DebugOverlay {
                     .update_texture(&gpu.device, &gpu.queue, id, delta);
             }
         }
-        for id in textures.free.drain() {
-            self.painter.free_texture(&id);
-        }
+        // Only after painting, which comes later this frame.
+        self.to_free.extend(textures.free.drain());
         self.primitives = self.context.tessellate(output.shapes, scale);
         // Only paint callbacks return command buffers, and there are none.
         self.painter.update_buffers(
