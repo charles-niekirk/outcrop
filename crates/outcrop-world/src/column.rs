@@ -188,7 +188,10 @@ mod tests {
         column.set(BlockPos::new(o.x, MAX_Y - 1, o.z), BlockState(1));
         column.set(BlockPos::new(o.x + 1, MIN_Y, o.z), BlockState(1));
         column.heights_mut()[2] = 7;
+        let snapshot = column.clone();
         column.recompute_heights(|state| !state.is_air());
+        assert_eq!(snapshot.height(o.x, o.z), MIN_Y);
+        assert_eq!(snapshot.height(o.x + 2, o.z), 7);
         assert_eq!(column.height(o.x, o.z), MAX_Y);
         assert_eq!(column.height(o.x + 1, o.z), MIN_Y + 1);
         assert_eq!(column.height(o.x + 2, o.z), MIN_Y);
@@ -205,12 +208,18 @@ mod tests {
         fn heights_match_a_search_from_the_top(
             blocks in prop::collection::vec((0..32, MIN_Y..MAX_Y, 0..32, 0_u16..6), 0..300),
             floor in prop::option::of(0..SECTIONS_PER_COLUMN),
+            varied in prop::option::of(0..SECTIONS_PER_COLUMN),
         ) {
             // Odd states stop light, even ones (air, glass) do not.
             let blocks_sky = |state: BlockState| state.0 % 2 == 1;
             let mut column = Column::empty(ColumnPos::new(3, -4));
             if let Some(floor) = floor {
                 column.sections[floor] = Arc::new(Section::uniform(BlockState(3)));
+            }
+            if let Some(varied) = varied {
+                // Too many states for a palette. Only every other `x` stops light.
+                let states = std::array::from_fn(|i| BlockState((i % 600) as u16));
+                column.sections[varied] = Arc::new(Section::from_blocks(&states));
             }
             let o = column.pos.section(0).origin();
             for (x, y, z, state) in blocks {

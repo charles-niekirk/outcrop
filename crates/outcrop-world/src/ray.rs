@@ -42,7 +42,8 @@ impl Axis {
 ///
 /// `hit` sees every voxel the ray passes through once, nearest first, beginning with the one
 /// that contains `origin`. The walk ends after `max` blocks. `dir` need not be normalised; the
-/// result is `None` if it is zero, or if any input is not a usable number.
+/// result is `None` if it is zero, or if any input is not a usable number. That includes a `dir` so
+/// short or long that its squared length leaves the range of `f64`, such as 1e-200 or 1e160.
 ///
 /// A voxel owns its lower faces, as in [`BlockPos::containing`]: a ray running along an edge
 /// stays in one row of voxels. One that crosses an edge exactly also visits a voxel beside it
