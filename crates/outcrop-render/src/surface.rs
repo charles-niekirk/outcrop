@@ -41,6 +41,11 @@ impl WindowSurface {
         self.config.format
     }
 
+    /// Size in pixels of the images that [`Self::acquire`] returns.
+    pub fn size(&self) -> (u32, u32) {
+        (self.config.width, self.config.height)
+    }
+
     /// Ignores zero sizes, which some systems report for minimised windows.
     pub fn resize(&mut self, gpu: &Gpu, width: u32, height: u32) {
         if width > 0 && height > 0 {

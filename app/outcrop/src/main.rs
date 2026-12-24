@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Parser;
-use outcrop_render::{Gpu, Offscreen, TestPattern};
+use outcrop_render::{Gpu, Offscreen};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Parser)]
@@ -35,17 +35,20 @@ fn parse_size(s: &str) -> Result<(u32, u32), String> {
 
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("info,wgpu_core=warn,wgpu_hal=warn,naga=warn")),
-        )
+        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+            // egui complains that the overlay brings its own glyphs and draws to an sRGB target.
+            EnvFilter::new(
+                "info,wgpu_core=warn,wgpu_hal=warn,naga=warn,egui_wgpu=error,epaint::text=off",
+            )
+        }))
         .init();
     let args = Args::parse();
     match args.screenshot {
         Some(path) => {
             let gpu = Gpu::headless()?;
             let target = Offscreen::new(&gpu, args.size.0, args.size.1);
-            TestPattern::new(&gpu, Offscreen::FORMAT).draw(&gpu, target.view());
+            let mut renderer = window::scene(&gpu, Offscreen::FORMAT, args.size);
+            renderer.render(target.view(), &window::view(0.0, renderer.aspect()));
             target.read(&gpu)?.save_png(&path)?;
             tracing::info!(path = %path.display(), "screenshot written");
             Ok(())

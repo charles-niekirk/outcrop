@@ -15,8 +15,11 @@ pub enum GpuError {
     ReadBack(String),
 }
 
-/// The graphics device. Everything the renderer owns is created from this.
-#[derive(Debug)]
+/// Used where the adapter has them. Code that depends on one asks `device.features()`.
+const OPTIONAL_FEATURES: wgpu::Features = wgpu::Features::TIMESTAMP_QUERY;
+
+/// The graphics device. Everything the renderer owns is created from this. Clones share it.
+#[derive(Clone, Debug)]
 pub struct Gpu {
     pub instance: wgpu::Instance,
     pub adapter: wgpu::Adapter,
@@ -50,6 +53,7 @@ impl Gpu {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("outcrop"),
+                required_features: adapter.features() & OPTIONAL_FEATURES,
                 ..Default::default()
             })
             .block_on()?;

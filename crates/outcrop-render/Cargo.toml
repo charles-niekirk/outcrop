@@ -11,10 +11,23 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["debug-ui"]
+# The developer overlay: frame times, pass timings, adapter.
+debug-ui = ["dep:egui", "dep:egui-wgpu"]
+
 [dependencies]
+outcrop-types.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true
+egui = { workspace = true, optional = true }
+egui-wgpu = { workspace = true, optional = true }
+glam.workspace = true
 png.workspace = true
 pollster.workspace = true
+smallvec.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
