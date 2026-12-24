@@ -2,6 +2,7 @@
 
 mod common;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
@@ -49,6 +50,11 @@ fn mesh(around: &Neighbourhood, registry: &BlockRegistry) -> SectionMesh {
     let mut mesh = SectionMesh::default();
     mesh_section(around, registry, &mut Scratch::default(), &mut mesh);
     mesh
+}
+
+thread_local! {
+    /// Never replaced, so that what one call leaves behind could reach the next.
+    static REUSED: RefCell<(Scratch, SectionMesh)> = RefCell::default();
 }
 
 fn layers(mesh: &SectionMesh) -> [(RenderLayer, &[Vec<Quad>; 6]); 3] {
@@ -256,7 +262,12 @@ fn check(
     known: &[bool; 27],
 ) -> SectionMesh {
     let is_known = |[x, y, z]: [usize; 3]| known[y * 9 + z * 3 + x];
-    let mesh = mesh(&world.around(pos, is_known), registry);
+    let around = world.around(pos, is_known);
+    let mesh = mesh(&around, registry);
+    REUSED.with_borrow_mut(|(scratch, reused)| {
+        mesh_section(&around, registry, scratch, reused);
+        assert!(*reused == mesh, "an earlier call changed the mesh");
+    });
     let faces = naive(registry, |p| {
         let place = p.map(|c| (c / 32) as usize);
         let y = pos.origin().y + p[1] - MIDDLE;
@@ -316,15 +327,16 @@ fn only_the_sky_side_of_the_world_is_open() {
     let world = World::new(|_| state("stone"));
     let mut known = [false; 27];
     known[13] = true;
+    // First, so that the top is meshed with memory that a buried section has used.
+    let bottom = SectionPos::new(0, MIN_SECTION_Y, 0);
+    assert!(check(&world, registry(), bottom, &known).is_empty());
+
     let top = SectionPos::new(0, MIN_SECTION_Y + 15, 0);
     let mesh = check(&world, registry(), top, &known);
     assert_eq!(counts(&mesh.opaque), [0, 1, 0, 0, 0, 0]);
     let quad = mesh.opaque[Direction::Up.index()][0].fields().unwrap();
     assert_eq!((quad.width, quad.height), (32, 32));
     assert_eq!(quad.light, [Light::FULL_SKY; 4]);
-
-    let bottom = SectionPos::new(0, MIN_SECTION_Y, 0);
-    assert!(check(&world, registry(), bottom, &known).is_empty());
 }
 
 #[test]

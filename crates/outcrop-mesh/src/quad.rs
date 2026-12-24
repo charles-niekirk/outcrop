@@ -14,10 +14,13 @@ use outcrop_world::Light;
 /// | 0 | 28..32 | zero |
 /// | 1 | 0..12 | texture layer |
 /// | 1 | 12..20 | ambient occlusion, 2 bits per corner, corner 0 lowest: 0 darkest, 3 open |
-/// | 1 | 20..28 | tint: until PR-301 the number of the `Tint` variant, 0 for none |
+/// | 1 | 20..28 | tint, until PR-301: 0 none, 1 grass, 2 foliage, 3 water |
 /// | 1 | 28 | flip: the diagonal joins corners 1 and 3 instead of 0 and 2 |
 /// | 1 | 29..32 | zero |
 /// | 2 | 0..32 | light, one byte per corner, corner 0 lowest: block in bits 0..4, sky in 4..8 |
+///
+/// **Stride.** Quads lie [`STRIDE`] = 12 bytes apart. In WGSL, `array<vec3<u32>>` has a stride of
+/// 16, so the shader must read an `array<u32>`: quad `i` is at `3 * i`, `3 * i + 1`, `3 * i + 2`.
 ///
 /// **Corners.** Corner `k` lies at [`CORNERS`]`[k]`, in units of width along `u` and height
 /// along `v`:
@@ -47,10 +50,24 @@ use outcrop_world::Light;
 /// joins the brighter pair of corners.
 ///
 /// **Texture coordinates.** Width and height follow the axes above, which are not upright on every
-/// side. Derive the coordinates from the position instead: with repeat addressing, one block is
-/// one texture.
+/// side. Derive the coordinates from a corner's position `p` instead, with `s` and `t` from
+/// [`TEXTURE_AXES`]`[face]`: `(dot(p, s), dot(p, t))`. With repeat addressing, one block is one
+/// texture, and negative coordinates are fine. As usual (0, 0) is the top left of the image and
+/// `t` grows downwards. Seen from outside, no image is mirrored, and they lie like this:
+///
+/// | Face | Top of the image | Right of the image | Coordinates |
+/// | --- | --- | --- | --- |
+/// | Down | +Z | +X | `(x, -z)` |
+/// | Up | -Z | +X | `(x, z)` |
+/// | North | +Y | -X | `(-x, -y)` |
+/// | South | +Y | +X | `(x, -y)` |
+/// | West | +Y | +Z | `(z, -y)` |
+/// | East | +Y | -Z | `(-z, -y)` |
 pub mod layout {
     use outcrop_types::Axis;
+
+    /// Bytes from one quad to the next.
+    pub const STRIDE: usize = size_of::<super::Quad>();
 
     // Word 0.
     pub const X_SHIFT: u32 = 0;
@@ -89,6 +106,17 @@ pub mod layout {
         [Axis::X, Axis::Y],
         [Axis::Z, Axis::Y],
         [Axis::Y, Axis::Z],
+    ];
+
+    /// The directions in which the texture coordinates `s` and `t` of each face grow, as
+    /// `(x, y, z)`, in `Direction` order.
+    pub const TEXTURE_AXES: [[[i32; 3]; 2]; 6] = [
+        [[1, 0, 0], [0, 0, -1]],
+        [[1, 0, 0], [0, 0, 1]],
+        [[-1, 0, 0], [0, -1, 0]],
+        [[1, 0, 0], [0, -1, 0]],
+        [[0, 0, 1], [0, -1, 0]],
+        [[0, 0, -1], [0, -1, 0]],
     ];
 
     /// `u` and `v` of each corner.
@@ -210,6 +238,7 @@ fn flips(surface: u32, light: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use outcrop_content::Tint;
     use outcrop_types::Axis;
     use proptest::prelude::*;
 
@@ -283,6 +312,30 @@ mod tests {
         }
     }
 
+    /// `Tint` does not number its variants itself, and the shader's palette relies on them.
+    #[test]
+    fn numbers_the_shader_relies_on() {
+        let tints = [Tint::None, Tint::Grass, Tint::Foliage, Tint::Water];
+        assert_eq!(tints.map(|tint| tint as u32), [0, 1, 2, 3]);
+        assert_eq!(STRIDE, 12);
+    }
+
+    fn cross([a, b, c]: [i32; 3], [d, e, f]: [i32; 3]) -> (i32, i32, i32) {
+        (b * f - c * e, c * d - a * f, a * e - b * d)
+    }
+
+    #[test]
+    fn textures_are_upright_and_not_mirrored() {
+        for face in Direction::ALL {
+            let [right, down] = TEXTURE_AXES[face.index()];
+            let up = down.map(|c| -c);
+            assert_eq!(cross(right, up), face.offset(), "{face:?}");
+            if face.axis() != Axis::Y {
+                assert_eq!(up, [0, 1, 0], "{face:?}");
+            }
+        }
+    }
+
     #[test]
     fn axes_make_every_face_counter_clockwise() {
         let unit = |axis| match axis {
@@ -291,9 +344,8 @@ mod tests {
             Axis::Z => [0, 0, 1],
         };
         for face in Direction::ALL {
-            let [[a, b, c], [d, e, f]] = AXES[face.index()].map(unit);
-            let normal = (b * f - c * e, c * d - a * f, a * e - b * d);
-            assert_eq!(normal, face.offset(), "{face:?}");
+            let [u, v] = AXES[face.index()].map(unit);
+            assert_eq!(cross(u, v), face.offset(), "{face:?}");
         }
         // In the plane of `u` and `v`, twice the area of each triangle, positive if it is
         // counter-clockwise. Together they cover the square.
