@@ -1,5 +1,7 @@
 use outcrop_types::{LocalPos, SECTION_VOLUME};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeSeed};
+
+use crate::wire::{Bytes, BytesOfLen};
 
 /// Light at one voxel, packed as `sky << 4 | block`. Each channel runs from 0 to 15.
 ///
@@ -32,25 +34,34 @@ impl Light {
 }
 
 /// Light for one 32³ section. Shared as `Arc`, edited through `Arc::make_mut`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LightSection(Repr);
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Repr {
     Uniform(Light),
-    /// Invariant: holds exactly `SECTION_VOLUME` entries.
-    Dense(#[serde(deserialize_with = "full_section")] Box<[Light]>),
+    /// The bytes of [`Light`]. Invariant: holds exactly `SECTION_VOLUME` entries.
+    Dense(Box<[u8]>),
 }
 
-fn full_section<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Box<[Light]>, D::Error> {
-    let light = Box::<[Light]>::deserialize(d)?;
-    if light.len() == SECTION_VOLUME {
-        Ok(light)
-    } else {
-        Err(serde::de::Error::invalid_length(
-            light.len(),
-            &"32768 light values",
-        ))
+/// Written as a byte array of [`Light`] values: one if uniform, otherwise one per voxel.
+impl Serialize for LightSection {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match &self.0 {
+            Repr::Uniform(light) => Bytes(&[light.0]).serialize(s),
+            Repr::Dense(values) => Bytes(values).serialize(s),
+        }
+    }
+}
+
+/// Rejects a wrong length, so a damaged save or message cannot cause a panic later.
+impl<'de> Deserialize<'de> for LightSection {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let values = BytesOfLen(&[1, SECTION_VOLUME]).deserialize(d)?;
+        Ok(Self(match *values {
+            [light] => Repr::Uniform(Light(light)),
+            _ => Repr::Dense(values),
+        }))
     }
 }
 
@@ -69,7 +80,7 @@ impl LightSection {
     pub fn get(&self, pos: LocalPos) -> Light {
         match &self.0 {
             Repr::Uniform(light) => *light,
-            Repr::Dense(values) => values[pos.index()],
+            Repr::Dense(values) => Light(values[pos.index()]),
         }
     }
 
@@ -77,11 +88,11 @@ impl LightSection {
         match &mut self.0 {
             Repr::Uniform(old) if *old == light => {}
             Repr::Uniform(old) => {
-                let mut values = vec![*old; SECTION_VOLUME].into_boxed_slice();
-                values[pos.index()] = light;
+                let mut values = vec![old.0; SECTION_VOLUME].into_boxed_slice();
+                values[pos.index()] = light.0;
                 self.0 = Repr::Dense(values);
             }
-            Repr::Dense(values) => values[pos.index()] = light,
+            Repr::Dense(values) => values[pos.index()] = light.0,
         }
     }
 
@@ -97,7 +108,11 @@ impl LightSection {
     pub fn copy_to(&self, out: &mut [Light; SECTION_VOLUME]) {
         match &self.0 {
             Repr::Uniform(light) => out.fill(*light),
-            Repr::Dense(values) => out.copy_from_slice(values),
+            Repr::Dense(values) => {
+                for (out, &value) in out.iter_mut().zip(values) {
+                    *out = Light(value);
+                }
+            }
         }
     }
 
@@ -105,7 +120,7 @@ impl LightSection {
         if let Repr::Dense(values) = &self.0 {
             let first = values[0];
             if values.iter().all(|&v| v == first) {
-                self.0 = Repr::Uniform(first);
+                self.0 = Repr::Uniform(Light(first));
             }
         }
     }
@@ -143,5 +158,31 @@ mod tests {
         s.compact();
         assert_eq!(s.as_uniform(), Some(Light::FULL_SKY));
         assert_eq!(s.heap_bytes(), 0);
+    }
+
+    #[test]
+    fn survives_encoding_and_rejects_other_lengths() {
+        let uniform = LightSection::uniform(Light::new(3, 12));
+        let mut dense = uniform.clone();
+        for i in 0..SECTION_VOLUME {
+            dense.set(LocalPos::from_index(i).unwrap(), Light(i as u8));
+        }
+        for section in [&uniform, &dense] {
+            let bytes = postcard::to_stdvec(section).unwrap();
+            assert_eq!(
+                &postcard::from_bytes::<LightSection>(&bytes).unwrap(),
+                section
+            );
+            assert!(postcard::from_bytes::<LightSection>(&bytes[..bytes.len() - 1]).is_err());
+        }
+        assert_eq!(postcard::to_stdvec(&uniform).unwrap().len(), 2);
+        for len in [0, 2, SECTION_VOLUME - 1, SECTION_VOLUME + 1] {
+            let bytes = postcard::to_stdvec(&Bytes(&vec![0; len])).unwrap();
+            assert!(postcard::from_bytes::<LightSection>(&bytes).is_err());
+        }
+
+        let mut out = [Light::DARK; SECTION_VOLUME];
+        dense.copy_to(&mut out);
+        assert!(out.iter().enumerate().all(|(i, l)| l.0 == i as u8));
     }
 }

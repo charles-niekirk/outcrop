@@ -11,9 +11,20 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[lib]
+# Criterion's own arguments would confuse the default harness.
+bench = false
+
+[[bench]]
+name = "section"
+harness = false
+
 [dependencies]
+glam.workspace = true
 outcrop-types.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
+postcard.workspace = true
 proptest.workspace = true

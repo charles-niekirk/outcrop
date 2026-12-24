@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use outcrop_types::{
-    BiomeId, BlockPos, BlockState, COLUMN_AREA, ColumnPos, MIN_Y, SECTIONS_PER_COLUMN, column_index,
+    BiomeId, BlockPos, BlockState, COLUMN_AREA, ColumnPos, MIN_Y, SECTION_SIZE, SECTION_VOLUME,
+    SECTIONS_PER_COLUMN, column_index,
 };
 use serde::{Deserialize, Serialize};
 
@@ -109,6 +110,35 @@ impl Column {
         Arc::make_mut(&mut self.heights)
     }
 
+    /// Finds every [`height`](Self::height) from scratch. `blocks_sky` says which states stop
+    /// sky light.
+    pub fn recompute_heights(&mut self, blocks_sky: impl Fn(BlockState) -> bool) {
+        let mut heights = [MIN_Y as i16; COLUMN_AREA];
+        let mut open = COLUMN_AREA;
+        let mut blocks = [BlockState::AIR; SECTION_VOLUME];
+        'sections: for (i, section) in self.sections.iter().enumerate().rev() {
+            if !section.may_contain(&blocks_sky) {
+                continue;
+            }
+            section.copy_to(&mut blocks);
+            // `LocalPos` order: each layer is laid out like a heightmap.
+            for (y, layer) in blocks.as_chunks::<COLUMN_AREA>().0.iter().enumerate().rev() {
+                let above = MIN_Y + i as i32 * SECTION_SIZE + y as i32 + 1;
+                for (height, &state) in heights.iter_mut().zip(layer) {
+                    // `MIN_Y` still means "nothing found": every real height is above it.
+                    if *height == MIN_Y as i16 && blocks_sky(state) {
+                        *height = above as i16;
+                        open -= 1;
+                    }
+                }
+                if open == 0 {
+                    break 'sections;
+                }
+            }
+        }
+        self.heights_mut().copy_from_slice(&heights);
+    }
+
     #[inline]
     pub fn biome(&self, x: i32, z: i32) -> BiomeId {
         self.biomes[column_index(x, z)]
@@ -124,6 +154,7 @@ impl Column {
 mod tests {
     use super::*;
     use outcrop_types::MAX_Y;
+    use proptest::prelude::*;
 
     #[test]
     fn edits_do_not_affect_snapshots() {
@@ -147,6 +178,63 @@ mod tests {
             let pos = BlockPos::new(0, y, 0);
             column.set(pos, BlockState(3));
             assert_eq!(column.get(pos), BlockState::AIR);
+        }
+    }
+
+    #[test]
+    fn heights_reach_both_ends_of_the_world() {
+        let mut column = Column::empty(ColumnPos::new(-2, 1));
+        let o = column.pos.section(0).origin();
+        column.set(BlockPos::new(o.x, MAX_Y - 1, o.z), BlockState(1));
+        column.set(BlockPos::new(o.x + 1, MIN_Y, o.z), BlockState(1));
+        column.heights_mut()[2] = 7;
+        let snapshot = column.clone();
+        column.recompute_heights(|state| !state.is_air());
+        assert_eq!(snapshot.height(o.x, o.z), MIN_Y);
+        assert_eq!(snapshot.height(o.x + 2, o.z), 7);
+        assert_eq!(column.height(o.x, o.z), MAX_Y);
+        assert_eq!(column.height(o.x + 1, o.z), MIN_Y + 1);
+        assert_eq!(column.height(o.x + 2, o.z), MIN_Y);
+
+        column.sections = std::array::from_fn(|_| Arc::new(Section::uniform(BlockState(1))));
+        column.recompute_heights(|state| !state.is_air());
+        assert!(column.heights.iter().all(|&h| i32::from(h) == MAX_Y));
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn heights_match_a_search_from_the_top(
+            blocks in prop::collection::vec((0..32, MIN_Y..MAX_Y, 0..32, 0_u16..6), 0..300),
+            floor in prop::option::of(0..SECTIONS_PER_COLUMN),
+            varied in prop::option::of(0..SECTIONS_PER_COLUMN),
+        ) {
+            // Odd states stop light, even ones (air, glass) do not.
+            let blocks_sky = |state: BlockState| state.0 % 2 == 1;
+            let mut column = Column::empty(ColumnPos::new(3, -4));
+            if let Some(floor) = floor {
+                column.sections[floor] = Arc::new(Section::uniform(BlockState(3)));
+            }
+            if let Some(varied) = varied {
+                // Too many states for a palette. Only every other `x` stops light.
+                let states = std::array::from_fn(|i| BlockState((i % 600) as u16));
+                column.sections[varied] = Arc::new(Section::from_blocks(&states));
+            }
+            let o = column.pos.section(0).origin();
+            for (x, y, z, state) in blocks {
+                column.set(BlockPos::new(o.x + x, y, o.z + z), BlockState(state));
+            }
+            column.recompute_heights(blocks_sky);
+            for z in o.z..o.z + SECTION_SIZE {
+                for x in o.x..o.x + SECTION_SIZE {
+                    let expected = (MIN_Y..MAX_Y)
+                        .rev()
+                        .find(|&y| blocks_sky(column.get(BlockPos::new(x, y, z))))
+                        .map_or(MIN_Y, |y| y + 1);
+                    prop_assert_eq!(column.height(x, z), expected);
+                }
+            }
         }
     }
 }

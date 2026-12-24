@@ -4,3 +4,4 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 
 - Move to wgpu 31 once `egui-wgpu` supports it.
 - Logs lying along x or z need their side textures rotated in the face; quads carry no UV rotation.
+- PR-207: nothing calls `Section::compact` on the sim's live sections. If only the I/O copy is compacted, an edited section never shrinks in memory.

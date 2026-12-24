@@ -1,12 +1,17 @@
-//! Voxel storage: copy-on-write sections, light and columns.
+//! Voxel storage: copy-on-write sections, light and columns, and the queries on them.
 //!
-//! The public API of [`Section`], [`LightSection`] and [`Column`] is a contract. The storage
-//! behind it is a plain array for now; PR-101 replaces it with bit-packed palettes.
+//! The public API of [`Section`], [`LightSection`] and [`Column`] is a contract. How they store
+//! their voxels is not: see `Repr` in each module.
 
 mod column;
 mod light_section;
+mod packed;
+mod palette;
+mod ray;
 mod section;
+mod wire;
 
 pub use column::{Column, ColumnStage};
 pub use light_section::{Light, LightSection};
+pub use ray::{RayHit, raycast};
 pub use section::Section;
