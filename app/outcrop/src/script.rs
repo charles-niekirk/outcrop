@@ -502,19 +502,19 @@ mod tests {
                 WaitLoaded,
                 Walk(seconds: 1.0, forward: false),
                 Look(yaw: 30.0, pitch: -10.0),
-                Walk(seconds: 6.0),
+                Walk(seconds: 5.0),
                 Look(yaw: 120.0, pitch: -10.0),
-                Walk(seconds: 6.0, sprint: true, jump: true),
+                Walk(seconds: 4.0, sprint: true, jump: true),
                 Look(yaw: 210.0, pitch: -10.0),
-                Walk(seconds: 3.0, sneak: true),
+                Walk(seconds: 2.0, sneak: true),
                 Look(yaw: 300.0, pitch: -10.0),
-                Walk(seconds: 12.0, jump: true),
+                Walk(seconds: 8.0, jump: true),
                 Fly(seconds: 1.0, sprint: true, climb: 1.0),
                 Walk(seconds: 2.0),
                 Teleport(10.5, 250.0, 10.5),
                 WaitLoaded,
-                Walk(seconds: 6.0, forward: false),
-                Walk(seconds: 2.0),
+                Walk(seconds: 5.0, forward: false),
+                Walk(seconds: 1.0),
                 Expect(Corrections(0)),
             ]"#,
         );
@@ -523,7 +523,9 @@ mod tests {
         for transport in [TransportKind::Local, TransportKind::Serialized] {
             let mut setup = setup();
             setup.transport = transport;
-            let mut player = Player::new(&gpu, SIZE, setup, Pace::Simulated).unwrap();
+            // Nobody looks at these frames, and there are many of them.
+            setup.view = ViewDistance::new(2);
+            let mut player = Player::new(&gpu, (32, 18), setup, Pace::Simulated).unwrap();
             player.play(&steps[..1], None).unwrap();
             let start = player.game.client().player.position;
             player.play(&steps[1..10], None).unwrap();
