@@ -21,7 +21,7 @@ On the reference machine (M4 Pro, 24 GB), 2560×1440, view radius 16 sections, f
 
 The first results, measured at the end of Phase 1, are in `benches/results/` (`phase-1`,
 `phase-1-second` for the run right after it, and `phase-1-tick`). Main-thread CPU per frame was
-missed: the longest frame took 7.7 and 8.2 ms, and 3 frames of 4,800 took more than 3 ms.
+missed: the longest frame took 6.7 and 7.2 ms, and 7 frames of 4,800 took more than 3 ms.
 
 ## Commands
 
@@ -66,9 +66,15 @@ The longest frames are listed with the part of the frame they spent their time i
 ### Times depend on how the machine sleeps
 
 Between frames the game sleeps, as a window that waits for the screen does. The system then
-lowers clocks, and that is most of what a frame costs: with the main thread spinning instead,
-the same build measured a main-thread p50 of 0.12 ms instead of 0.85 ms. The budgets are judged
-with sleeping, which is how the game is played. Expect a few percent between runs.
+lowers clocks, and that is most of what a frame costs. With the threads that draw spinning
+instead, the same build measured a main-thread p50 of 0.11 to 0.12 ms instead of 0.79 to 0.86,
+a frame p50 of 1.7 to 1.9 ms instead of 3.7 to 4.1, and longest frames under 0.9 ms instead of 5
+to 8 ms. The budgets are judged with sleeping, which is how the game is played.
+
+**Runs differ by up to 10 % in frame p50.** In eight runs on an idle M4 Pro it was either 3.74 to
+3.79 ms or 4.01 to 4.11 ms, with the GPU p50 at 2.1 or 2.35 ms: the GPU settles on one of two
+clocks. Do not read a change under 10 % in one run as real; compare several. Counts do not have
+this problem.
 
 ## CI
 
