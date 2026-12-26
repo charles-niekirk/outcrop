@@ -6,7 +6,9 @@ mod common;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use common::{Gate, Gated, LONG, Markers, TestClient, circle, config, settle, sorted};
+use common::{
+    Gate, Gated, LONG, Markers, TestClient, circle, config, settle, sorted, with_neighbours,
+};
 use outcrop_jobs::{JobKind, JobPool};
 use outcrop_protocol::ColumnGenerator;
 use outcrop_sim::{Sim, TransportKind};
@@ -27,7 +29,10 @@ fn stuck() -> (Sim, TestClient, Gate, Arc<JobPool>, JobKind) {
     client.read();
     assert_eq!(gate.started.recv_timeout(LONG), Ok(START));
     let kind = jobs.kind("generate", 1);
-    assert_eq!(jobs.counts(kind).queued, circle(START, 5).len() - 1);
+    assert_eq!(
+        jobs.counts(kind).queued,
+        with_neighbours(circle(START, 5)).len() - 1
+    );
     (sim, client, gate, jobs, kind)
 }
 
@@ -50,13 +55,14 @@ fn columns_out_of_range_are_not_made() {
     let far = ColumnPos::new(500, 0);
     client.move_to_column(far);
     sim.tick();
-    assert_eq!(jobs.counts(kind).queued, circle(far, 5).len());
+    let needed = with_neighbours(circle(far, 5));
+    assert_eq!(jobs.counts(kind).queued, needed.len());
     gate.open();
     settle(&mut sim, &mut client);
-    assert_eq!(sorted(gate.started.try_iter()), circle(far, 5));
+    assert_eq!(sorted(gate.started.try_iter()), needed);
     // The one that was already being made arrived too late, and was thrown away.
     assert_eq!(sorted(client.columns.keys().copied()), circle(far, 5));
-    assert_eq!(sim.columns().0, client.columns.len());
+    assert_eq!(sim.columns().0, needed.len());
 }
 
 /// Waits at the gate and then panics, but only the first time.

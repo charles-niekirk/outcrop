@@ -4,26 +4,42 @@ use std::sync::Arc;
 
 use bevy_ecs::prelude::*;
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use outcrop_jobs::{JobId, JobKind, JobPool};
+use outcrop_jobs::{JobCounts, JobId, JobKind, JobPool};
 use outcrop_protocol::ColumnGenerator;
-use outcrop_types::ColumnPos;
+use outcrop_types::{BlockPos, BlockState, ColumnPos};
 use outcrop_world::Column;
 use rustc_hash::FxHashMap;
 
 use crate::rings::Ticket;
 use crate::view::{UNLOAD_MARGIN, View};
 
-/// All columns that some player's [`Ticket`] asks for, and a margin around them.
+/// All columns that some player's [`Ticket`] needs, and a margin around them.
 #[derive(Resource)]
 pub(crate) struct Chunks {
     columns: FxHashMap<ColumnPos, Slot>,
-    /// Columns that came in during this tick, at stage `Features`.
+    /// Columns that came in during this tick, usually at stage `Features`, and those that could
+    /// not be generated.
     pub arrived: Vec<ColumnPos>,
+    /// Columns that were dropped during this tick.
+    pub left: Vec<ColumnPos>,
+    /// Blocks that changed since light was last brought up to date. See [`Self::set_block`].
+    pub changes: Vec<BlockChange>,
     tickets: Vec<Ticket>,
+    /// Whether the tickets, and with them the [ranks](Self::rank), are new since light was last
+    /// brought up to date.
+    pub moved: bool,
     loader: Loader,
     /// Reused by [`update_tickets`].
     new_tickets: Vec<Ticket>,
     ranks: Vec<(JobId, i64)>,
+}
+
+/// A block that is not what it was.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BlockChange {
+    pub pos: BlockPos,
+    pub old: BlockState,
+    pub new: BlockState,
 }
 
 enum Slot {
@@ -106,7 +122,10 @@ impl Chunks {
         Self {
             columns: FxHashMap::default(),
             arrived: Vec::new(),
+            left: Vec::new(),
+            changes: Vec::new(),
             tickets: Vec::new(),
+            moved: false,
             loader: Loader {
                 kind: generate_kind(&jobs),
                 jobs,
@@ -133,6 +152,41 @@ impl Chunks {
             Slot::Loaded(column) => Some(column),
             Slot::Loading { .. } | Slot::Failed => None,
         }
+    }
+
+    /// Whether the column could not be generated.
+    pub fn has_failed(&self, pos: ColumnPos) -> bool {
+        matches!(self.columns.get(&pos), Some(Slot::Failed))
+    }
+
+    /// Changes a block and returns the one that was there, or `None` if its column is not loaded
+    /// or there is no such place in the world. Every change of a loaded block has to go through
+    /// here: heights, light, and the light of clients follow in the same tick.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "blocks can be edited from PR-203 on")
+    )]
+    pub fn set_block(&mut self, pos: BlockPos, new: BlockState) -> Option<BlockState> {
+        if !pos.in_world() {
+            return None;
+        }
+        let column = self.get_mut(pos.column())?;
+        let old = column.get(pos);
+        if old != new {
+            Arc::make_mut(column).set(pos, new);
+            self.changes.push(BlockChange { pos, old, new });
+        }
+        Some(old)
+    }
+
+    /// See [`rank`].
+    pub fn rank(&self, pos: ColumnPos) -> i64 {
+        rank(&self.tickets, pos)
+    }
+
+    /// Whether columns are being made, or answers wait to be taken in.
+    pub fn is_busy(&self) -> bool {
+        self.loader.jobs.counts(self.loader.kind) != JobCounts::default()
     }
 
     /// How many columns are loaded, and how many are on their way.
@@ -171,6 +225,8 @@ pub(crate) fn update_tickets(mut chunks: ResMut<Chunks>, views: Query<&View>) {
         loader,
         new_tickets,
         ranks,
+        left,
+        moved,
         ..
     } = &mut *chunks;
     new_tickets.clear();
@@ -179,17 +235,19 @@ pub(crate) fn update_tickets(mut chunks: ResMut<Chunks>, views: Query<&View>) {
         return;
     }
     std::mem::swap(tickets, new_tickets);
+    *moved = true;
 
     // The margin keeps a player who walks to and fro across a border from loading the same
     // columns again and again.
     ranks.clear();
     columns.retain(|&pos, slot| {
-        let keep = tickets.iter().any(|t| t.covers(pos, UNLOAD_MARGIN));
+        let keep = tickets.iter().any(|t| t.needs(pos, UNLOAD_MARGIN));
         match slot {
             Slot::Loading { job, .. } if keep => ranks.push((*job, rank(tickets, pos))),
             Slot::Loading { job, .. } => {
                 loader.jobs.cancel(*job);
             }
+            Slot::Loaded(_) if !keep => left.push(pos),
             Slot::Loaded(_) | Slot::Failed => {}
         }
         keep
@@ -197,7 +255,7 @@ pub(crate) fn update_tickets(mut chunks: ResMut<Chunks>, views: Query<&View>) {
     loader.jobs.rerank(ranks);
 
     for ticket in tickets.iter() {
-        for pos in ticket.columns() {
+        for pos in ticket.needed() {
             let slot = columns.entry(pos);
             slot.or_insert_with(|| loader.request(pos, rank(tickets, pos)));
         }
@@ -216,11 +274,9 @@ pub(crate) fn collect(mut chunks: ResMut<Chunks>) {
         ) else {
             continue;
         };
+        chunks.arrived.push(answer.pos);
         *slot = match answer.column {
-            Some(column) => {
-                chunks.arrived.push(answer.pos);
-                Slot::Loaded(Arc::new(column))
-            }
+            Some(column) => Slot::Loaded(Arc::new(column)),
             None => {
                 tracing::error!(pos = ?answer.pos, "a column could not be generated");
                 Slot::Failed

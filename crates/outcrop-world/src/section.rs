@@ -151,6 +151,25 @@ impl Section {
         }
     }
 
+    /// Like [`copy_to`](Self::copy_to), with something about each block instead of the block.
+    pub(crate) fn map_to<T: Copy>(
+        &self,
+        value: impl Fn(BlockState) -> T,
+        out: &mut [T; SECTION_VOLUME],
+    ) {
+        match &self.0 {
+            Repr::Uniform(state) => out.fill(value(*state)),
+            Repr::Paletted { palette, indices } => {
+                indices.unpack(&palette.table().map(value), out);
+            }
+            Repr::Direct(blocks) => {
+                for (out, &state) in out.iter_mut().zip(blocks) {
+                    *out = value(state);
+                }
+            }
+        }
+    }
+
     /// Shrinks storage after edits. Call before saving, not after every edit.
     pub fn compact(&mut self) {
         let smaller = match &self.0 {

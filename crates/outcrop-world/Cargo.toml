@@ -16,11 +16,16 @@ workspace = true
 bench = false
 
 [[bench]]
+name = "light"
+harness = false
+
+[[bench]]
 name = "section"
 harness = false
 
 [dependencies]
 glam.workspace = true
+outcrop-content.workspace = true
 outcrop-types.workspace = true
 serde.workspace = true
 

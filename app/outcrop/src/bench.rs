@@ -29,7 +29,7 @@ use outcrop_protocol::{
 use outcrop_render::{Gpu, Offscreen, wgpu};
 use outcrop_sim::{ServerConfig, Sim, TransportKind};
 use outcrop_types::{BlockPos, ColumnPos, SECTIONS_PER_COLUMN};
-use outcrop_world::{Column, Light};
+use outcrop_world::{Column, Light, light_column};
 use outcrop_worldgen::TerrainGenerator;
 
 use crate::{
@@ -610,32 +610,50 @@ fn time_meshing(sections: &[Neighbourhood], blocks: &BlockRegistry, record: &mut
     }
 }
 
-/// The median of making the columns along the flight, each once and one at a time: those next
-/// to each place in `path`, so that sea, mountains and plains are all in it.
+/// The median of making and lighting the columns along the flight, each once and one at a time:
+/// those next to each place in `path`, so that sea, mountains and plains are all in it.
 fn time_columns(content: Arc<Content>, path: &[ColumnPos], record: &mut Record) -> Result<()> {
-    let generator = TerrainGenerator::new(SEED, content)?;
-    let mut seen = HashSet::new();
-    let around = path.iter().flat_map(|center| {
-        (-1..=1).flat_map(move |dz| (-1..=1).map(move |dx| center.offset(dx, dz)))
-    });
-    let mut times: Vec<f64> = around
-        .filter(|pos| seen.insert(*pos))
-        .map(|pos| {
-            let started = Instant::now();
-            std::hint::black_box(generator.generate(pos));
-            ms(started.elapsed())
-        })
-        .collect();
-    record
-        .values
-        .insert("column_median_ms".into(), percentile(&mut times, 50));
+    let generator = TerrainGenerator::new(SEED, Arc::clone(&content))?;
+    let around = |center: ColumnPos| (0..9).map(move |i| center.offset(i % 3 - 1, i / 3 - 1));
+    let mut made = HashMap::new();
+    let mut generating = Vec::new();
+    for pos in path.iter().copied().flat_map(around) {
+        if made.contains_key(&pos) {
+            continue;
+        }
+        let started = Instant::now();
+        let column = generator.generate(pos);
+        generating.push((pos, ms(started.elapsed())));
+        made.insert(pos, column);
+    }
+
+    let mut lighting = Vec::with_capacity(generating.len());
+    let mut whole = Vec::with_capacity(generating.len());
+    for (pos, generated) in generating {
+        // Neighbours that are not next to the flight. The generator would have to make them for
+        // their own sake.
+        for pos in around(pos) {
+            made.entry(pos).or_insert_with(|| generator.generate(pos));
+        }
+        let columns: Vec<_> = around(pos).map(|pos| &made[&pos]).collect();
+        let columns = columns.try_into().expect("there are nine");
+        let started = Instant::now();
+        std::hint::black_box(light_column(&columns, &content.blocks));
+        let lit = ms(started.elapsed());
+        lighting.push(lit);
+        whole.push(generated + lit);
+    }
     record.info.insert(
         "columns".into(),
-        format!(
-            "{} along the flight; preliminary: no features, and no light is computed",
-            times.len()
-        ),
+        format!("{} along the flight; preliminary: no features", whole.len()),
     );
+    for (name, value) in [
+        ("column_median_ms", percentile(&mut whole, 50)),
+        ("light_column_median_ms", percentile(&mut lighting, 50)),
+        ("light_column_max_ms", percentile(&mut lighting, 100)),
+    ] {
+        record.values.insert(name.into(), value);
+    }
     Ok(())
 }
 
@@ -650,6 +668,8 @@ struct Merging {
     plain: u64,
     /// With light but without AO.
     light_only: u64,
+    /// With AO but without light.
+    ao_only: u64,
 }
 
 /// The quads that would be left if `simplify` took something out of what must be equal to merge.
@@ -701,6 +721,7 @@ impl Merging {
         self.full += other.full;
         self.plain += other.plain;
         self.light_only += other.light_only;
+        self.ao_only += other.ao_only;
     }
 
     fn of(mesh: &SectionMesh) -> Self {
@@ -712,6 +733,7 @@ impl Merging {
                 fields.light = [Light::DARK; 4];
             }),
             light_only: remerged(mesh, |fields| fields.ao = [3; 4]),
+            ao_only: remerged(mesh, |fields| fields.light = [Light::DARK; 4]),
         }
     }
 
@@ -758,16 +780,18 @@ impl Merging {
         record
             .counters
             .insert("terrain_quads_with_light_only".into(), self.light_only);
+        record
+            .counters
+            .insert("terrain_quads_with_ao_only".into(), self.ao_only);
         if self.plain > 0 {
-            record.values.insert(
-                "quad_ratio_ao_only".into(),
-                self.full as f64 / self.plain as f64,
-            );
-            record.info.insert(
-                "quads".into(),
-                "AO only: light is uniform until PR-201, so the ratio says nothing about light"
-                    .into(),
-            );
+            let ratio = |quads: u64| quads as f64 / self.plain as f64;
+            for (name, quads) in [
+                ("quad_ratio", self.full),
+                ("quad_ratio_light_only", self.light_only),
+                ("quad_ratio_ao_only", self.ao_only),
+            ] {
+                record.values.insert(name.into(), ratio(quads));
+            }
         }
     }
 }
@@ -1080,18 +1104,19 @@ mod tests {
                 full,
                 plain,
                 light_only,
+                ao_only,
             } = Merging::of(&mesh);
             assert_eq!(meshed, 2);
-            (full, plain, light_only)
+            (full, plain, light_only, ao_only)
         };
         let (open, sky, dark) = (3, Light::FULL_SKY, Light::DARK);
         let first = quad(0, open, sky, 1);
-        assert_eq!(merging(first, quad(1, open, sky, 1)), (1, 1, 1));
-        assert_eq!(merging(first, quad(1, 1, sky, 1)), (2, 1, 1));
-        assert_eq!(merging(first, quad(1, open, dark, 1)), (2, 1, 2));
-        assert_eq!(merging(first, quad(1, open, sky, 2)), (2, 2, 2));
+        assert_eq!(merging(first, quad(1, open, sky, 1)), (1, 1, 1, 1));
+        assert_eq!(merging(first, quad(1, 1, sky, 1)), (2, 1, 1, 2));
+        assert_eq!(merging(first, quad(1, open, dark, 1)), (2, 1, 2, 1));
+        assert_eq!(merging(first, quad(1, open, sky, 2)), (2, 2, 2, 2));
         // Not side by side.
-        assert_eq!(merging(first, quad(2, open, sky, 1)), (2, 2, 2));
+        assert_eq!(merging(first, quad(2, open, sky, 1)), (2, 2, 2, 2));
     }
 
     #[test]

@@ -7,3 +7,5 @@
 **What follows.** A light change remeshes the section. The time of day does not.
 
 **Fallback.** If PR-105 finds more than 2.5 times as many quads on real terrain as without AO and light, light moves to a per-section GPU buffer that the fragment shader reads. That needs a new decision page.
+
+**Measured.** On generated terrain without trees, AO and light together give 1.80 times the quads, AO alone 1.79 and light alone 1.01 (PR-201, `quad_ratio` in `cargo xtask bench flythrough`). To be measured again with the forests of PR-303.

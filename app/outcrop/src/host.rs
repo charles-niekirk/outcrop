@@ -3,8 +3,7 @@
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
-use anyhow::{Result, ensure};
-use outcrop_jobs::{JobCounts, JobKind, JobPool};
+use anyhow::Result;
 use outcrop_protocol::{ClientTransport, ColumnGenerator};
 use outcrop_sim::{Server, ServerConfig, ServerHandle, Sim, TickStats};
 use outcrop_types::{BlockPos, ColumnPos};
@@ -30,20 +29,13 @@ impl Host {
         Ok(match timing {
             Timing::Live => Self::Live(Server::start(config)?),
             Timing::Stepped => {
-                let jobs = Arc::clone(&config.jobs);
                 let gate = Arc::<RwLock<()>>::default();
                 config.generator = Arc::new(Gated {
                     generator: config.generator,
                     gate: Arc::clone(&gate),
                 });
                 let sim = Sim::new(config)?;
-                Self::Stepped(Box::new(Stepped {
-                    sim,
-                    gate,
-                    // The server's kind, by its name and with its limit.
-                    kind: jobs.kind("generate", jobs.threads().saturating_sub(1)),
-                    jobs,
-                }))
+                Self::Stepped(Box::new(Stepped { sim, gate }))
             }
         })
     }
@@ -56,9 +48,9 @@ impl Host {
     }
 
     /// A twentieth of a second has passed. A live server has its own clock.
-    pub fn tick(&mut self) -> Result<()> {
+    pub fn tick(&mut self) {
         match self {
-            Self::Live(_) => Ok(()),
+            Self::Live(_) => {}
             Self::Stepped(stepped) => stepped.tick(),
         }
     }
@@ -79,32 +71,24 @@ impl Host {
     }
 }
 
-/// A server that always finds all the columns it asked for in the tick after.
+/// A server that always finds all the columns and light it asked for in the tick after.
 pub struct Stepped {
     sim: Sim,
     /// Held during a tick, so that no column is finished in the very tick that asks for it,
     /// which would depend on how fast the workers are.
     gate: Arc<RwLock<()>>,
-    jobs: Arc<JobPool>,
-    kind: JobKind,
 }
 
 impl Stepped {
-    fn tick(&mut self) -> Result<()> {
+    fn tick(&mut self) {
         let closed = self.gate.write().unwrap_or_else(PoisonError::into_inner);
         self.sim.tick();
-        let (_, loading) = self.sim.columns();
-        let idle = |jobs: &JobPool| jobs.counts(self.kind) == JobCounts::default();
-        ensure!(
-            loading == 0 || !idle(&self.jobs),
-            "the server's jobs go by another name, so a script cannot wait for them"
-        );
         drop(closed);
-        // Over only when the answers have been sent.
-        while !idle(&self.jobs) {
+        // Over only when the answers have been sent. Light needs no gate: a tick takes in light
+        // before it asks for more.
+        while self.sim.is_busy() {
             std::thread::sleep(Duration::from_micros(50));
         }
-        Ok(())
     }
 }
 

@@ -1,0 +1,9 @@
+// Blocks for tests of light. Not part of the game.
+{
+    "torchlike": (shape: Torch, light_emission: 14),
+    "lantern": (light_emission: 15),
+    "ember": (render: Translucent, light_emission: 6, light_filter: 4),
+    "haze": (render: Translucent, light_filter: 3),
+    "gauze": (render: Cutout, light_filter: 1),
+    "murk": (render: Translucent, light_filter: 14),
+}

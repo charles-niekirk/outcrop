@@ -175,7 +175,7 @@ mod tests {
         assert_eq!(text.matches("not measured yet").count(), 2, "{text}");
         assert_eq!(
             text.matches("ok, preliminary: without").count(),
-            2,
+            1,
             "{text}"
         );
         assert!(!text.contains("NOT MEASURED"));
