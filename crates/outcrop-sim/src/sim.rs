@@ -1,0 +1,261 @@
+//! The simulation without a thread of its own.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use bevy_ecs::prelude::*;
+use crossbeam_channel::{Receiver, RecvError};
+use glam::DVec3;
+use outcrop_jobs::JobPool;
+use outcrop_protocol::{ClientTransport, ColumnGenerator, WorldMeta};
+use outcrop_types::{BlockPos, Error, GameMode, Result, SEA_LEVEL, WorldTime};
+
+use crate::chunks::{Chunks, generate_kind};
+use crate::clock::{TickStats, TickTimes};
+use crate::persistence::{Storage, WorldInfo};
+use crate::server::ServerConfig;
+use crate::session::{Client, LastPlayer, Player};
+use crate::transport::{ServerEnd, TransportKind, pair};
+use crate::{player_move, schedule};
+
+/// The server, to be ticked by hand. [`Server`](crate::Server) does it 20 times a second.
+pub struct Sim {
+    world: World,
+    schedule: Schedule,
+    storage: Storage,
+    transport: TransportKind,
+    times: TickTimes,
+}
+
+impl Sim {
+    /// Reads the world's metadata, or looks for a place to start in a new world. Waits for both,
+    /// so call it where that does not hurt.
+    pub fn new(config: ServerConfig) -> Result<Self> {
+        let opened = Self::open(config, |found| Some(found.recv()))?;
+        // Only happens if waiting is given up, which is not done here.
+        opened.ok_or(Error::Disconnected)
+    }
+
+    /// Like [`new`](Self::new), but leaves waiting for the place to start to `wait`. If that
+    /// returns `None`, the search is cancelled, the store is closed and there is no `Sim`.
+    pub(crate) fn open(config: ServerConfig, wait: impl WaitForSpawn) -> Result<Option<Self>> {
+        let ServerConfig {
+            seed,
+            // No system needs block properties yet: light (PR-201) will be the first.
+            content: _,
+            generator,
+            store,
+            jobs,
+            transport,
+        } = config;
+        let (storage, stored) = Storage::open(store)?;
+        let meta = match stored {
+            Some(meta) if meta.seed != seed => {
+                return Err(Error::Storage(format!(
+                    "the world has seed {}, but its terrain would be made with seed {seed}",
+                    meta.seed
+                )));
+            }
+            Some(meta) if !player_move::is_possible(meta.spawn) => {
+                return Err(Error::CorruptSave(format!(
+                    "players cannot start at {}",
+                    meta.spawn
+                )));
+            }
+            Some(meta) => {
+                if meta.generator_version != generator.version() {
+                    tracing::warn!(
+                        world = meta.generator_version,
+                        now = generator.version(),
+                        "terrain generation has changed since this world was created"
+                    );
+                }
+                meta
+            }
+            None => {
+                let Some(spawn) = find_spawn(&generator, &jobs, wait) else {
+                    return storage.close().map(|()| None);
+                };
+                let meta = WorldMeta {
+                    name: "New World".into(),
+                    seed,
+                    time: WorldTime::default(),
+                    spawn,
+                    // There is nothing to survive on before Phase 4.
+                    game_mode: GameMode::Creative,
+                    generator_version: generator.version(),
+                };
+                storage.save_meta(&meta);
+                meta
+            }
+        };
+
+        let mut world = World::new();
+        world.insert_resource(WorldInfo(meta));
+        world.insert_resource(LastPlayer::default());
+        world.insert_resource(Chunks::new(jobs, generator));
+        Ok(Some(Self {
+            world,
+            schedule: schedule::build(),
+            storage,
+            transport,
+            times: TickTimes::new(),
+        }))
+    }
+
+    /// Adds a client. It joins with its first message, in the next tick.
+    pub fn connect(&mut self) -> Box<dyn ClientTransport> {
+        let (client, server) = pair(self.transport);
+        self.attach(server);
+        client
+    }
+
+    pub(crate) fn attach(&mut self, transport: ServerEnd) {
+        self.world.spawn(Client::new(transport));
+    }
+
+    /// Advances the world by one twentieth of a second. Never waits for anything.
+    pub fn tick(&mut self) {
+        let start = Instant::now();
+        self.schedule.run(&mut self.world);
+        self.times.record(start.elapsed());
+    }
+
+    pub fn stats(&mut self) -> TickStats {
+        self.times.stats()
+    }
+
+    /// How many players have joined.
+    pub fn players(&mut self) -> usize {
+        let mut players = self.world.query::<&Player>();
+        players.iter(&self.world).count()
+    }
+
+    /// How many columns are in memory, and how many are being made.
+    pub fn columns(&self) -> (usize, usize) {
+        self.world.resource::<Chunks>().counts()
+    }
+
+    /// Says goodbye to the clients, saves, and waits until everything is written.
+    pub fn stop(mut self) -> Result<()> {
+        let mut clients = self.world.query::<&mut Client>();
+        for mut client in clients.iter_mut(&mut self.world) {
+            client.dismiss(STOPPED);
+        }
+        self.storage
+            .save_meta(&self.world.resource::<WorldInfo>().0);
+        // Cancels what is still being made, before waiting for the disk.
+        drop(self.world);
+        self.storage.close()
+    }
+}
+
+/// What clients are told when the server stops.
+pub(crate) const STOPPED: &str = "the server stopped";
+
+/// Waits for the place to start. The channel closes without one if the search panicked. `None`
+/// gives up.
+pub(crate) trait WaitForSpawn:
+    FnOnce(&Receiver<BlockPos>) -> Option<Result<BlockPos, RecvError>>
+{
+}
+
+impl<F> WaitForSpawn for F where
+    F: FnOnce(&Receiver<BlockPos>) -> Option<Result<BlockPos, RecvError>>
+{
+}
+
+/// The search may take a while, so it runs on the job pool like all generation. A panic there
+/// must not keep the world from opening.
+fn find_spawn(
+    generator: &Arc<dyn ColumnGenerator>,
+    jobs: &JobPool,
+    wait: impl WaitForSpawn,
+) -> Option<DVec3> {
+    let (sender, found) = crossbeam_channel::bounded(1);
+    let generator = Arc::clone(generator);
+    let job = jobs.spawn(generate_kind(jobs), i64::MIN, move |_| {
+        let _ = sender.send(generator.spawn_point());
+    });
+    let Some(found) = wait(&found) else {
+        jobs.cancel(job);
+        return None;
+    };
+    let block = found.unwrap_or_else(|_| {
+        tracing::error!("no place to start was found");
+        BlockPos::new(0, SEA_LEVEL + 1, 0)
+    });
+    Some(block.min_corner() + DVec3::new(0.5, 0.0, 0.5))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    use outcrop_content::Content;
+    use outcrop_protocol::{ClientMsg, PROTOCOL_VERSION, ServerMsg};
+    use outcrop_types::ColumnPos;
+    use outcrop_world::{Column, ColumnStage};
+
+    use crate::transport::raw_pair;
+
+    struct Empty;
+
+    impl ColumnGenerator for Empty {
+        fn generate(&self, pos: ColumnPos) -> Column {
+            let mut column = Column::empty(pos);
+            column.stage = ColumnStage::Features;
+            column
+        }
+
+        fn spawn_point(&self) -> BlockPos {
+            BlockPos::default()
+        }
+
+        fn version(&self) -> u32 {
+            1
+        }
+    }
+
+    /// The other tests cannot send bytes, so this one is here.
+    #[test]
+    fn a_client_that_sends_garbage_is_dismissed() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/base");
+        let content = Content::load(&[pack]).unwrap();
+        let jobs = Arc::new(JobPool::new(1).unwrap());
+        let mut sim = Sim::new(ServerConfig::new(1, content, Arc::new(Empty), jobs)).unwrap();
+        let hello = postcard::to_stdvec(&ClientMsg::Hello {
+            protocol: PROTOCOL_VERSION,
+            name: "tester".into(),
+            view_distance: 1,
+        });
+        let hello = hello.unwrap();
+        // Before joining, and as a player.
+        for start in [None, Some(&hello)] {
+            let (client, server) = raw_pair();
+            sim.attach(server);
+            if let Some(hello) = start {
+                client.send_bytes(hello);
+                sim.tick();
+                assert_eq!(sim.players(), 1);
+            }
+            client.send_bytes(&[0xFF; 100]);
+            sim.tick();
+            assert_eq!(sim.players(), 0);
+            let mut last = None;
+            let end = loop {
+                match client.recv_msg() {
+                    Ok(Some(msg)) => last = Some(msg),
+                    Ok(None) => panic!("the connection is still open"),
+                    Err(error) => break error,
+                }
+            };
+            assert!(matches!(end, Error::Disconnected));
+            let Some(ServerMsg::Disconnect { reason }) = last else {
+                panic!("not told why, but {last:?}");
+            };
+            assert!(reason.contains("decode"), "{reason}");
+        }
+    }
+}
