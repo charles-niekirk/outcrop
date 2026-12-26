@@ -1,7 +1,7 @@
 //! Moves players to where their clients say they are.
 
 use bevy_ecs::prelude::*;
-use glam::Vec3;
+use glam::{DVec3, Vec3};
 use outcrop_protocol::{ClientMsg, MoveInput, ServerMsg};
 
 use crate::session::{Client, Pose};
@@ -42,9 +42,10 @@ pub(crate) fn apply(mut players: Query<(&mut Client, &mut Pose)>) {
 }
 
 fn is_sane(input: &MoveInput) -> bool {
-    // Comparing is false for NaN.
-    input.position.abs().max_element() <= WORLD_BORDER
-        && !input.position.is_nan()
-        && input.yaw.is_finite()
-        && input.pitch.is_finite()
+    is_possible(input.position) && input.yaw.is_finite() && input.pitch.is_finite()
+}
+
+/// Whether a player can be there at all. Everything that computes with positions relies on it.
+pub(crate) fn is_possible(position: DVec3) -> bool {
+    !position.is_nan() && position.abs().max_element() <= WORLD_BORDER
 }

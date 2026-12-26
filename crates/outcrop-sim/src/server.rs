@@ -4,15 +4,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, unbounded};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, select, unbounded};
 use outcrop_content::Content;
 use outcrop_jobs::JobPool;
 use outcrop_protocol::{ClientTransport, ColumnGenerator, WorldStore};
-use outcrop_types::{Error, Result, TICKS_PER_SECOND};
+use outcrop_types::{BlockPos, Error, Result, TICKS_PER_SECOND};
 
 use crate::Sim;
 use crate::clock::{TickClock, TickStats};
 use crate::session::Client;
+use crate::sim::STOPPED;
 use crate::transport::{ServerEnd, TransportKind, pair};
 
 /// What a server needs. Start from [`ServerConfig::new`], as more fields may come.
@@ -80,14 +81,7 @@ impl Server {
         let published = Arc::clone(&stats);
         let thread = std::thread::Builder::new()
             .name("server".into())
-            .spawn(move || match Sim::new(config) {
-                Ok(sim) => run(sim, &commands, &published),
-                Err(error) => {
-                    tracing::error!("the world could not be opened: {error}");
-                    refuse(&commands, &error);
-                    Err(error)
-                }
-            })
+            .spawn(move || open_and_run(config, &commands, &published))
             .map_err(|source| Error::Io {
                 path: "the server thread".into(),
                 source,
@@ -117,7 +111,7 @@ impl ServerHandle {
     }
 
     /// Finishes the tick, saves, and waits for that. Does not wait for columns that are being
-    /// generated. Returns the first error of saving, or the one that kept the world from
+    /// generated, nor for the search for a place to start. Returns the first error of saving, or the one that kept the world from
     /// opening. `Disconnected` means that the server thread had panicked.
     pub fn stop(mut self) -> Result<()> {
         self.stop_and_join()
@@ -137,6 +131,45 @@ impl Drop for ServerHandle {
     fn drop(&mut self) {
         if let Err(error) = self.stop_and_join() {
             tracing::error!("the server ended with an error: {error}");
+        }
+    }
+}
+
+fn open_and_run(
+    config: ServerConfig,
+    control: &Receiver<Control>,
+    published: &Mutex<TickStats>,
+) -> Result<()> {
+    // Clients that connect while the search for a place to start goes on.
+    let mut early = Vec::new();
+    let opened = Sim::open(config, |found: &Receiver<BlockPos>| {
+        loop {
+            select! {
+                recv(found) -> block => return Some(block),
+                recv(control) -> command => match command {
+                    Ok(Control::Connect(transport)) => early.push(transport),
+                    Ok(Control::Stop) | Err(_) => return None,
+                }
+            }
+        }
+    });
+    match opened {
+        Ok(Some(mut sim)) => {
+            for transport in early {
+                sim.attach(transport);
+            }
+            run(sim, control, published)
+        }
+        Ok(None) => {
+            for transport in early {
+                Client::new(transport).dismiss(STOPPED);
+            }
+            Ok(())
+        }
+        Err(error) => {
+            tracing::error!("the world could not be opened: {error}");
+            refuse(control, &error);
+            Err(error)
         }
     }
 }

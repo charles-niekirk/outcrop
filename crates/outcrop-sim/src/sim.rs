@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use bevy_ecs::prelude::*;
+use crossbeam_channel::{Receiver, RecvError};
 use glam::DVec3;
 use outcrop_jobs::JobPool;
 use outcrop_protocol::{ClientTransport, ColumnGenerator, WorldMeta};
@@ -12,10 +13,10 @@ use outcrop_types::{BlockPos, Error, GameMode, Result, SEA_LEVEL, WorldTime};
 use crate::chunks::{Chunks, generate_kind};
 use crate::clock::{TickStats, TickTimes};
 use crate::persistence::{Storage, WorldInfo};
-use crate::schedule;
 use crate::server::ServerConfig;
 use crate::session::{Client, LastPlayer, Player};
 use crate::transport::{ServerEnd, TransportKind, pair};
+use crate::{player_move, schedule};
 
 /// The server, to be ticked by hand. [`Server`](crate::Server) does it 20 times a second.
 pub struct Sim {
@@ -30,6 +31,14 @@ impl Sim {
     /// Reads the world's metadata, or looks for a place to start in a new world. Waits for both,
     /// so call it where that does not hurt.
     pub fn new(config: ServerConfig) -> Result<Self> {
+        let opened = Self::open(config, |found| Some(found.recv()))?;
+        // Only happens if waiting is given up, which is not done here.
+        opened.ok_or(Error::Disconnected)
+    }
+
+    /// Like [`new`](Self::new), but leaves waiting for the place to start to `wait`. If that
+    /// returns `None`, the search is cancelled, the store is closed and there is no `Sim`.
+    pub(crate) fn open(config: ServerConfig, wait: impl WaitForSpawn) -> Result<Option<Self>> {
         let ServerConfig {
             seed,
             // No system needs block properties yet: light (PR-201) will be the first.
@@ -47,6 +56,12 @@ impl Sim {
                     meta.seed
                 )));
             }
+            Some(meta) if !player_move::is_possible(meta.spawn) => {
+                return Err(Error::CorruptSave(format!(
+                    "players cannot start at {}",
+                    meta.spawn
+                )));
+            }
             Some(meta) => {
                 if meta.generator_version != generator.version() {
                     tracing::warn!(
@@ -58,11 +73,14 @@ impl Sim {
                 meta
             }
             None => {
+                let Some(spawn) = find_spawn(&generator, &jobs, wait) else {
+                    return storage.close().map(|()| None);
+                };
                 let meta = WorldMeta {
                     name: "New World".into(),
                     seed,
                     time: WorldTime::default(),
-                    spawn: find_spawn(&generator, &jobs),
+                    spawn,
                     // There is nothing to survive on before Phase 4.
                     game_mode: GameMode::Creative,
                     generator_version: generator.version(),
@@ -76,13 +94,13 @@ impl Sim {
         world.insert_resource(WorldInfo(meta));
         world.insert_resource(LastPlayer::default());
         world.insert_resource(Chunks::new(jobs, generator));
-        Ok(Self {
+        Ok(Some(Self {
             world,
             schedule: schedule::build(),
             storage,
             transport,
             times: TickTimes::new(),
-        })
+        }))
     }
 
     /// Adds a client. It joins with its first message, in the next tick.
@@ -122,7 +140,7 @@ impl Sim {
     pub fn stop(mut self) -> Result<()> {
         let mut clients = self.world.query::<&mut Client>();
         for mut client in clients.iter_mut(&mut self.world) {
-            client.dismiss("the server stopped");
+            client.dismiss(STOPPED);
         }
         self.storage
             .save_meta(&self.world.resource::<WorldInfo>().0);
@@ -132,19 +150,42 @@ impl Sim {
     }
 }
 
+/// What clients are told when the server stops.
+pub(crate) const STOPPED: &str = "the server stopped";
+
+/// Waits for the place to start. The channel closes without one if the search panicked. `None`
+/// gives up.
+pub(crate) trait WaitForSpawn:
+    FnOnce(&Receiver<BlockPos>) -> Option<Result<BlockPos, RecvError>>
+{
+}
+
+impl<F> WaitForSpawn for F where
+    F: FnOnce(&Receiver<BlockPos>) -> Option<Result<BlockPos, RecvError>>
+{
+}
+
 /// The search may take a while, so it runs on the job pool like all generation. A panic there
 /// must not keep the world from opening.
-fn find_spawn(generator: &Arc<dyn ColumnGenerator>, jobs: &JobPool) -> DVec3 {
+fn find_spawn(
+    generator: &Arc<dyn ColumnGenerator>,
+    jobs: &JobPool,
+    wait: impl WaitForSpawn,
+) -> Option<DVec3> {
     let (sender, found) = crossbeam_channel::bounded(1);
     let generator = Arc::clone(generator);
-    jobs.spawn(generate_kind(jobs), i64::MIN, move |_| {
+    let job = jobs.spawn(generate_kind(jobs), i64::MIN, move |_| {
         let _ = sender.send(generator.spawn_point());
     });
-    let block = found.recv().unwrap_or_else(|_| {
+    let Some(found) = wait(&found) else {
+        jobs.cancel(job);
+        return None;
+    };
+    let block = found.unwrap_or_else(|_| {
         tracing::error!("no place to start was found");
         BlockPos::new(0, SEA_LEVEL + 1, 0)
     });
-    block.min_corner() + DVec3::new(0.5, 0.0, 0.5)
+    Some(block.min_corner() + DVec3::new(0.5, 0.0, 0.5))
 }
 
 #[cfg(test)]

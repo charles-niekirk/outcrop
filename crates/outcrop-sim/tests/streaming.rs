@@ -203,6 +203,37 @@ fn a_client_that_never_reads_costs_little_and_can_catch_up() {
     }
 }
 
+#[test]
+fn players_share_the_columns_where_their_circles_meet() {
+    for transport in BOTH {
+        let mut sim = sim(transport);
+        let mut stays = TestClient::join(&mut sim, 5);
+        let mut leaves = TestClient::join(&mut sim, 4);
+        let beside = START.offset(6, 0);
+        leaves.move_to_column(beside);
+        settle(&mut sim, &mut stays);
+        settle(&mut sim, &mut leaves);
+        let mut both = [circle(START, 5), circle(beside, 4)].concat();
+        both = sorted(both);
+        let all = both.len();
+        both.dedup();
+        assert!(both.len() < all, "the circles do not meet");
+        assert_eq!(sim.columns(), (both.len(), 0));
+
+        let far = START.offset(0, 300);
+        leaves.move_to_column(far);
+        settle(&mut sim, &mut leaves);
+        stays.read();
+        assert_eq!(sorted(leaves.columns.keys().copied()), circle(far, 4));
+        assert_eq!(sorted(stays.columns.keys().copied()), circle(START, 5));
+        assert!(stays.unloaded.is_empty());
+        // What only the player who left had seen is gone, up to the margin around the other.
+        let mut kept = circle(START, 5 + UNLOAD_MARGIN);
+        kept.retain(|pos| both.contains(pos));
+        assert_eq!(sim.columns(), (kept.len() + leaves.columns.len(), 0));
+    }
+}
+
 /// Panics for one column.
 struct Broken(ColumnPos);
 

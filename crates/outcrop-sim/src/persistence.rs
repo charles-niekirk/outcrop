@@ -15,7 +15,8 @@ enum Request {
     SaveMeta(WorldMeta),
 }
 
-/// The I/O thread, if the world is kept anywhere.
+/// The I/O thread, if the world is kept anywhere. Dropping this also waits until everything is
+/// written and the store is closed, so that the world can be opened again at once.
 pub(crate) struct Storage {
     thread: Option<(Sender<Request>, JoinHandle<Result<()>>)>,
 }
@@ -56,9 +57,12 @@ impl Storage {
                 path: "the I/O thread".into(),
                 source,
             })?;
+        // Before looking at the result: an error also has to wait until the store is closed.
+        let storage = Self {
+            thread: Some((sender, thread)),
+        };
         let meta = meta.recv().unwrap_or_else(|_| Err(panicked()))?;
-        let thread = Some((sender, thread));
-        Ok((Self { thread }, meta))
+        Ok((storage, meta))
     }
 
     pub fn save_meta(&self, meta: &WorldMeta) {
@@ -69,12 +73,24 @@ impl Storage {
     }
 
     /// Waits until everything is written. Returns the first error of the whole session.
-    pub fn close(self) -> Result<()> {
-        let Some((sender, thread)) = self.thread else {
+    pub fn close(mut self) -> Result<()> {
+        self.join()
+    }
+
+    fn join(&mut self) -> Result<()> {
+        let Some((sender, thread)) = self.thread.take() else {
             return Ok(());
         };
         drop(sender);
         thread.join().unwrap_or_else(|_| Err(panicked()))
+    }
+}
+
+impl Drop for Storage {
+    fn drop(&mut self) {
+        if let Err(error) = self.join() {
+            tracing::error!("the world was not closed properly: {error}");
+        }
     }
 }
 
