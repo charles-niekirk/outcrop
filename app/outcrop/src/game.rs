@@ -10,7 +10,7 @@ use std::{
 };
 
 use anyhow::{Error, Result};
-use outcrop_client::{Action, ActionState, Client, Fly, ViewDistance};
+use outcrop_client::{Action, ActionState, Client, Player, ViewDistance};
 use outcrop_content::Content;
 use outcrop_jobs::JobPool;
 use outcrop_protocol::ColumnGenerator;
@@ -242,7 +242,7 @@ impl Game {
     }
 }
 
-fn camera(player: &Fly, aspect: f32) -> Camera {
+fn camera(player: &Player, aspect: f32) -> Camera {
     Camera {
         position: player.eye(),
         yaw: player.yaw,

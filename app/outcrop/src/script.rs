@@ -34,7 +34,7 @@ const LONGEST: f64 = 3600.0;
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub enum Step {
-    /// Puts the player's feet at x, y, z.
+    /// Puts the player's feet at x, y, z, flying.
     Teleport(f64, f64, f64),
     /// Degrees. Yaw 0 looks north and 90 east, positive pitch looks up.
     Look {
@@ -50,6 +50,19 @@ pub enum Step {
         #[serde(default)]
         climb: f32,
     },
+    /// Walks where the player looks, on foot, and stays on foot. Without `forward`, only the
+    /// other keys are held.
+    Walk {
+        seconds: f64,
+        #[serde(default = "yes")]
+        forward: bool,
+        #[serde(default)]
+        sprint: bool,
+        #[serde(default)]
+        sneak: bool,
+        #[serde(default)]
+        jump: bool,
+    },
     /// Until everything within the view distance is on the screen.
     WaitLoaded,
     WaitTicks(u32),
@@ -57,6 +70,10 @@ pub enum Step {
     Screenshot(String),
     /// Fails the script unless this holds.
     Expect(Expectation),
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
@@ -104,6 +121,10 @@ fn parse(text: &str) -> Result<Vec<Step>> {
                     "two pictures are called {name:?}"
                 );
             }
+            Step::Walk { seconds, .. } => ensure!(
+                (0.0..=LONGEST).contains(seconds),
+                "{step:?}: at most {LONGEST} seconds"
+            ),
             Step::WaitTicks(ticks) => ensure!(
                 seconds(*ticks) <= LONGEST,
                 "{step:?}: at most {LONGEST} seconds"
@@ -180,6 +201,8 @@ impl<'a> Player<'a> {
         match step {
             Step::Teleport(x, y, z) => {
                 let player = &mut self.game.client_mut().player;
+                // On foot, the server would not believe it.
+                player.set_flying(true);
                 player.teleport(DVec3::new(*x, *y, *z));
             }
             Step::Look { yaw, pitch } => {
@@ -191,6 +214,7 @@ impl<'a> Player<'a> {
                 sprint,
                 climb,
             } => {
+                self.game.client_mut().player.set_flying(true);
                 self.actions.set_axis(Axis::Advance, 1.0);
                 self.actions.set_axis(Axis::Climb, *climb);
                 if *sprint {
@@ -200,6 +224,28 @@ impl<'a> Player<'a> {
                 self.actions = ActionState::default();
                 self.game.client_mut().player.velocity = DVec3::ZERO;
                 flown?;
+            }
+            Step::Walk {
+                seconds,
+                forward,
+                sprint,
+                sneak,
+                jump,
+            } => {
+                self.game.client_mut().player.set_flying(false);
+                self.actions
+                    .set_axis(Axis::Advance, if *forward { 1.0 } else { 0.0 });
+                let keys = [
+                    (*sprint, Action::Sprint),
+                    (*sneak, Action::Sneak),
+                    (*jump, Action::Jump),
+                ];
+                for (_, action) in keys.into_iter().filter(|(held, _)| *held) {
+                    self.actions.press(action);
+                }
+                let walked = self.frames_for(*seconds);
+                self.actions = ActionState::default();
+                walked?;
             }
             Step::WaitLoaded => self.wait_loaded()?,
             Step::WaitTicks(ticks) => {
@@ -444,6 +490,55 @@ mod tests {
                 Some(first) => assert!(*first == run, "run {i}, {transport:?}"),
             }
         }
+    }
+
+    /// On foot: over hills, sneaking, into the sea, and off a great height. The server, which
+    /// checks every step, agrees with all of it.
+    #[test]
+    fn a_walk_is_not_corrected_in_either_transport() {
+        let Some(gpu) = testing::gpu() else { return };
+        let steps = parse(
+            r#"[
+                WaitLoaded,
+                Walk(seconds: 1.0, forward: false),
+                Look(yaw: 30.0, pitch: -10.0),
+                Walk(seconds: 6.0),
+                Look(yaw: 120.0, pitch: -10.0),
+                Walk(seconds: 6.0, sprint: true, jump: true),
+                Look(yaw: 210.0, pitch: -10.0),
+                Walk(seconds: 3.0, sneak: true),
+                Look(yaw: 300.0, pitch: -10.0),
+                Walk(seconds: 12.0, jump: true),
+                Fly(seconds: 1.0, sprint: true, climb: 1.0),
+                Walk(seconds: 2.0),
+                Teleport(10.5, 250.0, 10.5),
+                WaitLoaded,
+                Walk(seconds: 6.0, forward: false),
+                Walk(seconds: 2.0),
+                Expect(Corrections(0)),
+            ]"#,
+        );
+        let steps = steps.unwrap();
+        let mut ends = Vec::new();
+        for transport in [TransportKind::Local, TransportKind::Serialized] {
+            let mut setup = setup();
+            setup.transport = transport;
+            let mut player = Player::new(&gpu, SIZE, setup, Pace::Simulated).unwrap();
+            player.play(&steps[..1], None).unwrap();
+            let start = player.game.client().player.position;
+            player.play(&steps[1..10], None).unwrap();
+            let walked = player.game.client().player.position;
+            // Far enough to have met something, and still on foot.
+            assert!(walked.distance(start) > 20.0, "{start} {walked}");
+            assert!(!player.game.client().player.is_flying());
+            player.play(&steps[10..], None).unwrap();
+            let end = player.game.client().player.position;
+            // Down from the sky, onto the ground.
+            assert!(end.y < 100.0, "{end}");
+            ends.push((walked, end));
+            player.close().unwrap();
+        }
+        assert_eq!(ends[0], ends[1]);
     }
 
     /// Makes the same world, but takes its time, and never the same.

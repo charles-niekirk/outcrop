@@ -25,6 +25,7 @@ crossbeam-channel.workspace = true
 glam.workspace = true
 outcrop-content.workspace = true
 outcrop-jobs.workspace = true
+outcrop-physics.workspace = true
 outcrop-protocol.workspace = true
 outcrop-types.workspace = true
 outcrop-world.workspace = true

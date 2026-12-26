@@ -93,6 +93,7 @@ impl Sim {
         let mut world = World::new();
         world.insert_resource(WorldInfo(meta));
         world.insert_resource(LastPlayer::default());
+        world.insert_resource(player_move::Blocks(Arc::clone(&content)));
         world.insert_resource(Chunks::new(Arc::clone(&jobs), generator));
         world.insert_resource(Lighting::new(jobs, content));
         Ok(Some(Self {

@@ -6,24 +6,23 @@ use std::time::{Duration, Instant};
 use glam::DVec3;
 use outcrop_content::Content;
 use outcrop_jobs::JobPool;
-use outcrop_protocol::{ClientMsg, ClientTransport, MoveInput, PROTOCOL_VERSION, ServerMsg};
+use outcrop_physics::Voxels;
+use outcrop_protocol::{ClientMsg, ClientTransport, PROTOCOL_VERSION, ServerMsg};
 use outcrop_render::Camera;
-use outcrop_types::{BlockPos, Error, Result};
+use outcrop_types::{BlockPos, Error, GameMode, Result};
 
-use crate::{ActionState, ClientWorld, Fly, MeshSink, ViewDistance};
+use crate::{ActionState, ClientWorld, MeshSink, Player, ViewDistance};
 
 /// The player, the world around them, and the connection to the server that both come from.
 pub struct Client {
     transport: Box<dyn ClientTransport>,
     pub world: ClientWorld,
     /// Where the player is. Means nothing before [`Self::has_joined`].
-    pub player: Fly,
+    pub player: Player,
+    /// For the blocks that the player walks on.
+    content: Arc<Content>,
     view: ViewDistance,
     joined: bool,
-    /// Number of the last move that was sent.
-    seq: u32,
-    /// What it said.
-    sent: Option<Fly>,
     corrections: u32,
     farewell: Option<String>,
 }
@@ -44,12 +43,11 @@ impl Client {
         })?;
         Ok(Self {
             transport,
-            world: ClientWorld::new(content, jobs),
-            player: Fly::default(),
+            world: ClientWorld::new(Arc::clone(&content), jobs),
+            player: Player::default(),
+            content,
             view,
             joined: false,
-            seq: 0,
-            sent: None,
             corrections: 0,
             farewell: None,
         })
@@ -96,6 +94,7 @@ impl Client {
                 position,
                 yaw,
                 pitch,
+                game_mode,
                 ..
             } => {
                 if protocol != PROTOCOL_VERSION {
@@ -103,9 +102,12 @@ impl Client {
                         "the server speaks protocol {protocol}, this client {PROTOCOL_VERSION}"
                     )));
                 }
-                self.player.teleport(position);
-                self.player.look(yaw, pitch);
+                self.player.join(position, yaw, pitch);
+                self.player.allow_flying(game_mode == GameMode::Creative);
                 self.joined = true;
+            }
+            ServerMsg::GameModeChanged(mode) => {
+                self.player.allow_flying(mode == GameMode::Creative);
             }
             ServerMsg::ColumnLoaded(column) => self.world.load(column),
             ServerMsg::ColumnUnloaded(pos) => self.world.unload(pos, sink),
@@ -113,10 +115,20 @@ impl Client {
                 self.world.set_blocks(section, &blocks);
             }
             ServerMsg::LightChanged { section, light } => self.world.set_light(section, light),
-            ServerMsg::CorrectPosition { seq, position, .. } => {
-                tracing::warn!(seq, %position, "the server corrected the position");
-                self.corrections += 1;
-                self.player.teleport(position);
+            ServerMsg::CorrectPosition {
+                seq,
+                position,
+                velocity,
+            } => {
+                let world = Voxels::new(&self.content.blocks, |pos| self.world.block(pos));
+                // The server says it again for every move that it had on its way here.
+                if self
+                    .player
+                    .correct(seq, position, velocity.as_dvec3(), &world)
+                {
+                    tracing::warn!(seq, %position, "the server corrected the position");
+                    self.corrections += 1;
+                }
             }
             ServerMsg::Disconnect { reason } => {
                 tracing::error!(reason, "the server closed the connection");
@@ -133,42 +145,26 @@ impl Client {
     /// are.
     pub fn steer(&mut self, actions: &ActionState, dt: f64) {
         if self.joined {
-            self.player.update(actions, dt);
+            let world = Voxels::new(&self.content.blocks, |pos| self.world.block(pos));
+            self.player.update(actions, dt, &world);
         }
     }
 
     /// Tells the server where the player is, if that has changed. Call once per tick.
     pub fn send_move(&mut self) -> Result<()> {
-        if !self.joined || self.sent == Some(self.player) {
+        if !self.joined {
             return Ok(());
         }
-        let Fly {
-            position,
-            velocity,
-            yaw,
-            pitch,
-        } = self.player;
-        let input = MoveInput {
-            seq: self.seq + 1,
-            position,
-            velocity: velocity.as_vec3(),
-            yaw,
-            pitch,
-            on_ground: false,
-            sneaking: false,
-            flying: true,
-        };
-        match self.transport.send(ClientMsg::Move(input)) {
-            Ok(()) => {
-                self.seq += 1;
-                self.sent = Some(self.player);
-                Ok(())
+        while let Some(input) = self.player.next_move() {
+            match self.transport.send(ClientMsg::Move(input)) {
+                Ok(()) => self.player.was_sent(),
+                // If the server is busy, the move waits. If it is gone, `receive` says so, after
+                // the messages in which it may have said why.
+                Err(Error::Full | Error::Disconnected) => break,
+                Err(error) => return Err(error),
             }
-            // If the server is busy, the next move says it all. If it is gone, `receive` says so,
-            // after the messages in which it may have said why.
-            Err(Error::Full | Error::Disconnected) => Ok(()),
-            Err(error) => Err(error),
         }
+        Ok(())
     }
 
     /// Takes in finished meshes and starts new ones, for a view from `camera`.

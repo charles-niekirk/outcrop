@@ -1,0 +1,67 @@
+//! Blocks of a pack, seen as boxes.
+
+use glam::DVec3;
+use outcrop_content::Content;
+use outcrop_physics::{Aabb, Body, CollisionWorld, Voxels, collides};
+use outcrop_types::{BlockPos, BlockState, MAX_Y, MIN_Y};
+
+const PACK: &str = r#"{
+    "brick": (),
+    "half": (shape: Slab),
+    "flight": (shape: Stairs),
+    "brook": (shape: Fluid),
+    "tuft": (shape: Cross),
+}"#;
+
+#[test]
+fn shapes_become_boxes() {
+    let folder = tempfile::tempdir().unwrap();
+    let blocks = folder.path().join("data/blocks");
+    std::fs::create_dir_all(&blocks).unwrap();
+    std::fs::write(blocks.join("test.ron"), PACK).unwrap();
+    let content = Content::load(&[folder.path().to_path_buf()]).unwrap();
+
+    let names = ["brick", "half", "flight", "brook", "tuft"];
+    let states: Vec<BlockState> = names
+        .iter()
+        .map(|name| content.blocks.state(name).unwrap())
+        .collect();
+    // One of each along x, and nothing loaded from x = 100.
+    let world = Voxels::new(&content.blocks, |pos: BlockPos| {
+        let i = usize::try_from(pos.x).ok()?;
+        (pos.x < 100).then(|| {
+            states
+                .get(i)
+                .copied()
+                .filter(|_| pos.y == 0 && pos.z == 0)
+                .unwrap_or(BlockState::AIR)
+        })
+    });
+    let cell = |x| world.cell(BlockPos::new(x, 0, 0));
+    let volume = |x: i32| -> f64 {
+        let size = |part: &Aabb| (part.max - part.min).element_product();
+        cell(x).solid.iter().map(size).sum()
+    };
+    assert_eq!([0, 1, 2, 3, 4].map(volume), [1.0, 0.5, 0.75, 0.0, 0.0]);
+    assert_eq!(
+        [0, 1, 2, 3, 4].map(|x| cell(x).fluid),
+        [false, false, false, true, false]
+    );
+    assert!(cell(4).known && !cell(100).known && !cell(100).solid.is_empty());
+    // Below the world is solid, above it empty, loaded or not.
+    assert!(
+        !world
+            .cell(BlockPos::new(100, MIN_Y - 1, 0))
+            .solid
+            .is_empty()
+    );
+    assert!(world.cell(BlockPos::new(100, MIN_Y - 1, 0)).known);
+    assert!(world.cell(BlockPos::new(100, MAX_Y, 0)).solid.is_empty());
+
+    let above_slab = Body::PLAYER.bounds(DVec3::new(1.5, 0.5, 0.5));
+    assert!(!collides(&world, &above_slab));
+    assert!(collides(
+        &world,
+        &above_slab.translated(DVec3::NEG_Y * 0.01)
+    ));
+}

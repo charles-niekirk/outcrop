@@ -11,4 +11,21 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[lib]
+# Criterion's own arguments would confuse the default harness.
+bench = false
+
+[[bench]]
+name = "step"
+harness = false
+
 [dependencies]
+glam.workspace = true
+libm.workspace = true
+outcrop-content.workspace = true
+outcrop-types.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+proptest.workspace = true
+tempfile.workspace = true

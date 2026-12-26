@@ -15,6 +15,7 @@ workspace = true
 outcrop-content.workspace = true
 outcrop-jobs.workspace = true
 outcrop-mesh.workspace = true
+outcrop-physics.workspace = true
 outcrop-protocol.workspace = true
 outcrop-render.workspace = true
 outcrop-types.workspace = true

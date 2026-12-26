@@ -98,6 +98,8 @@ fn open(event_loop: &ActiveEventLoop, setup: Setup) -> Result<View> {
     )?;
     let mut game = Game::open(&gpu, surface.format(), surface.size(), setup)?;
     game.show_overlay(true);
+    // Whoever plays begins on foot. Scripts and benchmarks begin flying.
+    game.client_mut().player.set_flying(false);
     Ok(View {
         game,
         surface,
