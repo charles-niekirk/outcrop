@@ -19,10 +19,12 @@ const ORDERS: [[usize; 3]; 6] = [
     [2, 0, 1],
 ];
 
-/// Whether [`step`](crate::step) could have taken the body from `from` to `to` in one tick: not
-/// faster than it can move, not through anything, and into nothing that it was not in already.
+/// Whether the one move from `from` to `to` is within what a tick allows: no further than the body
+/// can go, not through anything, and into nothing that it was not in already.
 ///
-/// Accepts every step of a body in the same world, so an honest client is never corrected.
+/// Accepts every step of [`step`](crate::step) in the same world, so an honest client is never
+/// corrected. It accepts more than that: each move is judged by itself, so nothing here makes a
+/// body fall, and moves upwards or level through the air pass one after the other.
 pub fn is_possible_move(world: &impl CollisionWorld, body: &Body, from: DVec3, to: DVec3) -> bool {
     let delta = to - from;
     if !delta.is_finite() {

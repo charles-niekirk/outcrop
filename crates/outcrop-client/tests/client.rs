@@ -10,11 +10,12 @@ use common::{Screen, content, expected, solid};
 use glam::{DVec3, Vec3};
 use outcrop_client::{Action, ActionState, Client, ViewDistance};
 use outcrop_jobs::JobPool;
-use outcrop_protocol::{ClientMsg, ClientTransport, PROTOCOL_VERSION, ServerMsg};
+use outcrop_protocol::{ClientMsg, ClientTransport, MoveInput, PROTOCOL_VERSION, ServerMsg};
 use outcrop_render::Camera;
 use outcrop_sim::{ServerConfig, Sim, TransportKind};
 use outcrop_types::{
-    BlockPos, ColumnPos, Error, GameMode, PlayerId, Result, SECTIONS_PER_COLUMN, WorldTime,
+    BlockPos, ColumnPos, Error, GameMode, PlayerId, Result, SECTIONS_PER_COLUMN, TICK_SECONDS,
+    WorldTime,
 };
 use outcrop_world::Column;
 use outcrop_worldgen::TerrainGenerator;
@@ -207,6 +208,105 @@ fn moves_wait_for_the_welcome_and_are_not_repeated() {
     client.steer(&forward, 0.1);
     client.send_move().unwrap();
     assert!(sent.try_recv().is_err());
+}
+
+/// Sends what there is, and returns it.
+fn moves(client: &mut Client, sent: &Receiver<ClientMsg>) -> Vec<MoveInput> {
+    client.send_move().unwrap();
+    let moved = |msg| match msg {
+        ClientMsg::Move(input) => Some(input),
+        _ => None,
+    };
+    sent.try_iter().filter_map(moved).collect()
+}
+
+#[test]
+fn the_server_decides_about_flying_and_may_put_a_flight_elsewhere() {
+    let mut screen = Screen::default();
+    let (mut client, sent, server) = scripted(100);
+    server.send(welcome(DVec3::new(1.0, 2.0, 3.0))).unwrap();
+    client.receive(&mut screen, None).unwrap();
+    let first = moves(&mut client, &sent)[0];
+
+    let position = DVec3::new(5.0, 6.0, 7.0);
+    let correction = ServerMsg::CorrectPosition {
+        seq: first.seq,
+        position,
+        velocity: Vec3::ZERO,
+    };
+    server.send(correction).unwrap();
+    client.receive(&mut screen, None).unwrap();
+    assert_eq!(client.corrections(), 1);
+    assert!(client.player.is_flying());
+    let told = moves(&mut client, &sent);
+    assert_eq!(told.len(), 1);
+    assert_eq!((told[0].position, told[0].seq), (position, first.seq + 1));
+
+    server
+        .send(ServerMsg::GameModeChanged(GameMode::Survival))
+        .unwrap();
+    client.receive(&mut screen, None).unwrap();
+    assert!(!client.player.is_flying());
+    let mut toggle = ActionState::default();
+    toggle.press(Action::ToggleFlying);
+    client.steer(&toggle, TICK_SECONDS);
+    assert!(!client.player.is_flying());
+    assert!(moves(&mut client, &sent).iter().all(|m| !m.flying));
+
+    server
+        .send(ServerMsg::GameModeChanged(GameMode::Creative))
+        .unwrap();
+    client.receive(&mut screen, None).unwrap();
+    client.steer(&toggle, TICK_SECONDS);
+    assert!(client.player.is_flying());
+}
+
+#[test]
+fn a_world_without_flying_is_joined_on_foot() {
+    let mut screen = Screen::default();
+    let (mut client, sent, server) = scripted(100);
+    let mut survival = welcome(DVec3::new(1.0, 2.0, 3.0));
+    if let ServerMsg::Welcome { game_mode, .. } = &mut survival {
+        *game_mode = GameMode::Survival;
+    }
+    server.send(survival).unwrap();
+    client.receive(&mut screen, None).unwrap();
+    assert!(!client.player.is_flying());
+    client.steer(&ActionState::default(), TICK_SECONDS);
+    let told = moves(&mut client, &sent);
+    assert!(!told.is_empty() && told.iter().all(|m| !m.flying));
+}
+
+#[test]
+fn a_position_that_is_no_number_ends_the_connection() {
+    let correction = |position, velocity| ServerMsg::CorrectPosition {
+        seq: 1,
+        position,
+        velocity,
+    };
+    let mut askew = welcome(DVec3::ZERO);
+    if let ServerMsg::Welcome { yaw, .. } = &mut askew {
+        *yaw = f32::NAN;
+    }
+    for (joined, msg) in [
+        (false, welcome(DVec3::new(f64::NAN, 0.0, 0.0))),
+        (false, askew),
+        (true, correction(DVec3::splat(f64::INFINITY), Vec3::ZERO)),
+        (true, correction(DVec3::ZERO, Vec3::new(0.0, f32::NAN, 0.0))),
+    ] {
+        let mut screen = Screen::default();
+        let (mut client, sent, server) = scripted(100);
+        if joined {
+            server.send(welcome(DVec3::ZERO)).unwrap();
+            client.receive(&mut screen, None).unwrap();
+        }
+        server.send(msg).unwrap();
+        assert!(matches!(
+            client.receive(&mut screen, None),
+            Err(Error::Decode(_))
+        ));
+        assert!(moves(&mut client, &sent).len() <= 1);
+    }
 }
 
 #[test]

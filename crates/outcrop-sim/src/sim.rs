@@ -94,6 +94,7 @@ impl Sim {
         world.insert_resource(WorldInfo(meta));
         world.insert_resource(LastPlayer::default());
         world.insert_resource(player_move::Blocks(Arc::clone(&content)));
+        world.insert_resource(player_move::Lost::default());
         world.insert_resource(Chunks::new(Arc::clone(&jobs), generator));
         world.insert_resource(Lighting::new(jobs, content));
         Ok(Some(Self {
@@ -121,6 +122,12 @@ impl Sim {
         let start = Instant::now();
         self.schedule.run(&mut self.world);
         self.times.record(start.elapsed());
+    }
+
+    /// Says that time has passed in which no tick was run, `ticks` long. The world stands still
+    /// for that, but the players did not, and the next tick believes what they did meanwhile.
+    pub fn lose_ticks(&mut self, ticks: u64) {
+        self.world.resource_mut::<player_move::Lost>().0 += ticks;
     }
 
     pub fn stats(&mut self) -> TickStats {

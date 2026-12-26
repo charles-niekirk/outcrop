@@ -1,5 +1,6 @@
 //! Random worlds, random intents, and speeds up to 100 blocks per second: a body never ends
-//! inside a block, and the server's check never doubts where it got to.
+//! inside a block, and the server's check never doubts where it got to. Some cells are not
+//! loaded, and some worlds are as far out as players can go.
 
 mod common;
 
@@ -15,6 +16,8 @@ const REACH: i32 = 6;
 #[derive(Clone, Debug)]
 struct Case {
     blocks: Vec<(i32, i32, i32, u8)>,
+    /// Where the middle of it all is, along x and z.
+    far: (i32, i32),
     start: DVec3,
     velocity: DVec3,
     body: Body,
@@ -27,8 +30,14 @@ fn kind(n: u8) -> Block {
         5 => Block::Slab,
         6 => Block::UpperSlab,
         7 => Block::Stairs,
-        _ => Block::Water,
+        8..=9 => Block::Water,
+        _ => Block::Unknown,
     }
+}
+
+/// Mostly the origin, sometimes next to the border of the world.
+fn far() -> impl Strategy<Value = i32> {
+    prop_oneof![6 => Just(0), 1 => Just(29_999_990), 1 => Just(-29_999_990)]
 }
 
 fn intent() -> impl Strategy<Value = MoveIntent> {
@@ -69,18 +78,20 @@ fn body() -> impl Strategy<Value = Body> {
 }
 
 fn case() -> impl Strategy<Value = Case> {
-    let block = (-REACH..REACH, -1..2 * REACH, -REACH..REACH, 0..10_u8);
+    let block = (-REACH..REACH, -1..2 * REACH, -REACH..REACH, 0..11_u8);
     let velocity = (-100.0..100.0_f64, -100.0..100.0_f64, -100.0..100.0_f64);
     let start = (-3.0..3.0_f64, 0.0..8.0_f64, -3.0..3.0_f64);
     (
         prop::collection::vec(block, 0..400),
+        (far(), far()),
         start,
         velocity,
         body(),
         prop::collection::vec(intent(), 1..40),
     )
-        .prop_map(|(blocks, start, velocity, body, intents)| Case {
+        .prop_map(|(blocks, far, start, velocity, body, intents)| Case {
             blocks,
+            far,
             start: start.into(),
             velocity: velocity.into(),
             body,
@@ -91,10 +102,13 @@ fn case() -> impl Strategy<Value = Case> {
 /// The world of a case, and the body at a place in it that is free: the start, or above it.
 fn set_up(case: &Case) -> (World, BodyState) {
     let mut world = World::flat();
+    let (east, south) = case.far;
     for &(x, y, z, n) in &case.blocks {
-        world.put(x, y, z, kind(n));
+        world.put(east + x, y, south + z, kind(n));
     }
-    let mut state = player(case.start.x, case.start.y, case.start.z);
+    let x = case.start.x + f64::from(east);
+    let z = case.start.z + f64::from(south);
+    let mut state = player(x, case.start.y, z);
     state.body = case.body;
     state.velocity = case.velocity;
     while collides(&world, &state.bounds()) {

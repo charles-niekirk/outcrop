@@ -102,6 +102,7 @@ impl Client {
                         "the server speaks protocol {protocol}, this client {PROTOCOL_VERSION}"
                     )));
                 }
+                numbers(position.is_finite() && yaw.is_finite() && pitch.is_finite())?;
                 self.player.join(position, yaw, pitch);
                 self.player.allow_flying(game_mode == GameMode::Creative);
                 self.joined = true;
@@ -120,6 +121,7 @@ impl Client {
                 position,
                 velocity,
             } => {
+                numbers(position.is_finite() && velocity.is_finite())?;
                 let world = Voxels::new(&self.content.blocks, |pos| self.world.block(pos));
                 // The server says it again for every move that it had on its way here.
                 if self
@@ -155,6 +157,8 @@ impl Client {
         if !self.joined {
             return Ok(());
         }
+        self.player.note_flight();
+        // Ends, since nothing is queued meanwhile.
         while let Some(input) = self.player.next_move() {
             match self.transport.send(ClientMsg::Move(input)) {
                 Ok(()) => self.player.was_sent(),
@@ -201,4 +205,11 @@ impl Client {
         // If this does not fit, the server sees the closed connection.
         let _ = self.transport.send(ClientMsg::Goodbye);
     }
+}
+
+/// Refuses a position that is no number: nothing could be computed with it.
+fn numbers(finite: bool) -> Result<()> {
+    finite
+        .then_some(())
+        .ok_or_else(|| Error::Decode("the server sent a position that is no number".into()))
 }

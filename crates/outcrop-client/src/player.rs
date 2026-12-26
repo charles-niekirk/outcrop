@@ -21,6 +21,16 @@ const MOST_STEPS: u32 = 10;
 /// Moves that are kept to be taken again: five seconds. The server has long answered an older one.
 const HISTORY: usize = 100;
 
+/// A step taken on foot, kept so that it can be taken again.
+#[derive(Clone, Debug)]
+struct Taken {
+    /// Ties it to its move while that waits in the outbox.
+    id: u64,
+    /// The number of its move, once that has been sent.
+    seq: Option<u32>,
+    intent: MoveIntent,
+}
+
 /// Where the player is, how they move, and what the server has yet to hear about it.
 #[derive(Clone, Debug)]
 pub struct Player {
@@ -42,11 +52,13 @@ pub struct Player {
     clock: f64,
     /// Jump was pressed since the last step, however briefly.
     jump: bool,
-    /// Moves not yet sent, oldest first.
-    outbox: VecDeque<MoveInput>,
-    /// Steps taken on foot: the number of the move, and what was wanted.
-    history: VecDeque<(u32, MoveIntent)>,
-    /// Number of the last move.
+    /// Moves not yet sent, oldest first. They are numbered when they go.
+    outbox: VecDeque<(u64, MoveInput)>,
+    /// Steps taken on foot, oldest first.
+    history: VecDeque<Taken>,
+    /// How many moves have been queued.
+    made: u64,
+    /// Number of the last move sent.
     seq: u32,
     /// Corrections of moves up to this number are old news.
     stale: u32,
@@ -72,6 +84,7 @@ impl Default for Player {
             jump: false,
             outbox: VecDeque::with_capacity(HISTORY),
             history: VecDeque::with_capacity(HISTORY),
+            made: 0,
             seq: 0,
             stale: 0,
             said: None,
@@ -131,20 +144,28 @@ impl Player {
         if flying {
             // No jump back to where the last step ended.
             self.position = self.shown();
+            self.flying = true;
+            self.on_ground = false;
+            self.history.clear();
         } else {
             // The server has to know where the flight ended before it can check a step from there.
-            self.queue_flight();
-            // What the server takes for a walker's speed.
-            let along = self.velocity.with_y(0.0);
-            let along = along.clamp_length_max(Body::PLAYER.sprint_speed);
-            let up = self
-                .velocity
-                .y
-                .clamp(-TERMINAL_SPEED, Body::PLAYER.jump_speed());
-            self.velocity = along.with_y(up);
-            (self.previous, self.clock, self.jump) = (self.position, 0.0, false);
+            self.note_flight();
+            self.land();
         }
-        self.flying = flying;
+    }
+
+    /// From flying to walking, without telling anyone.
+    fn land(&mut self) {
+        // What the server takes for a walker's speed.
+        let along = self.velocity.with_y(0.0);
+        let along = along.clamp_length_max(Body::PLAYER.sprint_speed);
+        let up = self
+            .velocity
+            .y
+            .clamp(-TERMINAL_SPEED, Body::PLAYER.jump_speed());
+        self.velocity = along.with_y(up);
+        (self.previous, self.clock, self.jump) = (self.position, 0.0, false);
+        self.flying = false;
         self.on_ground = false;
         self.history.clear();
     }
@@ -160,8 +181,12 @@ impl Player {
 
     pub(crate) fn allow_flying(&mut self, allowed: bool) {
         self.may_fly = allowed;
-        if !allowed {
-            self.set_flying(false);
+        if !allowed && self.flying {
+            // The server no longer believes in a flight, so what is left of this one is not
+            // told. If it has the player further back, its correction says so.
+            self.outbox.retain(|(_, input)| !input.flying);
+            self.said = None;
+            self.land();
         }
     }
 
@@ -229,11 +254,15 @@ impl Player {
         (self.position, self.velocity) = (state.position, state.velocity);
         self.on_ground = state.on_ground;
         self.sneaking = intent.sneak;
-        if let Some(seq) = self.queue() {
+        if let Some(id) = self.queue() {
             if self.history.len() == HISTORY {
                 self.history.pop_front();
             }
-            self.history.push_back((seq, intent));
+            self.history.push_back(Taken {
+                id,
+                seq: None,
+                intent,
+            });
         }
     }
 
@@ -257,33 +286,50 @@ impl Player {
         if !self.flying {
             self.velocity = velocity;
             self.on_ground = is_supported(world, &self.bounds(), 0.0);
-            let later: Vec<_> = self.history.drain(..).filter(|(n, _)| *n > seq).collect();
-            for (_, intent) in later {
-                self.walk(intent, world);
+            // All steps after the last one up to `seq`, sent or not.
+            let done = (self.history.iter())
+                .rposition(|taken| taken.seq.is_some_and(|n| n <= seq))
+                .map_or(0, |i| i + 1);
+            let later: Vec<_> = self.history.drain(..).skip(done).collect();
+            for taken in later {
+                self.walk(taken.intent, world);
             }
         }
         true
     }
 
-    /// The oldest move that the server has not been told of.
-    pub(crate) fn next_move(&mut self) -> Option<MoveInput> {
-        // A flight is told as it is at the moment, not step by step.
-        if self.flying {
-            self.queue_flight();
-        }
-        self.outbox.front().copied()
+    /// The oldest move that the server has not been told of, with the number that it gets if it
+    /// is sent now.
+    pub(crate) fn next_move(&self) -> Option<MoveInput> {
+        let (_, input) = self.outbox.front()?;
+        Some(MoveInput {
+            seq: self.seq + 1,
+            ..*input
+        })
     }
 
+    /// The move from [`Self::next_move`] is on its way.
     pub(crate) fn was_sent(&mut self) {
-        self.outbox.pop_front();
+        let Some((id, _)) = self.outbox.pop_front() else {
+            return;
+        };
+        self.seq += 1;
+        if let Some(taken) = self.history.iter_mut().find(|taken| taken.id == id) {
+            taken.seq = Some(self.seq);
+        }
     }
 
-    fn queue_flight(&mut self) {
+    /// Queues where a flight is by now: it is told as it is at the moment, not step by step. Call
+    /// before sending. Does nothing on foot, where every step queues itself.
+    pub(crate) fn note_flight(&mut self) {
+        if !self.flying {
+            return;
+        }
         // One that is still waiting is out of date.
-        if (self.outbox.back()).is_some_and(|last| last.flying && self.said != Some(self.report()))
+        if (self.outbox.back())
+            .is_some_and(|(_, last)| last.flying && self.said != Some(self.report()))
         {
             self.outbox.pop_back();
-            self.seq -= 1;
         }
         self.queue();
     }
@@ -302,23 +348,20 @@ impl Player {
         }
     }
 
-    /// Adds a move to the outbox, unless it says nothing new. Returns its number.
-    fn queue(&mut self) -> Option<u32> {
+    /// Adds a move to the outbox, unless it says nothing new. Returns what it is known by there.
+    fn queue(&mut self) -> Option<u64> {
         let report = self.report();
         if self.said == Some(report) {
             return None;
         }
         self.said = Some(report);
-        self.seq += 1;
+        self.made += 1;
         // A server that takes nothing gets the latest.
         if self.outbox.len() == HISTORY {
             self.outbox.pop_front();
         }
-        self.outbox.push_back(MoveInput {
-            seq: self.seq,
-            ..report
-        });
-        Some(self.seq)
+        self.outbox.push_back((self.made, report));
+        Some(self.made)
     }
 
     fn as_fly(&self) -> Fly {
@@ -370,6 +413,7 @@ mod tests {
         for _ in 0..frames {
             player.update(&actions, FRAME, &Flat);
             actions.end_frame();
+            player.note_flight();
             while let Some(input) = player.next_move() {
                 sent.push(input);
                 player.was_sent();
@@ -468,19 +512,55 @@ mod tests {
         player.allow_flying(true);
         play(&mut player, &[Action::ToggleFlying], 1);
         assert!(player.is_flying());
+
+        // A flight that is forbidden ends at once, and the server hears no more of it.
+        player.teleport(DVec3::new(0.5, 9.0, 0.5));
+        player.note_flight();
+        player.allow_flying(false);
+        assert!(!player.is_flying());
+        let sent = play(&mut player, &[], 6);
+        assert!(!sent.is_empty() && sent.iter().all(|m| !m.flying));
     }
 
     #[test]
     fn only_the_latest_of_a_flight_waits_for_a_busy_server() {
         let mut player = Player::default();
         player.join(DVec3::ZERO, 0.0, 0.0);
+        player.note_flight();
         let first = player.next_move().unwrap();
         for x in 1..5 {
             player.teleport(DVec3::X * f64::from(x));
+            player.note_flight();
             assert_eq!(player.next_move().unwrap().seq, first.seq);
         }
         assert_eq!(player.next_move().unwrap().position, DVec3::X * 4.0);
         player.was_sent();
+        player.note_flight();
         assert_eq!(player.next_move(), None);
+        player.teleport(DVec3::Y);
+        player.note_flight();
+        assert_eq!(player.next_move().unwrap().seq, first.seq + 1);
+    }
+
+    #[test]
+    fn numbers_have_no_gaps_when_a_busy_server_misses_moves() {
+        let mut player = walker();
+        let first = play(&mut player, &[], 3);
+        // Seven and a half seconds, of which the last five wait.
+        let mut actions = holding(&[Action::MoveForward]);
+        for _ in 0..450 {
+            player.update(&actions, FRAME, &Flat);
+            actions.end_frame();
+        }
+        let sent = play(&mut player, &[], 1);
+        assert_eq!(sent.len(), HISTORY);
+        let numbers: Vec<_> = sent.iter().map(|m| m.seq).collect();
+        let from = first.last().unwrap().seq + 1;
+        assert_eq!(numbers, (from..from + HISTORY as u32).collect::<Vec<_>>());
+        // A correction still finds the steps that go with a number.
+        let (seq, at) = (sent[90].seq, sent[90].position);
+        let end = player.position;
+        assert!(player.correct(seq, at, sent[90].velocity.as_dvec3(), &Flat));
+        assert!(player.position.distance(end) < 1.0e-6, "{end}");
     }
 }

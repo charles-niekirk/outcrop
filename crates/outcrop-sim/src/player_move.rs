@@ -19,13 +19,17 @@ const WORLD_BORDER: f64 = 30_000_000.0;
 /// A client may be this many steps on foot ahead of the server's clock: two seconds. Frames and
 /// ticks drift apart, and a frame that stalls is followed by several steps at once.
 const MOST_STEPS: f32 = 40.0;
-/// And it gets this many more with every tick. Somewhat more than one, so that a client whose
-/// clock runs a little fast is not stopped, and no more.
+/// And it gets this many more for every tick's worth of time. Somewhat more than one, so that a
+/// client whose clock runs a little fast is not stopped, and no more.
 const STEPS_PER_TICK: f32 = 1.25;
 
 /// What players walk on.
 #[derive(Resource)]
 pub(crate) struct Blocks(pub Arc<Content>);
+
+/// Ticks that the server was too slow to run since the last one. The clients walked on.
+#[derive(Resource, Default)]
+pub(crate) struct Lost(pub u64);
 
 /// How many steps on foot a player may still take.
 #[derive(Component)]
@@ -39,16 +43,19 @@ pub(crate) fn apply(
     chunks: Res<Chunks>,
     blocks: Res<Blocks>,
     info: Res<WorldInfo>,
+    mut lost: ResMut<Lost>,
 ) {
     let world = Voxels::new(&blocks.0.blocks, |pos| {
         chunks.get(pos.column()).map(|column| column.get(pos))
     });
     let may_fly = info.0.game_mode == GameMode::Creative;
+    // What the clients walked in that time arrives all at once, and may be more than the reserve.
+    let extra = STEPS_PER_TICK * std::mem::take(&mut lost.0) as f32;
     for (entity, mut client, mut pose, steps) in &mut players {
         let mut left = match &steps {
             Some(steps) => (steps.0 + STEPS_PER_TICK).min(MOST_STEPS),
             None => MOST_STEPS,
-        };
+        } + extra;
         let mut refused = None;
         for msg in &client.inbox {
             let ClientMsg::Move(input) = msg else {
@@ -60,11 +67,16 @@ pub(crate) fn apply(
                 } else if input.position == pose.position {
                     // Only looking around.
                     true
-                } else if left >= 1.0 {
-                    left -= 1.0;
-                    is_possible_move(&world, &Body::PLAYER, pose.position, input.position)
                 } else {
-                    false
+                    // Only a step that is taken costs one. A client that is put back still has
+                    // moves on the way, which are refused: if those cost steps too, none would
+                    // be left when it takes its steps again, and it would be put back for ever.
+                    let taken = left >= 1.0
+                        && is_possible_move(&world, &Body::PLAYER, pose.position, input.position);
+                    if taken {
+                        left -= 1.0;
+                    }
+                    taken
                 };
             if believed {
                 *pose = Pose {
