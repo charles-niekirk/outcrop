@@ -75,7 +75,7 @@ Required on `main`: `check (ubuntu-24.04)`, `check (windows-2025)`, `fmt and lic
 | Phase | State | Tag |
 | --- | --- | --- |
 | 0 Bootstrap | done | `phase-0` |
-| 1 Fly through an endless world | in progress | |
+| 1 Fly through an endless world | done, except the budget for main-thread CPU ([numbers](../BUDGETS.md)) | `phase-1` |
 | 2 Touch the world | not started | |
 | 3 A world worth exploring | not started | |
 | 4 Survive | not started | |

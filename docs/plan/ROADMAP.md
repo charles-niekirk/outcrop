@@ -14,10 +14,10 @@ Outcrop v0.1.0 in six phases after the bootstrap. Each PR has a brief in [`prs/`
 | [104](prs/PR-104.md) | Procedural texture painter | P0 | **S** | merged |
 | [105](prs/PR-105.md) | Binary greedy mesher | 101, 102 | **O** | merged |
 | [106](prs/PR-106.md) | Deterministic terrain | 101, 102 | **O** | merged |
-| [107](prs/PR-107.md) | Terrain renderer | 103, 104, 105 | **O** | |
-| [108](prs/PR-108.md) | Server thread, transports and job pool | 101, 106 | **O** | |
-| [109](prs/PR-109.md) | Playable client: fly around | 107, 108 | **O** | |
-| [110](prs/PR-110.md) | Benchmark and budgets | 109 | **S** | |
+| [107](prs/PR-107.md) | Terrain renderer | 103, 104, 105 | **O** | merged |
+| [108](prs/PR-108.md) | Server thread, transports and job pool | 101, 106 | **O** | merged |
+| [109](prs/PR-109.md) | Playable client: fly around | 107, 108 | **O** | merged |
+| [110](prs/PR-110.md) | Benchmark and budgets | 109 | **S** | merged |
 
 **Demo:** Fly in one direction for several minutes over textured terrain, with stable memory and no hitches.
 
