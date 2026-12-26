@@ -11,4 +11,28 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[lib]
+# Criterion's own arguments would confuse the default harness.
+bench = false
+
+[[bench]]
+name = "tick"
+harness = false
+
 [dependencies]
+bevy_ecs.workspace = true
+crossbeam-channel.workspace = true
+glam.workspace = true
+outcrop-content.workspace = true
+outcrop-jobs.workspace = true
+outcrop-protocol.workspace = true
+outcrop-types.workspace = true
+outcrop-world.workspace = true
+postcard.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+outcrop-worldgen.workspace = true

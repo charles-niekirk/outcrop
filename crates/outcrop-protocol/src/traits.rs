@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ClientMsg, ServerMsg};
 
-/// The client's end of a connection. Never blocks.
+/// The client's end of a connection. Never blocks: `send` fails with `Error::Full` instead.
 pub trait ClientTransport: Send {
     fn send(&mut self, msg: ClientMsg) -> Result<()>;
     /// `Ok(None)` when nothing is waiting, `Error::Disconnected` once the peer is gone and
@@ -15,11 +15,16 @@ pub trait ClientTransport: Send {
     fn try_recv(&mut self) -> Result<Option<ServerMsg>>;
 }
 
-/// The server's end of a connection. Never blocks.
+/// The server's end of a connection. Never blocks: `send` fails with `Error::Full` instead.
 pub trait ServerTransport: Send {
     fn send(&mut self, msg: ServerMsg) -> Result<()>;
     /// Same rules as [`ClientTransport::try_recv`].
     fn try_recv(&mut self) -> Result<Option<ClientMsg>>;
+    /// How many sent messages the client has not read yet. The server holds back columns while
+    /// this is high, so that urgent messages still find room.
+    fn unread(&self) -> usize {
+        0
+    }
 }
 
 /// World-wide facts, stored once per save.

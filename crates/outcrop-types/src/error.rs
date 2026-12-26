@@ -28,6 +28,9 @@ pub enum Error {
     /// The other side of a transport is gone.
     #[error("disconnected")]
     Disconnected,
+    /// The other side of a transport does not read fast enough. The message was not sent.
+    #[error("too many unread messages")]
+    Full,
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
