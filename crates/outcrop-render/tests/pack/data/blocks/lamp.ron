@@ -1,0 +1,4 @@
+// A block that gives light, for tests. Not part of the game.
+{
+    "lamp": (light_emission: 14, textures: ["block/snow_block"]),
+}

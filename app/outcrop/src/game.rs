@@ -171,7 +171,7 @@ impl Game {
         while self.until_tick < 1.0e-6 {
             self.until_tick += TICK_SECONDS;
             self.client.send_move()?;
-            self.host.tick()?;
+            self.host.tick();
         }
 
         let aspect = self.renderer.aspect();

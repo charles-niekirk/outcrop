@@ -2294,6 +2294,7 @@ version = "0.0.1"
 dependencies = [
  "criterion",
  "glam 0.34.4",
+ "outcrop-content",
  "outcrop-types",
  "postcard",
  "proptest",

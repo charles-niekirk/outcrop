@@ -15,13 +15,9 @@ pub(crate) fn build() -> Schedule {
     let mut schedule = Schedule::new(Tick);
     schedule.set_executor(SingleThreadedExecutor::new());
     let receive = (session::receive, player_move::apply, view::follow).chain();
-    let simulate = (
-        chunks::update_tickets,
-        chunks::collect,
-        light::light_new_columns,
-    )
-        .chain();
-    let send = (view::stream_columns,).chain();
+    // Whatever changes blocks goes before `light::update`.
+    let simulate = (chunks::update_tickets, chunks::collect, light::update).chain();
+    let send = (light::send, view::stream_columns).chain();
     schedule.add_systems((receive, simulate, send).chain());
     schedule
 }
