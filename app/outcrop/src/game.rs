@@ -1,0 +1,305 @@
+//! The running game: server, client and renderer, advanced one frame at a time.
+//!
+//! The window, scripts and benchmarks all call [`Game::frame`], so they all measure and show the
+//! same thing. The game never asks what time it is: the caller says how much has passed.
+
+use std::{
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Error, Result};
+use outcrop_client::{Action, ActionState, Client, Fly, ViewDistance};
+use outcrop_content::Content;
+use outcrop_jobs::JobPool;
+use outcrop_protocol::ColumnGenerator;
+use outcrop_render::{
+    Camera, Fog, FrameInput, FrameStats, Gpu, OverlayInput, Renderer, Terrain, TerrainStats, wgpu,
+};
+use outcrop_sim::{ServerConfig, TransportKind};
+use outcrop_types::TICK_SECONDS;
+use outcrop_worldgen::TerrainGenerator;
+
+use crate::{
+    host::{Host, Timing},
+    overlay::Overlay,
+};
+
+const FOV_Y: f32 = 70.0;
+
+/// How long a frame may take in what the server has sent. A column takes some 5 µs, or 60 µs if
+/// it has to be decoded.
+const MESSAGE_BUDGET: Duration = Duration::from_micros(500);
+
+/// Bytes of quads for the GPU per frame. Twice what any frame of a fast flight at view distance
+/// 16 had to upload, so it only ever limits a burst.
+const UPLOAD_BUDGET: u64 = 1 << 20;
+
+/// What to play.
+pub struct Setup {
+    pub packs: Vec<PathBuf>,
+    pub content: Arc<Content>,
+    pub seed: u64,
+    /// Made with `seed`.
+    pub generator: Arc<dyn ColumnGenerator>,
+    pub view: ViewDistance,
+    pub transport: TransportKind,
+    pub timing: Timing,
+}
+
+impl Setup {
+    /// A live game with the local transport.
+    pub fn new(packs: Vec<PathBuf>, seed: u64, view: ViewDistance) -> Result<Self> {
+        let content = Content::load(&packs)?;
+        Ok(Self {
+            generator: Arc::new(TerrainGenerator::new(seed, Arc::clone(&content))?),
+            packs,
+            content,
+            seed,
+            view,
+            transport: TransportKind::Local,
+            timing: Timing::Live,
+        })
+    }
+}
+
+/// Dropping it does the same as [`Self::close`], but only logs errors.
+pub struct Game {
+    // In the order in which they have to go: the pool waits for its jobs, so those who own jobs
+    // cancel them first.
+    client: Client,
+    host: Host,
+    jobs: Arc<JobPool>,
+    renderer: Renderer,
+    timing: Timing,
+    /// Seconds until the next tick.
+    until_tick: f64,
+    fog: Fog,
+    overlay: Overlay,
+}
+
+/// What a frame cost.
+#[derive(Clone, Debug)]
+pub struct FrameReport {
+    /// Time on this thread from taking input to handing the frame to the GPU.
+    pub cpu: Duration,
+    /// Of that, reading what the server has sent, and in a [`Timing::Stepped`] game the server.
+    pub messages: Duration,
+    /// Taking in finished meshes and starting new ones.
+    pub meshing: Duration,
+    /// Its `cpu` is the rest, but for a little.
+    pub render: FrameStats,
+}
+
+impl Game {
+    /// Opens a new world, which then appears over the next frames. `format` and `size` are those
+    /// of the targets to draw to.
+    pub fn open(
+        gpu: &Gpu,
+        format: wgpu::TextureFormat,
+        size: (u32, u32),
+        setup: Setup,
+    ) -> Result<Self> {
+        let Setup {
+            packs,
+            content,
+            seed,
+            generator,
+            view,
+            transport,
+            timing,
+        } = setup;
+        let mut renderer = Renderer::new(gpu, format, size);
+        let mut terrain = Terrain::new(&renderer.setup(), &content, &packs)?;
+        terrain.set_upload_budget(UPLOAD_BUDGET);
+        renderer.add(terrain);
+
+        let jobs = Arc::new(JobPool::new(JobPool::default_threads())?);
+        let config = ServerConfig {
+            transport,
+            ..ServerConfig::new(seed, Arc::clone(&content), generator, Arc::clone(&jobs))
+        };
+        let mut host = Host::start(config, timing)?;
+        let client = Client::join(host.connect(), content, Arc::clone(&jobs), view)?;
+        Ok(Self {
+            client,
+            host,
+            jobs,
+            renderer,
+            timing,
+            until_tick: 0.0,
+            fog: view.fog(),
+            overlay: Overlay::new(view),
+        })
+    }
+
+    pub fn resize(&mut self, size: (u32, u32)) {
+        self.renderer.resize(size);
+    }
+
+    /// Advances the game by `dt` seconds and draws it to `target`. Never waits for the server or
+    /// the workers, unless the game is [`Timing::Stepped`]. `scale` is that of the window, for
+    /// the overlay.
+    ///
+    /// # Errors
+    /// If the server is gone, with its reason if it gave one.
+    pub fn frame(
+        &mut self,
+        target: &wgpu::TextureView,
+        actions: &ActionState,
+        dt: f64,
+        scale: f32,
+    ) -> Result<FrameReport> {
+        let started = Instant::now();
+        if actions.pressed(Action::ToggleOverlay) {
+            self.overlay.visible ^= true;
+        }
+        self.client.steer(actions, dt);
+        self.until_tick -= dt;
+        // Not zero, because three frames of a sixtieth do not quite add up to a twentieth.
+        while self.until_tick < 1.0e-6 {
+            self.until_tick += TICK_SECONDS;
+            self.client.send_move()?;
+            self.host.tick()?;
+        }
+
+        let aspect = self.renderer.aspect();
+        let terrain = terrain(&mut self.renderer);
+        let budget = (self.timing == Timing::Live).then_some(MESSAGE_BUDGET);
+        self.client.receive(terrain, budget).map_err(|error| {
+            let error = Error::new(error);
+            match self.client.farewell() {
+                Some(reason) => error.context(reason.to_owned()),
+                None => error,
+            }
+        })?;
+        let received = Instant::now();
+        let camera = camera(&self.client.player, aspect);
+        match self.timing {
+            Timing::Live => self.client.mesh(&camera, terrain),
+            Timing::Stepped => {
+                self.client.world.start_meshes(&camera);
+                self.client.world.wait_for_meshes(terrain);
+            }
+        }
+
+        let meshed = Instant::now();
+        let mut input = FrameInput {
+            fog: self.fog,
+            ..FrameInput::new(camera)
+        };
+        if self.overlay.visible {
+            let terrain = terrain.stats();
+            let text = (self.overlay).describe(&self.client, &terrain, self.host.stats(), dt);
+            input.overlay = Some(OverlayInput { scale, text });
+        }
+        let render = self.renderer.render(target, &input);
+        Ok(FrameReport {
+            cpu: started.elapsed(),
+            messages: received - started,
+            meshing: meshed - received,
+            render,
+        })
+    }
+
+    /// Whether everything within the view distance was on the screen in the last frame.
+    pub fn is_loaded(&mut self) -> bool {
+        self.terrain_stats().waiting == 0 && self.client.is_loaded()
+    }
+
+    pub fn terrain_stats(&mut self) -> TerrainStats {
+        terrain(&mut self.renderer).stats()
+    }
+
+    pub fn client(&self) -> &Client {
+        &self.client
+    }
+
+    pub fn client_mut(&mut self) -> &mut Client {
+        &mut self.client
+    }
+
+    /// Asks for GPU times in [`FrameReport::render`]. Frames with the overlay have them anyway.
+    pub fn time_gpu(&mut self, on: bool) {
+        self.renderer.set_gpu_timing(on);
+    }
+
+    pub fn show_overlay(&mut self, on: bool) {
+        self.overlay.visible = on;
+    }
+
+    /// Leaves the world. Waits for the server to save, and for jobs that are running, but not
+    /// for those in the queue.
+    pub fn close(self) -> Result<()> {
+        let Self {
+            client, host, jobs, ..
+        } = self;
+        client.leave();
+        let stopped = host.stop();
+        jobs.shutdown();
+        stopped
+    }
+}
+
+fn camera(player: &Fly, aspect: f32) -> Camera {
+    Camera {
+        position: player.eye(),
+        yaw: player.yaw,
+        pitch: player.pitch,
+        fov_y: FOV_Y.to_radians(),
+        aspect,
+    }
+}
+
+fn terrain(renderer: &mut Renderer) -> &mut Terrain {
+    renderer.pass_mut().expect("`open` added it")
+}
+
+#[cfg(test)]
+mod tests {
+    use outcrop_render::{Offscreen, testing};
+
+    use super::*;
+    use crate::assets;
+
+    const SIZE: (u32, u32) = (64, 64);
+
+    /// Frames until one fails.
+    fn error(game: &mut Game, target: &Offscreen) -> String {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(10) {
+            match game.frame(target.view(), &ActionState::default(), 0.05, 1.0) {
+                Ok(_) => std::thread::sleep(Duration::from_millis(1)),
+                Err(error) => return format!("{error:#}"),
+            }
+        }
+        panic!("the game goes on without a server");
+    }
+
+    #[test]
+    fn a_game_whose_server_is_gone_says_why() {
+        let Some(gpu) = testing::gpu() else { return };
+        let target = Offscreen::new(&gpu, SIZE.0, SIZE.1);
+        for transport in [TransportKind::Local, TransportKind::Serialized] {
+            let open = || {
+                let packs = assets::packs(None).unwrap();
+                let mut setup = Setup::new(packs, 1, ViewDistance::new(2)).unwrap();
+                setup.transport = transport;
+                Game::open(&gpu, Offscreen::FORMAT, SIZE, setup).unwrap()
+            };
+            let (mut game, other) = (open(), open());
+            while !game.client.has_joined() {
+                game.frame(target.view(), &ActionState::default(), 0.05, 1.0)
+                    .unwrap();
+            }
+            // The server stops while the player is in the middle of the world.
+            std::mem::replace(&mut game.host, other.host)
+                .stop()
+                .unwrap();
+            let text = error(&mut game, &target);
+            assert!(text.contains("the server stopped"), "{transport:?}: {text}");
+            game.close().unwrap();
+        }
+    }
+}

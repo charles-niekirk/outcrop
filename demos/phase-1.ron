@@ -1,0 +1,36 @@
+// The Phase 1 demo, for the world with seed 1, which is the default:
+//
+//     cargo run --release -p outcrop -- --headless --script demos/phase-1.ron --screenshot out/
+//
+// Places are those of the player's feet; the eyes are 1.62 above.
+[
+    // A bay north of the starting point, with a mountain behind it.
+    Teleport(-20.0, 80.0, -245.0),
+    Look(yaw: 35.0, pitch: -6.0),
+    Screenshot("coast"),
+    Expect(Columns(1009)),
+
+    // Up a valley to a ridge with bare rock.
+    Teleport(-900.0, 150.0, -420.0),
+    Look(yaw: -50.0, pitch: 2.0),
+    Screenshot("mountains"),
+
+    // Above the islands. The fog closes in all round.
+    Teleport(60.0, 210.0, 120.0),
+    Look(yaw: 20.0, pitch: -26.0),
+    Screenshot("high"),
+
+    // Between steep walls, a few blocks above the grass.
+    Teleport(1250.0, 130.0, 1300.0),
+    Look(yaw: 300.0, pitch: -8.0),
+    Screenshot("ground"),
+
+    // Northwest from the start, over a bay and more than three thousand blocks without a stop.
+    Teleport(0.0, 180.0, 0.0),
+    Look(yaw: -36.0, pitch: -6.0),
+    Fly(seconds: 34.0, sprint: true),
+    Expect(Near(x: -1910.5, y: 180.0, z: -2629.6, within: 1.0)),
+    Screenshot("far"),
+    Expect(Quads(100000)),
+    Expect(Corrections(0)),
+]

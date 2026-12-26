@@ -1646,6 +1646,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "memory-stats"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c73f5c649995a115e1a0220b35e4df0a1294500477f97a91d0660fb5abeb574a"
+dependencies = [
+ "libc",
+ "windows-sys 0.52.0",
+]
+
+[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2120,8 +2130,19 @@ dependencies = [
  "anyhow",
  "clap",
  "glam 0.34.4",
+ "memory-stats",
+ "outcrop-client",
+ "outcrop-content",
+ "outcrop-jobs",
+ "outcrop-protocol",
  "outcrop-render",
+ "outcrop-sim",
  "outcrop-types",
+ "outcrop-world",
+ "outcrop-worldgen",
+ "ron",
+ "serde",
+ "tempfile",
  "tracing",
  "tracing-subscriber",
  "winit",
@@ -2134,6 +2155,23 @@ version = "0.0.1"
 [[package]]
 name = "outcrop-client"
 version = "0.0.1"
+dependencies = [
+ "crossbeam-channel",
+ "glam 0.34.4",
+ "outcrop-content",
+ "outcrop-jobs",
+ "outcrop-mesh",
+ "outcrop-protocol",
+ "outcrop-render",
+ "outcrop-sim",
+ "outcrop-types",
+ "outcrop-world",
+ "outcrop-worldgen",
+ "proptest",
+ "rustc-hash 2.1.5",
+ "tracing",
+ "winit",
+]
 
 [[package]]
 name = "outcrop-content"

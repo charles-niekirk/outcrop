@@ -27,11 +27,15 @@ mod queue;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread::JoinHandle;
 
 use queue::{Cancelled, Queue, Started};
 pub use queue::{JobId, JobKind};
+
+/// How often callers try to get the lock before they sleep on it. All of them take about 20 µs on
+/// an M4.
+const TRIES: usize = 1000;
 
 /// Tells a running job that nobody wants its result any more.
 #[derive(Clone, Debug, Default)]
@@ -135,7 +139,7 @@ impl JobPool {
         job: impl FnOnce(&CancelToken) + Send + 'static,
     ) -> JobId {
         let job = Box::new(job);
-        let mut state = self.shared.lock();
+        let mut state = self.shared.lock_awake();
         let id = state.queue.push(kind, rank, job);
         if state.shut_down {
             drop(state);
@@ -149,7 +153,7 @@ impl JobPool {
 
     /// Gives queued jobs new ranks, under a single lock. Skips jobs that are running or over.
     pub fn rerank(&self, ranks: &[(JobId, i64)]) {
-        let mut state = self.shared.lock();
+        let mut state = self.shared.lock_awake();
         for &(id, rank) in ranks {
             state.queue.rerank(id, rank);
         }
@@ -158,7 +162,7 @@ impl JobPool {
     /// Returns true if the job was still in the queue: then it was dropped, on this thread, and
     /// never runs. Otherwise it is over, or running and its token is now set.
     pub fn cancel(&self, id: JobId) -> bool {
-        let cancelled = self.shared.lock().queue.cancel(id);
+        let cancelled = self.shared.lock_awake().queue.cancel(id);
         match cancelled {
             Cancelled::Queued(job) => {
                 // After the lock is released: a job may own anything.
@@ -217,6 +221,19 @@ impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
         // No code of a job runs under the lock, so a panic elsewhere cannot leave it half done.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// For the main thread and the server. The lock is held for about a microsecond at a time,
+    /// but whoever sleeps on it while the workers are busy can miss its turn for milliseconds.
+    fn lock_awake(&self) -> MutexGuard<'_, State> {
+        for _ in 0..TRIES {
+            match self.state.try_lock() {
+                Ok(state) => return state,
+                Err(TryLockError::Poisoned(error)) => return error.into_inner(),
+                Err(TryLockError::WouldBlock) => std::hint::spin_loop(),
+            }
+        }
+        self.lock()
     }
 
     fn work(&self) {

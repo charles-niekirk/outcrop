@@ -1,29 +1,77 @@
 //! The Outcrop game.
 
+mod assets;
+mod game;
+mod host;
+mod overlay;
+mod report;
+mod script;
 mod window;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use anyhow::Result;
-use clap::Parser;
-use outcrop_render::{Gpu, Offscreen};
+use anyhow::{Context as _, Result, ensure};
+use clap::{Parser, ValueEnum, builder::RangedI64ValueParser};
+use outcrop_client::{MAX_VIEW_DISTANCE, MIN_VIEW_DISTANCE, ViewDistance};
+use outcrop_render::Gpu;
+use outcrop_sim::TransportKind;
 use tracing_subscriber::EnvFilter;
+
+use game::Setup;
+use script::{Pace, Player, Step};
 
 #[derive(Debug, Parser)]
 #[command(version, about)]
 struct Args {
-    /// Run without a window.
-    #[arg(long, requires = "screenshot")]
+    /// What the terrain is made from. The same number always gives the same world.
+    #[arg(long, default_value_t = 1)]
+    seed: u64,
+    /// How far to see, in columns of 32 blocks.
+    #[arg(long, value_name = "COLUMNS", default_value_t = 16, value_parser = view_distances())]
+    view_distance: u8,
+    /// How the client and the server in this process talk.
+    #[arg(long, value_enum, default_value_t = Transport::Local)]
+    transport: Transport,
+    /// The folder that holds the content pack `base`.
+    #[arg(long, value_name = "DIR")]
+    assets: Option<PathBuf>,
+
+    /// Run without a window: take one picture, or play a script.
+    #[arg(long, conflicts_with = "frames")]
     headless: bool,
-    /// Write the rendered image to this PNG file.
+    /// Play this script, a RON list of steps such as those in `demos`.
     #[arg(long, value_name = "FILE", requires = "headless")]
+    script: Option<PathBuf>,
+    /// Where pictures go: a PNG file for the view from the starting point, or with --script the
+    /// folder for its pictures.
+    #[arg(long, value_name = "PATH", requires = "headless")]
     screenshot: Option<PathBuf>,
+    /// Play the script by the clock on the wall instead of its own, and log what the frames
+    /// cost. Runs then no longer repeat exactly.
+    #[arg(long, requires = "script")]
+    realtime: bool,
     /// Image size for --headless.
     #[arg(long, value_name = "WxH", default_value = "1280x720", value_parser = parse_size)]
     size: (u32, u32),
+    /// Show the developer overlay in pictures too. It shows times, which differ between runs.
+    #[arg(long)]
+    overlay: bool,
+
     /// Close the window after this many frames. For smoke tests.
     #[arg(long, value_name = "N")]
     frames: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum Transport {
+    /// Share memory.
+    Local,
+    /// Encode every message, as for a network.
+    Serialized,
+}
+
+fn view_distances() -> RangedI64ValueParser<u8> {
+    RangedI64ValueParser::new().range(i64::from(MIN_VIEW_DISTANCE)..=i64::from(MAX_VIEW_DISTANCE))
 }
 
 fn parse_size(s: &str) -> Result<(u32, u32), String> {
@@ -43,16 +91,92 @@ fn main() -> Result<()> {
         }))
         .init();
     let args = Args::parse();
-    match args.screenshot {
-        Some(path) => {
-            let gpu = Gpu::headless()?;
-            let target = Offscreen::new(&gpu, args.size.0, args.size.1);
-            let mut renderer = window::scene(&gpu, Offscreen::FORMAT, args.size);
-            renderer.render(target.view(), &window::view(0.0, renderer.aspect()));
-            target.read(&gpu)?.save_png(&path)?;
-            tracing::info!(path = %path.display(), "screenshot written");
-            Ok(())
+    let mut setup = Setup::new(
+        assets::packs(args.assets.as_deref())?,
+        args.seed,
+        ViewDistance::new(args.view_distance),
+    )?;
+    setup.transport = match args.transport {
+        Transport::Local => TransportKind::Local,
+        Transport::Serialized => TransportKind::Serialized,
+    };
+    if args.headless {
+        headless(&args, setup)
+    } else {
+        window::run(setup, args.frames)
+    }
+}
+
+fn headless(args: &Args, setup: Setup) -> Result<()> {
+    let steps = args.script.as_deref().map(script::load).transpose()?;
+    let pictures = args.screenshot.as_deref();
+    if let Some(steps) = &steps
+        && script::takes_pictures(steps)
+    {
+        ensure!(
+            pictures.is_some(),
+            "the script takes pictures: say where they go with --screenshot DIR"
+        );
+    }
+    let pace = if args.realtime {
+        Pace::RealTime
+    } else {
+        Pace::Simulated
+    };
+    let gpu = Gpu::headless()?;
+    let mut player = Player::new(&gpu, args.size, setup, pace)?;
+    player.show_overlay(args.overlay);
+    match steps {
+        Some(steps) => {
+            if let Some(folder) = pictures {
+                script::make_folder(folder)?;
+            }
+            player.play(&steps, pictures)?;
         }
-        None => window::run(args.frames),
+        None => {
+            let file = pictures.context("say where the picture goes with --screenshot FILE")?;
+            // The start faces north. Off the axes there is more to see.
+            let look = Step::Look {
+                yaw: 30.0,
+                pitch: -10.0,
+            };
+            player.play(&[look], None)?;
+            player.screenshot(Path::new(file))?;
+        }
+    }
+    player.close()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(line: &str) -> Result<Args, clap::Error> {
+        Args::try_parse_from(["outcrop"].into_iter().chain(line.split_whitespace()))
+    }
+
+    #[test]
+    fn options_that_make_no_sense_together_are_refused() {
+        for good in [
+            "",
+            "--frames 5 --seed 9 --view-distance 30 --transport serialized",
+            "--headless --screenshot out/a.png --size 64x64",
+            "--headless --script a.ron --screenshot out",
+            "--headless --script a.ron --realtime",
+        ] {
+            assert!(parse(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "--screenshot a.png",
+            "--script a.ron",
+            "--headless --screenshot a.png --realtime",
+            "--headless --screenshot a.png --frames 3",
+            "--headless --screenshot a.png --size 0x7",
+            "--view-distance 1",
+            "--view-distance 31",
+            "--transport pigeon",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
     }
 }
