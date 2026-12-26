@@ -29,6 +29,11 @@ The first results, measured at the end of Phase 1, are in `benches/results/` (`p
 `phase-1-second` for the run right after it, and `phase-1-tick`). Main-thread CPU per frame was
 missed: the longest frame took 6.7 and 7.2 ms, and 7 frames of 4,800 took more than 3 ms.
 
+The first results, measured at the end of Phase 1, are in `benches/results/` (`phase-1`,
+`phase-1-second` for the run right after it, and `phase-1-tick`). Main-thread time per frame was
+missed: the longest frame took 5.9 and 3.9 ms of wall time (1.8 ms of CPU time at most), and 3 and
+2 frames of 4,800 took more than 3 ms.
+
 ## Commands
 
 ```bash
@@ -82,7 +87,7 @@ the threads that draw spinning instead, the same build had a main-thread p50 of 
 of 0.80, and a frame p50 of 1.8 ms instead of 3.7. The budgets are judged with sleeping.
 
 **The long frames.** In the frames over 3 ms the main thread was off the CPU for most of the
-time, inside `render`: no frame had more than 1.8 ms of CPU time, against 6 to 8 ms of wall time
+time, inside `render`: no frame had more than 1.8 ms of CPU time, against 4 to 8 ms of wall time
 in the longest. The cause is unknown. They disappear when spinning (longest 0.5 to 0.9 ms), which
 shows a link and not a cause.
 
