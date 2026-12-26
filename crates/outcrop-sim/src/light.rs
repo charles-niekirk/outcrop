@@ -469,6 +469,27 @@ mod tests {
         }
     }
 
+    /// The same columns with light that is wrong, as an old save might have it.
+    struct Stale;
+
+    impl ColumnGenerator for Stale {
+        fn generate(&self, pos: ColumnPos) -> Column {
+            let mut column = Tunnels.generate(pos);
+            let light = LightSection::uniform(Light::new(3, 9));
+            column.light.fill(Arc::new(light));
+            column.stage = ColumnStage::Lit;
+            column
+        }
+
+        fn spawn_point(&self) -> BlockPos {
+            Tunnels.spawn_point()
+        }
+
+        fn version(&self) -> u32 {
+            1
+        }
+    }
+
     struct Player {
         transport: Box<dyn ClientTransport>,
         columns: HashMap<ColumnPos, Arc<Column>>,
@@ -536,7 +557,15 @@ mod tests {
     }
 
     fn sim_with(transport: TransportKind, jobs: Arc<JobPool>) -> Sim {
-        let mut config = ServerConfig::new(1, content(), Arc::new(Tunnels), jobs);
+        sim_of(Arc::new(Tunnels), transport, jobs)
+    }
+
+    fn sim_of(
+        generator: Arc<dyn ColumnGenerator>,
+        transport: TransportKind,
+        jobs: Arc<JobPool>,
+    ) -> Sim {
+        let mut config = ServerConfig::new(1, content(), generator, jobs);
         config.transport = transport;
         Sim::new(config).unwrap()
     }
@@ -910,5 +939,16 @@ mod tests {
             .map(|answer| answer.pos.distance_squared(here))
             .collect();
         assert!(order.len() > 60 && order.is_sorted(), "{order:?}");
+    }
+
+    #[test]
+    fn light_that_a_column_came_with_is_corrected() {
+        for transport in [TransportKind::Local, TransportKind::Serialized] {
+            let jobs = Arc::new(JobPool::new(3).unwrap());
+            let mut sim = sim_of(Arc::new(Stale), transport, jobs);
+            let mut player = Player::join(&mut sim, 2);
+            settle(&mut sim, &mut player);
+            check(&mut sim, &player, 13);
+        }
     }
 }
