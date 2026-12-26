@@ -51,6 +51,9 @@ jobs:
       # Also puts the name of the graphics driver in the log.
       - name: The game renders without a window
         run: cargo run --locked -p outcrop -- --headless --screenshot out/smoke.png
+      - name: A small scene counts what it should
+        if: runner.os == 'Linux'
+        run: cargo xtask bench counters
       - name: Upload images that differ
         if: failure()
         uses: actions/upload-artifact@v4
