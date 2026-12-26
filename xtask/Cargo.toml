@@ -17,6 +17,8 @@ clap.workspace = true
 outcrop-content.workspace = true
 outcrop-types.workspace = true
 png.workspace = true
+ron.workspace = true
+serde.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

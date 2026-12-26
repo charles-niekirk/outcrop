@@ -1,6 +1,7 @@
 //! The Outcrop game.
 
 mod assets;
+mod bench;
 mod game;
 mod host;
 mod overlay;
@@ -60,6 +61,9 @@ struct Args {
     /// Close the window after this many frames. For smoke tests.
     #[arg(long, value_name = "N")]
     frames: Option<u32>,
+
+    #[command(flatten)]
+    bench: bench::Options,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -91,6 +95,9 @@ fn main() -> Result<()> {
         }))
         .init();
     let args = Args::parse();
+    if args.bench.bench.is_some() {
+        return bench::run(&args.bench, assets::packs(args.assets.as_deref())?);
+    }
     let mut setup = Setup::new(
         assets::packs(args.assets.as_deref())?,
         args.seed,
@@ -163,6 +170,7 @@ mod tests {
             "--headless --screenshot out/a.png --size 64x64",
             "--headless --script a.ron --screenshot out",
             "--headless --script a.ron --realtime",
+            "--bench flythrough --out a.ron --half times",
         ] {
             assert!(parse(good).is_ok(), "{good}");
         }
@@ -175,6 +183,10 @@ mod tests {
             "--view-distance 1",
             "--view-distance 31",
             "--transport pigeon",
+            "--bench flythrough",
+            "--bench tick --out a.ron --headless",
+            "--bench tick --out a.ron --seed 2",
+            "--out a.ron",
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }

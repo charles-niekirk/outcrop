@@ -22,3 +22,6 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - PR-201, PR-207: scripts wait only for server jobs of the kind "generate" (`Stepped` in `app/outcrop/src/host.rs`). `JobPool` counts per kind only, so another kind of server job, such as light or saving, would make scripts unrepeatable without any error. Wait for that kind too, or let `Sim` say whether it has jobs out.
 - The overlay's memory is the resident size, which on macOS leaves out GPU memory (82 of 456 MB). The physical footprint needs `proc_pid_rusage`, so `unsafe` or another dependency.
 - PR-205: seen from above, shallow water is grey and its bottom shows as hard contour lines, see `demos/phase-1.ron`. Water needs colour by depth.
+- PR-601: the long main-thread frames of a flight and most of its frame time seem to come from power management: spinning between frames instead of sleeping, the longest fell from 5–8 ms to under 0.9 ms and the main-thread p50 from 0.8 to 0.12 ms (PR-110, `docs/BUDGETS.md`). Try QoS classes and frame pacing.
+- PR-601: frame p50 of the flythrough takes one of two values 10% apart between runs, which hides smaller changes (PR-110).
+- PR-602: `cargo xtask bench flythrough` has no memory number on Windows, so the memory budget fails there.

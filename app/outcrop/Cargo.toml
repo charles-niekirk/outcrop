@@ -11,10 +11,15 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Counts the main thread's allocations in `--bench`. `cargo xtask bench` builds with it.
+count-allocations = []
+
 [dependencies]
 outcrop-client.workspace = true
 outcrop-content.workspace = true
 outcrop-jobs.workspace = true
+outcrop-mesh.workspace = true
 outcrop-protocol.workspace = true
 outcrop-render.workspace = true
 outcrop-sim.workspace = true
