@@ -102,25 +102,39 @@ fn frame(yaw: f32, pitch: f32) -> FrameInput<'static> {
     }
 }
 
-/// The yard from its middle. Between them the views show faces in all six directions.
-#[test]
-fn the_yard_matches_golden() {
+/// Compares the yard, seen from its middle, with a golden image. Between them the views show
+/// faces in all six directions. Each is a test of its own, so that CI reports, and uploads, every
+/// view that differs and not only the first.
+fn yard_matches(golden: &str, yaw: f32, pitch: f32) {
     let Some(gpu) = testing::gpu() else { return };
     let content = base_content();
     let mut renderer = renderer(&gpu, &content, SIZE);
     show(&mut renderer, &yard_meshes(&content, SectionPos::default()));
-    for (name, yaw, pitch) in [
-        ("terrain_north", -12.0, -6.0),
-        ("terrain_south", 195.0, 0.0),
-        ("terrain_east", 90.0, -14.0),
-        ("terrain_west", -90.0, -14.0),
-    ] {
-        let image = draw(&gpu, &mut renderer, SIZE, &frame(yaw, pitch));
-        testing::assert_golden(name, &image, Tolerance::default());
-    }
+    let image = draw(&gpu, &mut renderer, SIZE, &frame(yaw, pitch));
     let stats = terrain(&mut renderer).stats();
     assert_eq!(stats.waiting, 0);
     assert!(stats.visible_sections < stats.sections && stats.drawn_quads < stats.quads);
+    testing::assert_golden(golden, &image, Tolerance::default());
+}
+
+#[test]
+fn the_yard_to_the_north_matches_golden() {
+    yard_matches("terrain_north", -12.0, -6.0);
+}
+
+#[test]
+fn the_yard_to_the_south_matches_golden() {
+    yard_matches("terrain_south", 195.0, 0.0);
+}
+
+#[test]
+fn the_yard_to_the_east_matches_golden() {
+    yard_matches("terrain_east", 90.0, -14.0);
+}
+
+#[test]
+fn the_yard_to_the_west_matches_golden() {
+    yard_matches("terrain_west", -90.0, -14.0);
 }
 
 /// Pits and posts from above. Each has four corners that must look alike, which they only do if
