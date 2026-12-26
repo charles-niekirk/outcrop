@@ -16,7 +16,17 @@ default = ["debug-ui"]
 # The developer overlay: frame times, pass timings, adapter.
 debug-ui = ["dep:egui", "dep:egui-wgpu"]
 
+[lib]
+# The benchmark's own arguments would confuse the default harness.
+bench = false
+
+[[bench]]
+name = "terrain"
+harness = false
+
 [dependencies]
+outcrop-content.workspace = true
+outcrop-mesh.workspace = true
 outcrop-types.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true
@@ -25,9 +35,15 @@ egui-wgpu = { workspace = true, optional = true }
 glam.workspace = true
 png.workspace = true
 pollster.workspace = true
+rustc-hash.workspace = true
 smallvec.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+outcrop-protocol.workspace = true
+outcrop-world.workspace = true
+outcrop-worldgen.workspace = true
+clap.workspace = true
+tempfile.workspace = true
 proptest.workspace = true

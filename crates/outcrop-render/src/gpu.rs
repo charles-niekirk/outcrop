@@ -16,7 +16,8 @@ pub enum GpuError {
 }
 
 /// Used where the adapter has them. Code that depends on one asks `device.features()`.
-const OPTIONAL_FEATURES: wgpu::Features = wgpu::Features::TIMESTAMP_QUERY;
+const OPTIONAL_FEATURES: wgpu::Features =
+    wgpu::Features::TIMESTAMP_QUERY.union(wgpu::Features::INDIRECT_FIRST_INSTANCE);
 
 /// The graphics device. Everything the renderer owns is created from this. Clones share it.
 #[derive(Clone, Debug)]
@@ -54,6 +55,11 @@ impl Gpu {
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("outcrop"),
                 required_features: adapter.features() & OPTIONAL_FEATURES,
+                required_limits: wgpu::Limits {
+                    // A layer per block texture. The default stops at 256.
+                    max_texture_array_layers: adapter.limits().max_texture_array_layers,
+                    ..Default::default()
+                },
                 ..Default::default()
             })
             .block_on()?;

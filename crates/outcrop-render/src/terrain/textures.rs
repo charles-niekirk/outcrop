@@ -1,0 +1,429 @@
+//! Block textures: PNG files to a texture array with mip levels.
+
+use std::{
+    fs::File,
+    io::{BufRead, BufReader, Seek},
+    path::{Path, PathBuf},
+};
+
+use outcrop_content::{Content, RenderLayer, Shape};
+use outcrop_types::{BlockState, Error, Result};
+
+use crate::Gpu;
+
+/// Pixels along the side of a block texture.
+pub(super) const SIZE: usize = 16;
+/// Down to one pixel.
+const LEVELS: usize = SIZE.ilog2() as usize + 1;
+
+/// A pixel in linear colour and alpha, 0 to 1.
+type Pixel = [f32; 4];
+
+/// The array has one layer per name in [`Content::textures`], and at least one.
+pub(super) fn load(gpu: &Gpu, content: &Content, packs: &[PathBuf]) -> Result<wgpu::TextureView> {
+    let names = content.textures();
+    let limit = gpu.device.limits().max_texture_array_layers;
+    if names.len() > limit as usize {
+        return Err(Error::Graphics(format!(
+            "the packs name {} block textures, but {} takes at most {limit}",
+            names.len(),
+            gpu.describe(),
+        )));
+    }
+
+    let mut levels: [Vec<u8>; LEVELS] = Default::default();
+    for (name, meaning) in names.iter().zip(alpha_meanings(content)) {
+        let base = read(&find(packs, name)?)?;
+        for (level, bytes) in levels.iter_mut().zip(mip_levels(&base, meaning)) {
+            level.extend(bytes);
+        }
+    }
+    let layers = names.len().max(1);
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("block textures"),
+        size: wgpu::Extent3d {
+            width: SIZE as u32,
+            height: SIZE as u32,
+            depth_or_array_layers: layers as u32,
+        },
+        mip_level_count: LEVELS as u32,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    for (level, bytes) in levels.iter_mut().enumerate() {
+        let size = (SIZE >> level) as u32;
+        bytes.resize(layers * (size * size * 4) as usize, 255);
+        gpu.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                mip_level: level as u32,
+                ..texture.as_image_copy()
+            },
+            bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size * 4),
+                rows_per_image: Some(size),
+            },
+            wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: layers as u32,
+            },
+        );
+    }
+    Ok(texture.create_view(&wgpu::TextureViewDescriptor {
+        // One layer alone would not be seen as an array.
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    }))
+}
+
+/// The file of a texture. Names are unique across packs, but a pack may use the textures of
+/// another, so all are searched.
+fn find(packs: &[PathBuf], name: &str) -> Result<PathBuf> {
+    let file = format!("textures/{name}.png");
+    let mut candidates = packs.iter().map(|pack| pack.join(&file));
+    candidates.find(|path| path.is_file()).ok_or_else(|| {
+        let packs: Vec<_> = packs.iter().map(|p| p.display().to_string()).collect();
+        Error::Content {
+            message: format!("not found in {}", packs.join(", ")),
+            file,
+        }
+    })
+}
+
+fn read(path: &Path) -> Result<Vec<Pixel>> {
+    let file = File::open(path).map_err(|source| Error::Io {
+        path: path.to_owned(),
+        source,
+    })?;
+    let rgba = decode(BufReader::new(file)).map_err(|message| Error::Content {
+        file: path.display().to_string(),
+        message,
+    })?;
+    let pixels = rgba.as_chunks::<4>().0.iter();
+    Ok(pixels
+        .map(|&[r, g, b, a]| [linear(r), linear(g), linear(b), f32::from(a) / 255.0])
+        .collect())
+}
+
+/// Not [`crate::Image::load_png`], which believes whatever size the file claims.
+fn decode(file: impl BufRead + Seek) -> Result<[u8; SIZE * SIZE * 4], String> {
+    let check = |(width, height), colour, depth| {
+        if (width, height) != (SIZE as u32, SIZE as u32) {
+            Err(format!("{width}×{height} pixels, expected {SIZE}×{SIZE}"))
+        } else if (colour, depth) != (png::ColorType::Rgba, png::BitDepth::Eight) {
+            Err("expected 8 bits per channel and RGBA".to_owned())
+        } else {
+            Ok(())
+        }
+    };
+    let text = |e: png::DecodingError| e.to_string();
+
+    let mut decoder = png::Decoder::new_with_limits(file, png::Limits { bytes: 1 << 20 });
+    let info = decoder.read_header_info().map_err(text)?;
+    check(info.size(), info.color_type, info.bit_depth)?;
+    let mut rgba = [0; SIZE * SIZE * 4];
+    let mut reader = decoder.read_info().map_err(text)?;
+    let info = reader.next_frame(&mut rgba).map_err(text)?;
+    // The first frame of an animation may be smaller than the image.
+    check((info.width, info.height), info.color_type, info.bit_depth)?;
+    Ok(rgba)
+}
+
+/// What the alpha of a texture says, which decides how its pixels are averaged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Alpha {
+    /// How much of the tint a pixel takes. Says nothing about how much a pixel counts.
+    TintMask,
+    /// Whether there is anything, at a threshold of one half.
+    Cutout,
+    /// How much hides what is behind.
+    Coverage,
+}
+
+/// By `TextureId`. A texture that several blocks draw in different ways is treated as the
+/// first of the variants that applies: averages without weights are never far off.
+fn alpha_meanings(content: &Content) -> Vec<Alpha> {
+    let mut meanings = vec![None; content.textures().len()];
+    for state in 0..content.blocks.len() {
+        let props = content.blocks.props(BlockState(state as u16));
+        if props.shape == Shape::None {
+            continue;
+        }
+        let meaning = match props.render {
+            RenderLayer::Opaque => Alpha::TintMask,
+            RenderLayer::Cutout => Alpha::Cutout,
+            RenderLayer::Translucent => Alpha::Coverage,
+        };
+        for texture in props.textures {
+            let known = &mut meanings[texture.index()];
+            *known = Some(match (*known, meaning) {
+                (None, meaning) => meaning,
+                (Some(Alpha::TintMask), _) | (_, Alpha::TintMask) => Alpha::TintMask,
+                (Some(Alpha::Cutout), _) | (_, Alpha::Cutout) => Alpha::Cutout,
+                _ => Alpha::Coverage,
+            });
+        }
+    }
+    let used = |meaning: Option<Alpha>| meaning.unwrap_or(Alpha::TintMask);
+    meanings.into_iter().map(used).collect()
+}
+
+/// All levels of a texture as sRGB bytes, the largest first. That one is `base` unchanged.
+fn mip_levels(base: &[Pixel], alpha: Alpha) -> impl Iterator<Item = Vec<u8>> {
+    let covered = base.iter().filter(|p| p[3] >= 0.5).count() as f32 / base.len() as f32;
+    // Each level is made from the exact values of the one before, not from its bytes.
+    let levels = std::iter::successors(Some(base.to_vec()), move |level| {
+        (level.len() > 1).then(|| halve(level, alpha))
+    });
+    levels.enumerate().map(move |(i, level)| {
+        let scale = if alpha == Alpha::Cutout && i > 0 {
+            coverage_scale(&level, covered)
+        } else {
+            1.0
+        };
+        level
+            .iter()
+            .flat_map(|&[r, g, b, a]| [srgb(r), srgb(g), srgb(b), byte(a * scale)])
+            .collect()
+    })
+}
+
+/// Averages blocks of 2×2 pixels.
+fn halve(level: &[Pixel], alpha: Alpha) -> Vec<Pixel> {
+    let size = level.len().isqrt();
+    let half = size / 2;
+    let quarter = |i: usize| {
+        let at = i / half * 2 * size + i % half * 2;
+        let pixels = [at, at + 1, at + size, at + size + 1].map(|i| level[i]);
+        let weights = match alpha {
+            Alpha::TintMask => [1.0; 4],
+            // Colour that nobody sees must not bleed into what is seen.
+            Alpha::Cutout | Alpha::Coverage => pixels.map(|p| p[3]),
+        };
+        let total: f32 = weights.iter().sum();
+        let mut sum = [0.0; 4];
+        for (pixel, weight) in pixels.iter().zip(weights) {
+            let weight = if total > 0.0 { weight / total } else { 0.25 };
+            for channel in 0..3 {
+                sum[channel] += pixel[channel] * weight;
+            }
+            sum[3] += pixel[3] / 4.0;
+        }
+        sum
+    };
+    (0..half * half).map(quarter).collect()
+}
+
+/// What to multiply alpha with so that as close as possible to the share `covered` of the pixels
+/// reaches one half. Averages alone move towards the middle, and leaves would thin out or close
+/// up with distance.
+fn coverage_scale(level: &[Pixel], covered: f32) -> f32 {
+    let mut alphas: Vec<f32> = level.iter().map(|p| p[3]).collect();
+    alphas.sort_unstable_by(|a, b| b.total_cmp(a));
+    // The cut may lie after any pixel that is followed by a lower one, or by none.
+    let cuts = (1..=alphas.len()).filter(|&n| alphas.get(n).is_none_or(|a| *a < alphas[n - 1]));
+    let miss = |n: usize| (n as f32 / alphas.len() as f32 - covered).abs();
+    let best = cuts.min_by(|a, b| miss(*a).total_cmp(&miss(*b)));
+    match best {
+        Some(n) if covered > 0.0 && alphas[n - 1] > 0.0 => {
+            let below = alphas.get(n).copied().unwrap_or(0.0);
+            0.5 / ((alphas[n - 1] + below) / 2.0)
+        }
+        _ => 1.0,
+    }
+}
+
+/// sRGB to linear.
+pub(super) fn linear(value: u8) -> f32 {
+    let value = f32::from(value) / 255.0;
+    if value <= 0.04045 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn srgb(value: f32) -> u8 {
+    byte(if value <= 0.003_130_8 {
+        value * 12.92
+    } else {
+        1.055 * value.powf(1.0 / 2.4) - 0.055
+    })
+}
+
+fn byte(value: f32) -> u8 {
+    (value * 255.0).round() as u8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pack() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/base")
+    }
+
+    fn content() -> std::sync::Arc<Content> {
+        Content::load(&[pack()]).unwrap()
+    }
+
+    fn levels(name: &str) -> Vec<Vec<u8>> {
+        let content = content();
+        let index = content.textures().iter().position(|t| t == name).unwrap();
+        let base = read(&find(&[pack()], name).unwrap()).unwrap();
+        mip_levels(&base, alpha_meanings(&content)[index]).collect()
+    }
+
+    /// Linear, over all pixels of a level.
+    fn mean(level: &[u8]) -> [f32; 4] {
+        let pixels = level.as_chunks::<4>().0;
+        let mut sum = [0.0; 4];
+        for &[r, g, b, a] in pixels {
+            let pixel = [linear(r), linear(g), linear(b), f32::from(a) / 255.0];
+            for (sum, value) in sum.iter_mut().zip(pixel) {
+                *sum += value / pixels.len() as f32;
+            }
+        }
+        sum
+    }
+
+    #[test]
+    fn levels_halve_and_the_first_is_the_file() {
+        for name in content().textures() {
+            let levels = levels(name);
+            let sizes: Vec<_> = levels.iter().map(|level| level.len() / 4).collect();
+            assert_eq!(sizes, [256, 64, 16, 4, 1], "{name}");
+            let path = find(&[pack()], name).unwrap();
+            assert_eq!(levels[0], crate::Image::load_png(path).unwrap().rgba);
+        }
+    }
+
+    /// Dirt has alpha 0 everywhere, because no part of it takes the tint of the grass above.
+    /// Averages weighted by that would be black.
+    #[test]
+    fn dirt_keeps_its_colour_at_a_distance() {
+        let levels = levels("block/dirt");
+        let [r, g, b, a] = mean(&levels[0]);
+        assert!(r > g && g > b && b > 0.03 && a == 0.0);
+        for level in &levels[1..] {
+            assert!(
+                level
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|p| p[0] > 80 && p[3] == 0)
+            );
+        }
+    }
+
+    #[test]
+    fn opaque_textures_keep_their_mean_colour_and_tint() {
+        let content = content();
+        for (name, alpha) in content.textures().iter().zip(alpha_meanings(&content)) {
+            if alpha != Alpha::TintMask {
+                continue;
+            }
+            let levels = levels(name);
+            let base = mean(&levels[0]);
+            for level in &levels {
+                for (channel, base) in mean(level).into_iter().zip(base) {
+                    assert!((channel - base).abs() < 0.005, "{name}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn leaves_neither_thin_out_nor_close_up() {
+        let levels = levels("block/leaves");
+        let covered = |level: &[u8]| {
+            let pixels = level.as_chunks::<4>().0;
+            pixels.iter().filter(|p| p[3] >= 128).count() as f32 / pixels.len() as f32
+        };
+        let base = covered(&levels[0]);
+        assert!((0.7..0.9).contains(&base));
+        for level in &levels {
+            // As close as the number of pixels allows, give or take equal ones.
+            let step = 4.0 / level.len() as f32;
+            let miss = (covered(level) - base).abs();
+            assert!(miss <= 1.5 * step, "{miss} at {} pixels", level.len() / 4);
+        }
+    }
+
+    #[test]
+    fn hidden_colour_does_not_bleed_out_of_holes() {
+        let (red, hole) = ([1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 1.0, 0.0]);
+        for alpha in [Alpha::Cutout, Alpha::Coverage] {
+            let [r, g, b, a] = halve(&[red, hole, hole, hole], alpha)[0];
+            assert_eq!([r, g, b, a], [1.0, 0.0, 0.0, 0.25]);
+        }
+        // With nothing to see at all there is no weight to divide by.
+        assert_eq!(halve(&[hole; 4], Alpha::Cutout)[0], hole);
+    }
+
+    #[test]
+    fn coverage_is_kept_as_well_as_it_can_be() {
+        let level =
+            |alphas: &[f32]| -> Vec<Pixel> { alphas.iter().map(|a| [0.0, 0.0, 0.0, *a]).collect() };
+        let kept = |alphas: &[f32], covered| {
+            let scale = coverage_scale(&level(alphas), covered);
+            alphas.iter().filter(|a| *a * scale >= 0.5).count()
+        };
+        assert_eq!(kept(&[0.4, 0.3, 0.2, 0.1], 0.5), 2);
+        assert_eq!(kept(&[0.9, 0.8, 0.7, 0.6], 0.25), 1);
+        assert_eq!(kept(&[0.3], 0.8), 1);
+        assert_eq!(kept(&[0.2, 0.2, 0.2, 0.2], 0.9), 4);
+        assert_eq!(kept(&[0.0; 4], 0.0), 0);
+        assert_eq!(kept(&[1.0; 4], 1.0), 4);
+    }
+
+    #[test]
+    fn a_texture_that_is_missing_or_wrong_is_an_error_that_names_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("textures/block/stone.png");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let load = || find(&[dir.path().to_owned()], "block/stone").and_then(|path| read(&path));
+        let fails = |why: &str| {
+            let message = load().unwrap_err().to_string();
+            assert!(message.contains("block/stone.png"), "{message}");
+            assert!(message.contains(why), "{message}");
+        };
+        fails("not found");
+
+        let good = std::fs::read(pack().join("textures/block/stone.png")).unwrap();
+        std::fs::write(&file, &good).unwrap();
+        let whole = load().unwrap();
+        assert_eq!(whole.len(), SIZE * SIZE);
+
+        for (width, height) in [(16, 8), (32, 32), (1, 1), (8, 32)] {
+            let image = crate::Image {
+                width,
+                height,
+                rgba: vec![9; (width * height * 4) as usize],
+            };
+            image.save_png(&file).unwrap();
+            fails(&format!("{width}×{height}"));
+        }
+        // A header that claims an image of 16 GB, which must not be believed.
+        let mut huge = good.clone();
+        huge[16..24].copy_from_slice(&[0, 1, 0, 0, 0, 1, 0, 0]);
+        std::fs::write(&file, &huge).unwrap();
+        assert!(load().is_err());
+
+        // However it is damaged, it is an error or an image but never a panic.
+        for at in 0..good.len() {
+            let mut damaged = good.clone();
+            damaged[at] ^= 0x55;
+            std::fs::write(&file, &damaged).unwrap();
+            let _ = load();
+            std::fs::write(&file, &good[..at]).unwrap();
+            // Only the end marker may be missing.
+            assert!(load().map_or(true, |pixels| pixels == whole), "{at} bytes");
+        }
+    }
+}
