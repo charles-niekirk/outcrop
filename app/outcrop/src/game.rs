@@ -223,6 +223,11 @@ impl Game {
         terrain(&mut self.renderer).stats()
     }
 
+    /// See [`Terrain::end_rest`].
+    pub fn end_culling_rest(&mut self) {
+        terrain(&mut self.renderer).end_rest();
+    }
+
     pub fn client(&self) -> &Client {
         &self.client
     }

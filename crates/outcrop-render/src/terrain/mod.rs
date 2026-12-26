@@ -272,6 +272,12 @@ impl Terrain {
         self.view
     }
 
+    /// Makes the next frame walk, whatever the last walk found. For counts of a single frame,
+    /// which must not depend on where in a rest that frame falls.
+    pub fn end_rest(&mut self) {
+        self.rest = Rest::default();
+    }
+
     /// Say whether the camera is in or right next to a block that occludes, or anywhere else
     /// from which the drawn world has holes, such as below it. Nothing is culled then, because
     /// an eye in rock sees through it to what lies behind.

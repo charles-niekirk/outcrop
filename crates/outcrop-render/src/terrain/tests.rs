@@ -226,6 +226,11 @@ fn the_walk_rests_while_it_finds_little() {
     assert!(frame(&mut renderer, eye).walked);
     assert!(!frame(&mut renderer, eye).walked);
 
+    // So does asking for it.
+    renderer.pass_mut::<Terrain>().unwrap().end_rest();
+    assert!(frame(&mut renderer, eye).walked);
+    assert!(!frame(&mut renderer, eye).walked);
+
     // Another section ends the rest.
     let moved = Camera {
         position: eye.position + DVec3::new(0.0, 0.0, 32.0),

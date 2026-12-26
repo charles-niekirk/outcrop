@@ -935,7 +935,15 @@ fn small_counts(packs: &[PathBuf], record: &mut Record) -> Result<()> {
     for (n, &(x, y, z, yaw, pitch)) in PLACES.iter().enumerate() {
         run.teleport(DVec3::new(x, y, z), yaw, pitch);
         let uploaded = run.wait_loaded()?;
+        // The counted frame is one that walks. How many frames loading took depends on the number
+        // of cores, and so would whether the last of them fell into a rest.
+        run.game.end_culling_rest();
+        run.frame()?;
         let terrain = run.game.terrain_stats();
+        ensure!(
+            terrain.walked && run.game.is_loaded(),
+            "place {n} is not counted with culling: {terrain:?}"
+        );
         let columns = run.game.client().world.stats().columns;
         for (name, value) in [
             ("columns", columns as u64),
