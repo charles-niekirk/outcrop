@@ -1,6 +1,6 @@
 use std::collections::{VecDeque, hash_map::Entry};
 
-use outcrop_mesh::{Quad, SectionMesh};
+use outcrop_mesh::{FaceLinks, Quad, SectionMesh};
 use outcrop_types::SectionPos;
 use rustc_hash::FxHashMap;
 
@@ -80,6 +80,7 @@ struct Waiting {
     ticket: u64,
     quads: Vec<Quad>,
     ends: Ends,
+    links: FaceLinks,
 }
 
 /// First come, first served. Entries of sections that were removed stay until they are skipped:
@@ -132,6 +133,8 @@ pub(super) struct Transfer<'a> {
     pub page_quads: u32,
     pub first: u32,
     pub quads: &'a [Quad],
+    /// Of the mesh that these quads are, to take effect together with them.
+    pub links: FaceLinks,
 }
 
 impl Store {
@@ -213,6 +216,7 @@ impl Store {
             ticket,
             quads,
             ends,
+            links: mesh.links,
         };
         self.waiting.insert(pos, waiting);
     }
@@ -263,7 +267,10 @@ impl Store {
                 break;
             }
             // Its entry in the queue goes with the next look at the front.
-            let Some(Waiting { quads, ends, .. }) = self.waiting.remove(&pos) else {
+            let Some(Waiting {
+                quads, ends, links, ..
+            }) = self.waiting.remove(&pos)
+            else {
                 break;
             };
             self.changes_in_a_row = if new { 0 } else { self.changes_in_a_row + 1 };
@@ -301,6 +308,7 @@ impl Store {
                 page_quads: self.pages[page as usize].len(),
                 first,
                 quads: &quads,
+                links,
             });
             self.recycle(quads);
         }

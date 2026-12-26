@@ -19,6 +19,10 @@ bench = false
 name = "mesh"
 harness = false
 
+[[bench]]
+name = "visibility"
+harness = false
+
 [dependencies]
 bytemuck.workspace = true
 outcrop-content.workspace = true

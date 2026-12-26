@@ -155,6 +155,10 @@ impl Game {
         if actions.pressed(Action::ToggleOverlay) {
             self.overlay.visible ^= true;
         }
+        if actions.pressed(Action::CullingView) {
+            let terrain = terrain(&mut self.renderer);
+            terrain.set_culling_view(terrain.culling_view().next());
+        }
         self.client.steer(actions, dt);
         self.until_tick -= dt;
         // Not zero, because three frames of a sixtieth do not quite add up to a twentieth.
@@ -184,6 +188,7 @@ impl Game {
             }
         }
 
+        terrain.set_eye_in_rock(self.client.world.eye_in_rock(&camera));
         let meshed = Instant::now();
         let mut input = FrameInput {
             fog: self.fog,

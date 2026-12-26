@@ -104,6 +104,11 @@ impl Overlay {
             "draws     {} for {} sections",
             terrain.draws, terrain.visible_sections
         )?;
+        writeln!(
+            text,
+            "culled    {} sections ({:?})",
+            terrain.culled_sections, terrain.culling
+        )?;
         if let Some(memory) = self.memory {
             writeln!(text, "memory    {} MB resident", memory >> 20)?;
         }
@@ -117,7 +122,7 @@ impl Overlay {
         )?;
         write!(
             text,
-            "\nWASD, Space/E up, Ctrl/Q down, Shift fast\nclick: look  Esc: let go  O: hide this"
+            "\nWASD, Space/E up, Ctrl/Q down, Shift fast\nclick: look  Esc: let go  O: hide this  V: culling view"
         )
     }
 }

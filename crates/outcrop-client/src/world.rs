@@ -5,11 +5,11 @@ use std::sync::Arc;
 use glam::DVec3;
 use outcrop_content::{Content, Shape};
 use outcrop_jobs::{JobId, JobPool};
-use outcrop_mesh::Neighbourhood;
+use outcrop_mesh::{FaceLinks, Neighbourhood, connectivity};
 use outcrop_render::Camera;
 use outcrop_types::{
-    BlockPos, BlockState, ColumnPos, Direction, LocalPos, SECTION_SIZE, SECTIONS_PER_COLUMN,
-    SectionPos,
+    BlockPos, BlockState, ColumnPos, Direction, LocalPos, MAX_Y, MIN_Y, SECTION_SIZE,
+    SECTIONS_PER_COLUMN, SectionPos,
 };
 use outcrop_world::{Column, LightSection};
 use rustc_hash::FxHashMap;
@@ -32,6 +32,8 @@ pub struct ClientWorld {
     /// Every section that needs a mesh and has its neighbours. Also holds some that no longer do,
     /// which are left out when their turn comes.
     queue: Vec<Queued>,
+    /// Of sections that needed no job, for the sink, which is not there when they are found.
+    links: Vec<(SectionPos, FaceLinks)>,
     /// Reused by [`Self::finish_meshes`].
     answers: Vec<Answer>,
     failed: usize,
@@ -97,6 +99,7 @@ impl ClientWorld {
             content,
             columns: FxHashMap::default(),
             queue: Vec::new(),
+            links: Vec::new(),
             answers: Vec::new(),
             failed: 0,
         }
@@ -128,6 +131,33 @@ impl ClientWorld {
     /// Whether the column has all its neighbours, without which it is not drawn.
     pub fn is_surrounded(&self, pos: ColumnPos) -> bool {
         self.columns.get(&pos).is_some_and(|slot| slot.around == 8)
+    }
+
+    /// Whether the camera is in or right next to a block that occludes, or anywhere else from
+    /// which the drawn world has holes: below the world, or where it is not drawn yet. See
+    /// [`Terrain::set_eye_in_rock`](outcrop_render::Terrain::set_eye_in_rock).
+    pub fn eye_in_rock(&self, camera: &Camera) -> bool {
+        // The near plane reaches this far from the eye. A block that pokes through it would let
+        // the eye see into rock, so it counts as one the eye is in.
+        let tan = f64::from(camera.fov_y / 2.0).tan();
+        let aspect = f64::from(camera.aspect);
+        let reach = f64::from(Camera::NEAR) * (1.0 + tan * tan * (1.0 + aspect * aspect)).sqrt();
+        let [low, high] = [-reach, reach].map(|by| BlockPos::containing(camera.position + by));
+        (low.y..=high.y).any(|y| {
+            (low.z..=high.z).any(|z| {
+                (low.x..=high.x).any(|x| {
+                    let pos = BlockPos::new(x, y, z);
+                    if y < MIN_Y {
+                        return true;
+                    }
+                    let column = self.columns.get(&pos.column());
+                    let Some(slot) = column.filter(|slot| slot.around == 8) else {
+                        return true;
+                    };
+                    y < MAX_Y && self.content.blocks.props(slot.column.get(pos)).occludes
+                })
+            })
+        })
     }
 
     /// Takes in a column, also in place of an older one.
@@ -167,6 +197,8 @@ impl ClientWorld {
 
     /// Forgets a column, and takes it off the screen.
     pub fn unload(&mut self, pos: ColumnPos, sink: &mut impl MeshSink) {
+        // First, or they would be said again of a column that is gone.
+        self.pass_on_links(sink);
         let Some(slot) = self.columns.remove(&pos) else {
             return;
         };
@@ -174,9 +206,8 @@ impl ClientWorld {
             if let MeshState::Meshing { job, .. } = section.mesh {
                 self.mesher.cancel(job);
             }
-            if section.shown {
-                sink.remove(pos.section(i));
-            }
+            // Also those without quads, whose links the sink has.
+            sink.remove(pos.section(i));
         }
         // They keep their meshes, which are still right.
         for neighbour in neighbours(pos) {
@@ -278,6 +309,9 @@ impl ClientWorld {
             }
             if hidden[i] && !state.shown {
                 state.mesh = MeshState::Done;
+                // It is uniform, so this costs nothing.
+                let links = connectivity(&slot.column.sections[i], &self.content.blocks);
+                self.links.push((pos.section(i), links));
             } else {
                 let pos = pos.section(i);
                 self.queue.push(Queued { rank: 0, pos });
@@ -339,8 +373,16 @@ impl ClientWorld {
         self.queue.drain(..count);
     }
 
+    /// Tells the sink what was found out without a job. Before any answer, which is newer.
+    fn pass_on_links(&mut self, sink: &mut impl MeshSink) {
+        for (pos, links) in self.links.drain(..) {
+            sink.set_links(pos, links);
+        }
+    }
+
     /// Passes on the meshes that are finished.
     pub fn finish_meshes(&mut self, sink: &mut impl MeshSink) {
+        self.pass_on_links(sink);
         while let Some(answer) = self.mesher.answer() {
             self.finish(answer, sink);
         }
@@ -349,6 +391,7 @@ impl ClientWorld {
     /// Waits for all meshes that were started and passes them on, always in the same order. Only
     /// for scripts, which have to repeat exactly.
     pub fn wait_for_meshes(&mut self, sink: &mut impl MeshSink) {
+        self.pass_on_links(sink);
         let mut answers = std::mem::take(&mut self.answers);
         self.mesher.wait(&mut answers);
         for answer in answers.drain(..) {
@@ -371,6 +414,8 @@ impl ClientWorld {
             if done {
                 if state.shown || !mesh.is_empty() {
                     sink.upload(pos, &mesh);
+                } else {
+                    sink.set_links(pos, mesh.links);
                 }
                 state.shown = !mesh.is_empty();
             } else {

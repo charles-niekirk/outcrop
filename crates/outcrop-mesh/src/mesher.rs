@@ -4,7 +4,8 @@ use outcrop_world::Light;
 
 use crate::layout::{AO_SHIFT, AXES, TEXTURE_SHIFT, TINT_SHIFT};
 use crate::neighbourhood::Place;
-use crate::{Neighbourhood, Quad};
+use crate::visibility::links_of;
+use crate::{FaceLinks, Neighbourhood, Quad};
 
 const SIZE: usize = SECTION_SIZE as usize;
 /// A section with one voxel of its neighbours on each side.
@@ -18,6 +19,9 @@ pub struct SectionMesh {
     pub opaque: [Vec<Quad>; 6],
     pub cutout: [Vec<Quad>; 6],
     pub translucent: [Vec<Quad>; 6],
+    /// Which faces of the section see each other through it. All of them for one that was not
+    /// meshed.
+    pub links: FaceLinks,
 }
 
 impl SectionMesh {
@@ -32,6 +36,7 @@ impl SectionMesh {
         for layer in [&mut self.opaque, &mut self.cutout, &mut self.translucent] {
             layer.iter_mut().for_each(Vec::clear);
         }
+        self.links = FaceLinks::default();
     }
 
     pub fn quad_count(&self) -> usize {
@@ -163,6 +168,9 @@ pub fn mesh_section(
 
     section.copy_to(&mut scratch.blocks);
     scratch.padded.fill_middle(&scratch.blocks, &scratch.traits);
+    // The rows of the section are there already, which makes this cheaper than `connectivity`.
+    let occludes = &scratch.padded.occludes;
+    mesh.links = links_of(|y, z| !(occludes[row_index(y as i32, z as i32)] >> 1) as u32);
     scratch.padded.fill_border(around, &scratch.traits);
     if !scratch.padded.find_faces(registry, &mut scratch.masks) {
         return;

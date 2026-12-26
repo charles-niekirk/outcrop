@@ -164,6 +164,10 @@ fn a_warm_frame_allocates_nothing() {
         &FrameInput::new(camera),
     );
     let terrain: &mut Terrain = renderer.pass_mut().unwrap();
+    // Rock here and there, for the walk to go round.
+    for pos in positions(300).step_by(7) {
+        terrain.set_links(SectionPos::new(pos.x, pos.y + 4, pos.z), FaceLinks::NONE);
+    }
 
     let mut frame = |i: usize| {
         let before = ALLOCATIONS.get();
