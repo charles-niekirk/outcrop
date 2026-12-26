@@ -2134,6 +2134,7 @@ dependencies = [
  "outcrop-client",
  "outcrop-content",
  "outcrop-jobs",
+ "outcrop-mesh",
  "outcrop-protocol",
  "outcrop-render",
  "outcrop-sim",
@@ -4176,6 +4177,8 @@ dependencies = [
  "outcrop-content",
  "outcrop-types",
  "png",
+ "ron",
+ "serde",
  "tempfile",
 ]
 

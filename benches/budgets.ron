@@ -1,0 +1,30 @@
+// The performance budgets of docs/plan/ROADMAP.md, as `cargo xtask bench` judges them. Only the
+// owner may loosen one. A test keeps this file, docs/BUDGETS.md and the roadmap in step.
+//
+// id      the value in a result that is judged; it must be at most `limit`
+// measure the first cell of the roadmap's table
+// says    the words of the second cell; a row with two budgets joins them with ", "
+// bench   which benchmark measures it
+// not_yet why no result has the value so far. Such a budget is never shown as met.
+[
+    (id: "frame_p50_ms", measure: "Frame time in the scripted flythrough",
+     says: "p50 at most 8.3 ms", limit: 8.3, unit: "ms", bench: "flythrough"),
+    (id: "frame_p99_ms", measure: "Frame time in the scripted flythrough",
+     says: "p99 at most 12.5 ms", limit: 12.5, unit: "ms", bench: "flythrough"),
+    (id: "main_thread_max_ms", measure: "Main-thread CPU per frame",
+     says: "at most 3 ms", limit: 3.0, unit: "ms", bench: "flythrough"),
+    (id: "mesh_section_median_us", measure: "Meshing one section, with AO and light",
+     says: "at most 200 µs median", limit: 200.0, unit: "µs", bench: "flythrough"),
+    (id: "column_median_ms", measure: "Full column: generate, features, light",
+     says: "at most 8 ms median on one core", limit: 8.0, unit: "ms", bench: "flythrough"),
+    (id: "full_view_s", measure: "New world to full view distance",
+     says: "at most 5 s", limit: 5.0, unit: "s", bench: "flythrough"),
+    (id: "tick_200_mobs_p99_ms", measure: "Tick with 200 mobs",
+     says: "p99 at most 10 ms", limit: 10.0, unit: "ms", bench: "tick",
+     not_yet: Some("there are no mobs before PR-501")),
+    (id: "block_edit_frames", measure: "Block edit to visible",
+     says: "at most 2 frames", limit: 2.0, unit: "frames", bench: "flythrough",
+     not_yet: Some("blocks cannot be edited before PR-203")),
+    (id: "memory_gb", measure: "Process memory",
+     says: "at most 1.5 GB", limit: 1.5, unit: "GB", bench: "flythrough"),
+]
