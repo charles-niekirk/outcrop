@@ -23,6 +23,7 @@ mod overlay;
 mod pass;
 mod renderer;
 mod surface;
+mod terrain;
 mod test_pattern;
 pub mod testing;
 mod timing;
@@ -36,6 +37,7 @@ pub use offscreen::Offscreen;
 pub use pass::{DEPTH_FORMAT, Pass, PassSetup, Prepare, Stage, depth_test};
 pub use renderer::Renderer;
 pub use surface::WindowSurface;
+pub use terrain::{Terrain, TerrainStats};
 pub use test_pattern::TestPattern;
 // Callers name wgpu types through the renderer, so only one version is ever in play.
 pub use wgpu;
