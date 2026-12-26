@@ -19,6 +19,10 @@ On the reference machine (M4 Pro, 24 GB), 2560×1440, view radius 16 sections, f
 | Block edit to visible | at most 2 frames |
 | Process memory | at most 1.5 GB |
 
+The first results, measured at the end of Phase 1, are in `benches/results/` (`phase-1`,
+`phase-1-second` for the run right after it, and `phase-1-tick`). Main-thread CPU per frame was
+missed: the longest frame took 7.7 and 8.2 ms, and 3 frames of 4,800 took more than 3 ms.
+
 ## Commands
 
 ```bash
