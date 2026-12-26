@@ -56,7 +56,9 @@ struct Files {
 }
 
 pub fn run(args: &Args) -> Result<()> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    // The workspace, without a `..` in what is printed.
+    let root = manifest.parent().unwrap_or(manifest).to_owned();
     match &args.bench {
         Bench::Flythrough(files) => timed(&root, "flythrough", 0, files),
         Bench::Tick { files, mobs } => timed(&root, "tick", *mobs, files),
