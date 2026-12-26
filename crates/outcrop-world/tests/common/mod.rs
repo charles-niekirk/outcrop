@@ -7,10 +7,7 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use outcrop_content::{BlockRegistry, Content};
-use outcrop_types::{
-    BlockPos, BlockState, COLUMN_AREA, ColumnPos, Direction, MAX_Y, SECTION_SIZE,
-    SECTIONS_PER_COLUMN,
-};
+use outcrop_types::{BlockPos, BlockState, COLUMN_AREA, ColumnPos, Direction, MAX_Y, SECTION_SIZE};
 use outcrop_world::{Column, ColumnStage, Light, LightWorld, Section, light_column};
 
 pub fn blocks() -> &'static BlockRegistry {
@@ -158,8 +155,7 @@ impl Island {
                     }
                 }
             }
-            for i in 0..SECTIONS_PER_COLUMN {
-                let light = &column.light[i];
+            for (i, light) in column.light.iter().enumerate() {
                 let mut compact = (**light).clone();
                 compact.compact();
                 assert_eq!(light.heap_bytes(), compact.heap_bytes(), "section {i}");

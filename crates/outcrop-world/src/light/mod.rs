@@ -6,8 +6,9 @@
 //! sky above the world and `light_emission`; a source inside a filtering or opaque block shines all
 //! the same, because a block's filter only counts on the way in.
 //!
-//! The light of a world is the greatest solution of that rule, and there is exactly one. So it
-//! depends on the blocks alone, not on the order in which columns were lit or blocks changed.
+//! Light never gets brighter on its way, and never comes back to where it was undimmed, so only one
+//! light fits the blocks of a world. The order in which columns were lit or blocks changed does
+//! not matter.
 //! There are two ways to get there:
 //!
 //! - [`light_column`] lights a whole column from nothing, given the 8 around it.

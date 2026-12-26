@@ -29,6 +29,8 @@ type Layer = [u64; WIDTH];
 const EMPTY: Layer = [0; WIDTH];
 /// The same for the column alone.
 type Rows = [u32; SIZE];
+/// Voxels by level, each with its layer, its row and the bits in it.
+type Emitters = [Vec<(u16, u8, u64)>; LEVELS];
 
 /// Lights the column in the middle of `neighbours`, which are in `z`, `x` order. All 9 need their
 /// final blocks, and no light. A function of the blocks alone.
@@ -57,8 +59,8 @@ struct Scratch {
     /// By what entering costs, those voxels. Empty for a cost that does not occur. Opaque voxels
     /// are in none.
     costs: [Vec<Layer>; LEVELS],
-    /// By emission: layer, row and bits.
-    emitters: [Vec<(u16, u8, u64)>; LEVELS],
+    /// By emission.
+    emitters: Emitters,
     flood: Flood,
     /// The light of the column, one plane per bit of [`Light`].
     planes: [Vec<Rows>; 2 * CHANNEL],
@@ -245,9 +247,9 @@ fn equal_bytes(bytes: &[u8; SIZE], value: u8) -> u32 {
     const REST: u64 = 0x7F * LOW;
     let mut found = 0;
     for (i, eight) in bytes.as_chunks::<8>().0.iter().enumerate() {
-        let differs = u64::from_le_bytes(*eight) ^ LOW * u64::from(value);
+        let differs = u64::from_le_bytes(*eight) ^ (LOW * u64::from(value));
         // The top bit of each byte, set if any bit of it is.
-        let differs = (differs & REST) + REST | differs;
+        let differs = ((differs & REST) + REST) | differs;
         let equal = !differs >> 7 & LOW;
         // Moves the bit of byte `n` to bit `56 + n`.
         found |= ((equal.wrapping_mul(0x0102_0408_1020_4080) >> 56) as u32) << (8 * i);
@@ -279,12 +281,7 @@ struct Shape<'a> {
 impl Flood {
     /// Light from `emitters`, or from the sky if there are none. Adds each level that a voxel of
     /// the column reaches to `planes`, one per bit.
-    fn run(
-        &mut self,
-        shape: &Shape<'_>,
-        emitters: Option<&[Vec<(u16, u8, u64)>; LEVELS]>,
-        planes: &mut [Vec<Rows>],
-    ) {
+    fn run(&mut self, shape: &Shape<'_>, emitters: Option<&Emitters>, planes: &mut [Vec<Rows>]) {
         let height = shape.clear.len();
         if height == 0 {
             return;

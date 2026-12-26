@@ -43,7 +43,7 @@ entry. `Some(...)` may be left out around optional values.
 | `render` | `Opaque`, `Cutout`, `Translucent` | `Opaque` | How the texture is drawn: solid, with holes, or blended |
 | `collision` | `true`, `false` | `false` for `None`, `Cross`, `Torch`, `Fluid`, else `true` | Whether bodies collide with the shape |
 | `light_emission` | 0 to 15 | `0` | Block light given off |
-| `light_filter` | 0 to 15 | `15` if the block occludes, else `0` | Light lost passing through; 0 is clear |
+| `light_filter` | 0 to 15 | `15` if the block occludes, else `0` | Light lost on the way in, but always at least 1. Through 0 (clear) sky light falls without loss. A block that gives light shines whatever its own filter is |
 | `textures` | list of 1, 3 or 6 names | `["block/<name>"]` | See below. Not allowed with shape `None` |
 | `tint` | `None`, `Grass`, `Foliage`, `Water` | `None` | Which colour of the surroundings the block takes on |
 | `replaceable` | `true`, `false` | `false` | Placing a block here replaces this one |

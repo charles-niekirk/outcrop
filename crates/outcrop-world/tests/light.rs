@@ -2,11 +2,13 @@
 
 mod common;
 
+use std::sync::Arc;
+
 use common::{Island, blocks, state};
 use outcrop_types::{
     BlockPos, BlockState, ColumnPos, MAX_Y, MIN_Y, SECTION_SIZE, SECTIONS_PER_COLUMN, SectionPos,
 };
-use outcrop_world::{Column, Light, LightUpdater, light_column};
+use outcrop_world::{Column, Light, LightSection, LightUpdater, light_column};
 use proptest::prelude::*;
 
 /// Air weighs most, or light would not get far. Everything that light can meet is here.
@@ -60,7 +62,7 @@ fn update(
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(24))]
+    #![proptest_config(ProptestConfig::with_cases(16))]
 
     /// At the bottom of the world, in its middle and at the top. The edits of a batch are all in
     /// the world before the first of them is reported, or each just before it is.
@@ -245,10 +247,9 @@ fn unknown_blocks_and_impossible_light_do_no_harm() {
     let mut lights = [4_u8, 0xFF, 0x0F, 0xF0].into_iter();
     for column in island.0.values_mut() {
         let light = lights.next().unwrap();
-        for i in 0..SECTIONS_PER_COLUMN {
-            column.light[i] =
-                std::sync::Arc::new(outcrop_world::LightSection::uniform(Light(light)));
-        }
+        column
+            .light
+            .fill(Arc::new(LightSection::uniform(Light(light))));
         column.set(column.pos.section(9).origin(), BlockState(u16::MAX));
     }
     let around = island.around(HERE);

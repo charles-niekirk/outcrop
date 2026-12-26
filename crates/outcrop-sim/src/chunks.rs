@@ -175,6 +175,11 @@ impl Chunks {
         Some(old)
     }
 
+    /// See [`rank`].
+    pub fn rank(&self, pos: ColumnPos) -> i64 {
+        rank(&self.tickets, pos)
+    }
+
     /// Whether columns are being made, or answers wait to be taken in.
     pub fn is_busy(&self) -> bool {
         self.loader.jobs.counts(self.loader.kind) != JobCounts::default()
@@ -198,13 +203,6 @@ impl Drop for Chunks {
                 self.loader.jobs.cancel(*job);
             }
         }
-    }
-}
-
-impl Chunks {
-    /// See [`rank`].
-    pub fn rank(&self, pos: ColumnPos) -> i64 {
-        rank(&self.tickets, pos)
     }
 }
 
