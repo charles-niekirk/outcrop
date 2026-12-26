@@ -23,10 +23,11 @@ use std::{ops::Range, path::PathBuf};
 use glam::DVec3;
 use outcrop_content::Content;
 use outcrop_mesh::{FaceLinks, Quad, SectionMesh, layout};
-use outcrop_types::{Axis, Result, SectionPos};
+use outcrop_types::{Axis, BlockPos, Result, SectionPos};
 use wgpu::util::{DeviceExt as _, DrawIndexedIndirectArgs, StagingBelt};
 
 use crate::{Frustum, Pass, PassSetup, Prepare, Stage, depth_test};
+use cull::Rest;
 pub use cull::SectionGraph;
 use store::{LAYERS, Store, Transfer};
 
@@ -100,6 +101,8 @@ pub struct Terrain {
     /// Which sections are linked through.
     graph: SectionGraph,
     view: CullingView,
+    /// Frames that go without a walk.
+    rest: Rest,
     /// See [`Self::set_eye_in_rock`].
     eye_in_rock: bool,
     /// The visible sections, see [`cull::visible`].
@@ -136,9 +139,14 @@ pub struct TerrainStats {
     /// Size of the buffers of quads.
     pub buffer_bytes: u64,
     pub visible_sections: usize,
-    /// Sections that the camera looks at, but that lie behind rock.
+    /// Sections that the camera looks at, but that were left out because they lie behind rock.
     pub culled_sections: usize,
     pub culling: CullingView,
+    /// Whether this frame walked through the sections to find those.
+    pub walked: bool,
+    /// Set while walks are few and far between because the last one found little: what it left
+    /// out. Frames without a walk leave out nothing.
+    pub resting: Option<usize>,
     pub draws: usize,
     /// Quads in those draws.
     pub drawn_quads: u64,
@@ -216,6 +224,7 @@ impl Terrain {
             upload_budget: DEFAULT_UPLOAD_BUDGET,
             graph: SectionGraph::default(),
             view: CullingView::default(),
+            rest: Rest::default(),
             eye_in_rock: false,
             order: Vec::new(),
             indirect: indirect_buffer(device, 1024),
@@ -253,6 +262,8 @@ impl Terrain {
     }
 
     /// Sections behind rock are left out, unless said otherwise. See [`CullingView`].
+    ///
+    /// While there is little to leave out, most frames do not look for it and draw everything.
     pub fn set_culling_view(&mut self, view: CullingView) {
         self.view = view;
     }
@@ -421,8 +432,15 @@ impl Terrain {
     /// Finds out what to draw in this frame, for each page and layer.
     fn list_draws(&mut self, eye: DVec3, frustum: &Frustum) {
         let sections = self.store.positions();
+        let eye_section = BlockPos::containing(eye).section();
+        // Only the usual view rests. After anything else it walks at once.
+        let may_rest = self.view == CullingView::On && !self.eye_in_rock;
+        if !may_rest {
+            self.rest = Rest::default();
+        }
         let walked = self.view != CullingView::Off
             && !self.eye_in_rock
+            && self.rest.is_over(eye_section)
             && cull::bounds(sections).is_some_and(|bounds| self.graph.walk(eye, frustum, bounds));
         let (graph, only_culled) = (&self.graph, self.view == CullingView::ShowCulled);
         let mut culled_sections = 0;
@@ -437,6 +455,10 @@ impl Terrain {
             },
             &mut self.order,
         );
+        if walked && may_rest {
+            let in_view = self.order.len() + culled_sections;
+            self.rest.walked(eye_section, culled_sections, in_view);
+        }
         for page in &mut self.pages {
             page.draws.iter_mut().for_each(Vec::clear);
         }
@@ -483,6 +505,8 @@ impl Terrain {
             visible_sections: self.order.len(),
             culled_sections,
             culling: self.view,
+            walked,
+            resting: self.rest.found_little(),
             draws: draws.map(Vec::len).sum(),
             drawn_quads,
             ..self.stats

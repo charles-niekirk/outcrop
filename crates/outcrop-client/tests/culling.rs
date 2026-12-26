@@ -12,11 +12,13 @@ use std::sync::Arc;
 use common::{content, square, terrain};
 use glam::DVec3;
 use outcrop_client::ClientWorld;
+use outcrop_content::Content;
 use outcrop_jobs::JobPool;
 use outcrop_render::{
-    Camera, CullingView, FrameInput, Image, Offscreen, Renderer, Terrain, TerrainStats, testing,
+    Camera, CullingView, FrameInput, Gpu, Image, Offscreen, Renderer, Terrain, TerrainStats,
+    testing,
 };
-use outcrop_types::{BlockPos, BlockState, ColumnPos};
+use outcrop_types::{BlockPos, BlockState, ColumnPos, LocalPos, SECTION_VOLUME, SectionPos};
 use outcrop_world::Column;
 
 const SIZE: (u32, u32) = (640, 360);
@@ -199,40 +201,106 @@ fn camera(place: &Place) -> Camera {
     }
 }
 
+/// The game's terrain renderer with a world on it.
+struct Stage {
+    gpu: Gpu,
+    renderer: Renderer,
+    target: Offscreen,
+    world: ClientWorld,
+}
+
+/// One place, drawn with and without culling.
+struct Pair {
+    culled: Image,
+    all: Image,
+    on: TerrainStats,
+    off: TerrainStats,
+}
+
+impl Stage {
+    fn new(gpu: Gpu, content: &Arc<Content>, columns: impl Iterator<Item = Column>) -> Self {
+        let jobs = Arc::new(JobPool::new(JobPool::default_threads()).unwrap());
+        let mut world = ClientWorld::new(Arc::clone(content), jobs);
+        columns.for_each(|column| world.load(Arc::new(column)));
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/base");
+        let mut renderer = Renderer::new(&gpu, Offscreen::FORMAT, SIZE);
+        let added = Terrain::new(&renderer.setup(), content, &[pack]).expect("textures load");
+        renderer.add(added);
+        let target = Offscreen::new(&gpu, SIZE.0, SIZE.1);
+        Self {
+            gpu,
+            renderer,
+            target,
+            world,
+        }
+    }
+
+    fn terrain(&mut self) -> &mut Terrain {
+        self.renderer.pass_mut().expect("added above")
+    }
+
+    /// Until everything that changed is meshed and on the GPU.
+    fn settle(&mut self, camera: Camera) {
+        let terrain = self.renderer.pass_mut::<Terrain>().expect("added above");
+        while !self.world.is_meshed() {
+            self.world.start_meshes(&camera);
+            self.world.wait_for_meshes(terrain);
+        }
+        self.world.finish_meshes(terrain);
+        while self.draw(camera, CullingView::Off).1.waiting > 0 {}
+    }
+
+    fn draw(&mut self, camera: Camera, view: CullingView) -> (Image, TerrainStats) {
+        self.terrain().set_culling_view(view);
+        self.renderer
+            .render(self.target.view(), &FrameInput::new(camera));
+        let stats = self.terrain().stats();
+        (self.target.read(&self.gpu).expect("read back"), stats)
+    }
+
+    fn compare(&mut self, camera: Camera) -> Pair {
+        let in_rock = self.world.eye_in_rock(&camera);
+        self.terrain().set_eye_in_rock(in_rock);
+        let (mut culled, on) = self.draw(camera, CullingView::On);
+        let (mut all, off) = self.draw(camera, CullingView::Off);
+        // A picture from a frame that did not walk would prove nothing.
+        assert_eq!((on.walked, off.walked), (!in_rock, false));
+        assert_eq!(off.culled_sections, 0);
+        assert_eq!(
+            on.visible_sections + on.culled_sections,
+            off.visible_sections
+        );
+        // Some GPUs round a channel here and there differently from one frame to the next, with
+        // or without culling. That is the only difference that another try may settle.
+        for _ in 0..2 {
+            if culled == all || testing::differing_pixels(&culled, &all, 1) > 0.0 {
+                break;
+            }
+            culled = self.draw(camera, CullingView::On).0;
+            all = self.draw(camera, CullingView::Off).0;
+        }
+        Pair {
+            culled,
+            all,
+            on,
+            off,
+        }
+    }
+}
+
 #[test]
 fn nothing_that_can_be_seen_is_left_out() {
     let Some(gpu) = testing::gpu() else { return };
     let content = content();
-    let jobs = Arc::new(JobPool::new(JobPool::default_threads()).unwrap());
-    let mut world = ClientWorld::new(Arc::clone(&content), jobs);
-    let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/base");
-    let mut renderer = Renderer::new(&gpu, Offscreen::FORMAT, SIZE);
-    let added = Terrain::new(&renderer.setup(), &content, &[pack]).expect("textures load");
-    renderer.add(added);
-
     let column = terrain(&content);
-    for pos in square(RADIUS) {
+    let columns = square(RADIUS).map(|pos| {
         let pos = ColumnPos::new(pos.x + 1, pos.z + 1);
-        world.load(Arc::new(carve(&column(pos))));
-    }
-    let start = camera(&PATH[0]);
-    while !world.is_meshed() {
-        world.start_meshes(&start);
-        world.wait_for_meshes(renderer.pass_mut::<Terrain>().expect("added above"));
-    }
+        carve(&column(pos))
+    });
+    let mut stage = Stage::new(gpu, &content, columns);
+    stage.settle(camera(&PATH[0]));
 
     let shots = std::env::var_os("OUTCROP_CULLING_SHOTS").map(PathBuf::from);
-    let target = Offscreen::new(&gpu, SIZE.0, SIZE.1);
-    let draw = |renderer: &mut Renderer, camera: Camera, view: CullingView| {
-        let terrain: &mut Terrain = renderer.pass_mut().expect("added above");
-        terrain.set_culling_view(view);
-        renderer.render(target.view(), &FrameInput::new(camera));
-        let stats = renderer.pass_mut::<Terrain>().expect("added above").stats();
-        (target.read(&gpu).expect("read back"), stats)
-    };
-    // Until all quads are on the GPU.
-    while draw(&mut renderer, start, CullingView::Off).1.waiting > 0 {}
-
     let mut sums = [(Where::Under, Sum::default()); 3];
     sums[1].0 = Where::Above;
     sums[2].0 = Where::Rock;
@@ -240,34 +308,18 @@ fn nothing_that_can_be_seen_is_left_out() {
     let mut shown_differently = 0;
     for (i, place) in PATH.iter().enumerate() {
         let camera = camera(place);
-        let in_rock = world.eye_in_rock(&camera);
-        assert_eq!(in_rock, place.at == Where::Rock, "place {i}");
-        let terrain: &mut Terrain = renderer.pass_mut().expect("added above");
-        terrain.set_eye_in_rock(in_rock);
-        let mut pair = || {
-            let (culled, on) = draw(&mut renderer, camera, CullingView::On);
-            let (all, off) = draw(&mut renderer, camera, CullingView::Off);
-            (culled, on, all, off)
-        };
-        let (mut culled, on, mut all, off) = pair();
-        assert_eq!(off.culled_sections, 0);
-        assert_eq!(
-            on.visible_sections + on.culled_sections,
-            off.visible_sections
-        );
-        // Some GPUs round a pixel here and there differently from one frame to the next, with or
-        // without culling. A hole in the picture is there every time.
-        for _ in 0..2 {
-            if culled == all {
-                break;
-            }
-            (culled, _, all, _) = pair();
-        }
+        let Pair {
+            culled,
+            all,
+            on,
+            off,
+        } = stage.compare(camera);
+        assert_eq!(on.walked, place.at != Where::Rock, "place {i}");
         let differ = testing::differing_pixels(&culled, &all, 0);
         if differ > 0.0 {
             wrong.push((i, differ));
         }
-        let (left_out, _) = draw(&mut renderer, camera, CullingView::ShowCulled);
+        let (left_out, _) = stage.draw(camera, CullingView::ShowCulled);
         shown_differently += usize::from(left_out != all);
         if let Some(folder) = &shots {
             save(folder, i, "culled", &culled);
@@ -298,6 +350,75 @@ fn nothing_that_can_be_seen_is_left_out() {
     assert!(above.draws[1] < above.draws[0], "{above}");
     assert_eq!(rock.draws[1], rock.draws[0], "{rock}");
     assert!(shown_differently > 30, "{shown_differently}");
+}
+
+/// Rock that is dug away, built again or sent again must be seen through, or not, at once.
+#[test]
+fn nothing_is_left_out_after_edits() {
+    let Some(gpu) = testing::gpu() else { return };
+    let content = content();
+    let column = terrain(&content);
+    let columns = square(4).map(|pos| (*column(pos)).clone());
+    let mut stage = Stage::new(gpu, &content, columns);
+    // Deep down, looking east along a row of sections.
+    let eye = place(Where::Under, [16.5, -47.5, -47.5], 90.0, 0.0);
+    let camera = camera(&eye);
+    let row = [0, 1, 2].map(|x| SectionPos::new(x, -2, -2));
+    let stone = content.blocks.state("stone").expect("in the base pack");
+    let filled = |state: fn(LocalPos, BlockState) -> BlockState| -> Vec<_> {
+        (0..SECTION_VOLUME)
+            .map(|i| LocalPos::from_index(i).expect("inside"))
+            .map(|at| (at, state(at, stone)))
+            .collect()
+    };
+    stage.settle(camera);
+    for pos in row {
+        let column = stage.world.column(pos.column()).expect("loaded");
+        let section = &column.sections[pos.index_in_column().unwrap()];
+        // Without faces, and closed.
+        assert_eq!(section.as_uniform(), Some(stone), "{pos:?}");
+    }
+
+    let compare = |stage: &mut Stage, what: &str| {
+        stage.settle(camera);
+        let pair = stage.compare(camera);
+        assert!(pair.on.walked);
+        assert_eq!(
+            testing::differing_pixels(&pair.culled, &pair.all, 0),
+            0.0,
+            "{what}"
+        );
+        (pair.on, pair.off)
+    };
+    // Each in one change: a hall of three sections.
+    for pos in row {
+        stage.world.set_blocks(pos, &filled(|_, _| BlockState::AIR));
+    }
+    let (hall, _) = compare(&mut stage, "dug out");
+
+    // A wall across it with a window, then without one.
+    let window = |at: LocalPos, stone| {
+        if (14..19).contains(&at.y()) && (14..19).contains(&at.z()) {
+            BlockState::AIR
+        } else {
+            stone
+        }
+    };
+    stage.world.set_blocks(row[1], &filled(window));
+    let (through, _) = compare(&mut stage, "a window");
+    stage.world.set_blocks(row[1], &filled(|_, stone| stone));
+    let (shut, off) = compare(&mut stage, "walled up");
+    // Or the comparisons would prove little: the far end of the hall was seen, and the wall
+    // takes it away again.
+    assert!(shut.visible_sections < through.visible_sections);
+    assert!(through.visible_sections < hall.visible_sections);
+    assert!(shut.culled_sections > 0 && shut.draws < off.draws);
+
+    // The column with the wall goes and comes back as it was in the beginning.
+    let terrain_pass = stage.renderer.pass_mut::<Terrain>().expect("added above");
+    stage.world.unload(row[1].column(), terrain_pass);
+    stage.world.load(column(row[1].column()));
+    compare(&mut stage, "a column sent again");
 }
 
 /// Draws, sections and quads, without and with culling.

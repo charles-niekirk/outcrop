@@ -104,6 +104,45 @@ pub(super) fn bounds(sections: &[SectionPos]) -> Option<[SectionPos; 2]> {
     }))
 }
 
+/// A walk that leaves out at most one in this many of the sections in view is not worth its time.
+const LITTLE: usize = 20;
+/// The frames without a walk after such a one, while the eye stays in its section.
+pub(super) const REST: u32 = 30;
+
+/// Says in which frames to walk: not in all of them while there is little to find. A frame without
+/// a walk draws all that is in view, so this never takes anything from the picture. It counts
+/// frames, not time, so that the same flight draws the same.
+#[derive(Debug, Default)]
+pub(super) struct Rest {
+    frames: u32,
+    /// Set while the last walk found little: the section the eye was in, and what it left out.
+    little: Option<(SectionPos, usize)>,
+}
+
+impl Rest {
+    /// Whether to walk in this frame.
+    pub fn is_over(&mut self, eye: SectionPos) -> bool {
+        match self.little {
+            Some((at, _)) if at == eye && self.frames > 0 => {
+                self.frames -= 1;
+                false
+            }
+            _ => true,
+        }
+    }
+
+    /// Takes note of a walk that left out `culled` of the `in_view` sections.
+    pub fn walked(&mut self, eye: SectionPos, culled: usize, in_view: usize) {
+        self.little = (culled * LITTLE <= in_view).then_some((eye, culled));
+        self.frames = REST;
+    }
+
+    /// While the last walk found little: what it left out.
+    pub fn found_little(&self) -> Option<usize> {
+        self.little.map(|(_, culled)| culled)
+    }
+}
+
 /// A walk over more cells than this is not tried: then nothing is culled. 32 columns of view,
 /// the most there is, take about 80,000.
 const MOST_CELLS: usize = 1 << 19;

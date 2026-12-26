@@ -16,7 +16,7 @@ pub trait MeshSink {
     fn upload(&mut self, pos: SectionPos, mesh: &SectionMesh);
     /// Which faces see each other through a section that has nothing to show. One that nothing
     /// was said of is open.
-    fn set_links(&mut self, _pos: SectionPos, _links: FaceLinks) {}
+    fn set_links(&mut self, pos: SectionPos, links: FaceLinks);
     /// Forgets the section.
     fn remove(&mut self, pos: SectionPos);
 }

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use glam::DVec3;
 use outcrop_client::{ClientWorld, MeshSink};
 use outcrop_content::Content;
-use outcrop_mesh::{Neighbourhood, Scratch, SectionMesh, mesh_section};
+use outcrop_mesh::{FaceLinks, Neighbourhood, Scratch, SectionMesh, mesh_section};
 use outcrop_protocol::ColumnGenerator;
 use outcrop_render::Camera;
 use outcrop_types::{BlockState, ColumnPos, SectionPos};
@@ -59,11 +59,20 @@ pub struct Screen {
     pub meshes: HashMap<SectionPos, SectionMesh>,
     /// Every upload in order.
     pub uploads: Vec<SectionPos>,
+    links: HashMap<SectionPos, FaceLinks>,
+}
+
+impl Screen {
+    /// What culling would go by: open where nothing was said.
+    pub fn links(&self, pos: SectionPos) -> FaceLinks {
+        self.links.get(&pos).copied().unwrap_or_default()
+    }
 }
 
 impl MeshSink for Screen {
     fn upload(&mut self, pos: SectionPos, mesh: &SectionMesh) {
         self.uploads.push(pos);
+        self.links.insert(pos, mesh.links);
         if mesh.is_empty() {
             self.meshes.remove(&pos);
         } else {
@@ -71,8 +80,14 @@ impl MeshSink for Screen {
         }
     }
 
+    fn set_links(&mut self, pos: SectionPos, links: FaceLinks) {
+        self.meshes.remove(&pos);
+        self.links.insert(pos, links);
+    }
+
     fn remove(&mut self, pos: SectionPos) {
         self.meshes.remove(&pos);
+        self.links.remove(&pos);
     }
 }
 
@@ -82,6 +97,8 @@ pub fn settle(world: &mut ClientWorld, camera: &Camera, screen: &mut Screen) {
         world.start_meshes(camera);
         world.wait_for_meshes(screen);
     }
+    // What needed no job is passed on by this, as in every frame of the game.
+    world.finish_meshes(screen);
 }
 
 /// The mesh that a section should have, from what the world holds now.

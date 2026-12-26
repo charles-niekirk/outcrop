@@ -16,7 +16,7 @@ pub enum Action {
     CaptureMouse,
     ReleaseMouse,
     ToggleOverlay,
-    /// Goes through the ways of showing what cave culling leaves out.
+    /// Goes through the ways of showing what cave culling leaves out, while the overlay is visible.
     CullingView,
 }
 
