@@ -18,6 +18,8 @@ pub struct Budget {
     pub bench: String,
     #[serde(default)]
     pub not_yet: Option<String>,
+    #[serde(default)]
+    pub preliminary: Option<String>,
 }
 
 pub fn parse(text: &str) -> Result<Vec<Budget>> {
@@ -81,6 +83,10 @@ pub fn table(budgets: &[Budget], record: &Record) -> (String, Vec<String>) {
                 failed.push(format!("{} (no value)", budget.measure));
                 ("-".to_owned(), "NOT MEASURED".to_owned())
             }
+        };
+        let verdict = match &budget.preliminary {
+            Some(missing) => format!("{verdict}, preliminary: {missing}"),
+            None => verdict,
         };
         row(
             &mut table,
@@ -167,11 +173,16 @@ mod tests {
         let (text, failed) = table(&budgets, &at_the_limit());
         assert_eq!(failed, Vec::<String>::new());
         assert_eq!(text.matches("not measured yet").count(), 2, "{text}");
+        assert_eq!(
+            text.matches("ok, preliminary: without").count(),
+            2,
+            "{text}"
+        );
         assert!(!text.contains("NOT MEASURED"));
 
         for bad in [3.001, f64::NAN, f64::INFINITY] {
             let mut record = at_the_limit();
-            record.values.insert("main_thread_max_ms".into(), bad);
+            record.values.insert("main_thread_wall_max_ms".into(), bad);
             let (text, failed) = table(&budgets, &record);
             assert_eq!(failed.len(), 1, "{text}");
             assert!(text.contains("MISSED"));
@@ -182,6 +193,17 @@ mod tests {
         let (text, failed) = table(&budgets, &record);
         assert_eq!(failed.len(), 1, "{text}");
         assert!(text.contains("NOT MEASURED"));
+    }
+
+    #[test]
+    fn every_budget_belongs_to_a_benchmark_that_exists() {
+        // A wrong name would take the budget out of every table.
+        for budget in budgets() {
+            assert!(
+                ["flythrough", "tick"].contains(&budget.bench.as_str()),
+                "{budget:?}"
+            );
+        }
     }
 
     #[test]

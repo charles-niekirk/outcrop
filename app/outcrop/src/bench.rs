@@ -50,6 +50,21 @@ fn allocations() -> Option<u64> {
     None
 }
 
+/// CPU time this thread has used so far, where the system tells without unsafe code of ours.
+fn thread_cpu_time() -> Option<Duration> {
+    #[cfg(unix)]
+    {
+        use rustix::time::{ClockId, clock_gettime};
+        let time = clock_gettime(ClockId::ThreadCPUTime);
+        Some(Duration::new(
+            time.tv_sec.try_into().ok()?,
+            time.tv_nsec.try_into().ok()?,
+        ))
+    }
+    #[cfg(not(unix))]
+    None
+}
+
 const SEED: u64 = 1;
 const VIEW: u8 = 16;
 const SIZE: (u32, u32) = (2560, 1440);
@@ -183,6 +198,8 @@ struct Frame {
     report: FrameReport,
     /// From the start of [`Game::frame`] until the GPU has finished.
     whole: Duration,
+    /// What the main thread ran during [`Game::frame`]. Its wall time is in `report`.
+    cpu_time: Option<Duration>,
     allocations: Option<u64>,
 }
 
@@ -213,9 +230,12 @@ impl<'a> Run<'a> {
             *due = (*due).max(now - FRAME) + FRAME;
         }
         let before = allocations();
+        let cpu_before = thread_cpu_time();
         let started = Instant::now();
         let dt = 1.0 / f64::from(RATE);
         let report = (self.game).frame(self.target.view(), &self.actions, dt, 1.0)?;
+        let cpu_after = thread_cpu_time();
+        let cpu_time = (cpu_after.zip(cpu_before)).map(|(after, before)| after - before);
         let allocations = allocations()
             .zip(before)
             .map(|(after, before)| after - before);
@@ -227,9 +247,16 @@ impl<'a> Run<'a> {
         self.actions.end_frame();
         let failed = self.game.client().world.stats().failed;
         ensure!(failed == 0, "{failed} sections could not be meshed");
+        // A moved player would fly another path.
+        let corrections = self.game.client().corrections();
+        ensure!(
+            corrections == 0,
+            "the server moved the player {corrections} times"
+        );
         Ok(Frame {
             report,
             whole,
+            cpu_time,
             allocations,
         })
     }
@@ -317,13 +344,16 @@ fn percentile(values: &mut [f64], percent: usize) -> f64 {
 
 struct Sample {
     whole: Duration,
+    /// Wall time on the main thread.
     cpu: Duration,
+    cpu_time: Option<Duration>,
     messages: Duration,
     meshing: Duration,
     render: Duration,
     gpu: Option<Duration>,
     uploaded: u64,
     allocations: Option<u64>,
+    drawn_quads: u64,
 }
 
 fn flight_times(packs: &[PathBuf], record: &mut Record) -> Result<()> {
@@ -334,6 +364,10 @@ fn flight_times(packs: &[PathBuf], record: &mut Record) -> Result<()> {
         "from taking input until the GPU has finished, one after the other, without waiting for \
          the next frame and without presenting"
             .into(),
+    );
+    record.info.insert(
+        "gpu timing".into(),
+        "on, which is part of what is measured: it adds allocations and main-thread time".into(),
     );
     let mut samples = Vec::with_capacity(flight_frames());
 
@@ -347,21 +381,40 @@ fn flight_times(packs: &[PathBuf], record: &mut Record) -> Result<()> {
     run.start_flight()?;
 
     let flight = Instant::now();
-    run.fly(|game, frame, _| {
+    // Where the player was once a second.
+    let mut path = Vec::with_capacity(flight_frames() / RATE as usize);
+    run.fly(|game, frame, n| {
+        let terrain = game.terrain_stats();
+        if n % RATE as usize == 0 {
+            path.push(BlockPos::containing(game.client().player.position).column());
+        }
         samples.push(Sample {
             whole: frame.whole,
             cpu: frame.report.cpu,
+            cpu_time: frame.cpu_time,
             messages: frame.report.messages,
             meshing: frame.report.meshing,
             render: frame.report.render.cpu,
             gpu: frame.report.render.gpu,
-            uploaded: game.terrain_stats().uploaded,
+            uploaded: terrain.uploaded,
             allocations: frame.allocations,
+            drawn_quads: terrain.drawn_quads,
         });
     })?;
     record
         .values
         .insert("flight_s".into(), flight.elapsed().as_secs_f64());
+    // A world that falls behind would only look faster: compare with the counts of the stepped
+    // game, which waits for everything.
+    let drawn: u64 = samples.iter().map(|s| s.drawn_quads).sum();
+    record.values.insert(
+        "live_drawn_quads_per_frame".into(),
+        drawn as f64 / samples.len() as f64,
+    );
+    record.values.insert(
+        "live_quads_on_gpu_at_end".into(),
+        run.game.terrain_stats().quads as f64,
+    );
     summarise(&samples, record);
 
     // Standing still with everything there: what a frame without news costs.
@@ -380,7 +433,7 @@ fn flight_times(packs: &[PathBuf], record: &mut Record) -> Result<()> {
     let content = Content::load(packs)?;
     run.close()?;
     time_meshing(&sections, &content.blocks, record);
-    time_columns(content, record)
+    time_columns(content, &path, record)
 }
 
 fn summarise(samples: &[Sample], record: &mut Record) {
@@ -389,7 +442,11 @@ fn summarise(samples: &[Sample], record: &mut Record) {
     };
     for (name, mut times) in [
         ("frame", of(&|s| s.whole)),
-        ("main_thread", of(&|s| s.cpu)),
+        ("main_thread_wall", of(&|s| s.cpu)),
+        (
+            "main_thread_cpu",
+            samples.iter().filter_map(|s| s.cpu_time).map(ms).collect(),
+        ),
         (
             "gpu",
             samples.iter().filter_map(|s| s.gpu).map(ms).collect(),
@@ -409,7 +466,7 @@ fn summarise(samples: &[Sample], record: &mut Record) {
     };
     record
         .values
-        .insert("main_thread_over_3ms".into(), over(3.0, &|s| s.cpu));
+        .insert("main_thread_wall_over_3ms".into(), over(3.0, &|s| s.cpu));
     record
         .values
         .insert("frame_over_8_3ms".into(), over(8.3, &|s| s.whole));
@@ -429,9 +486,10 @@ fn summarise(samples: &[Sample], record: &mut Record) {
     longest.sort_unstable_by_key(|&i| std::cmp::Reverse(samples[i].cpu));
     for &i in longest.iter().take(5) {
         let s = &samples[i];
+        let ran = (s.cpu_time).map_or("?".to_owned(), |time| format!("{:.2}", ms(time)));
         record.notes.push(format!(
-            "{:6.2} ms on the main thread at {:5.2} s: messages {:.2}, meshing {:.2}, render \
-             {:.2}, {} KB uploaded; whole frame {:.2}",
+            "{:6.2} ms of wall time on the main thread, {ran} ms of it on the CPU, at {:5.2} s: \
+             messages {:.2}, meshing {:.2}, render {:.2}, {} KB uploaded; whole frame {:.2}",
             ms(s.cpu),
             i as f64 / f64::from(RATE),
             ms(s.messages),
@@ -439,6 +497,19 @@ fn summarise(samples: &[Sample], record: &mut Record) {
             ms(s.render),
             s.uploaded >> 10,
             ms(s.whole),
+        ));
+    }
+    // How much of the long frames the thread did not run at all.
+    let off: Vec<f64> = (samples.iter())
+        .filter(|s| ms(s.cpu) > 3.0)
+        .filter_map(|s| Some(100.0 * (1.0 - ms(s.cpu_time?) / ms(s.cpu))))
+        .collect();
+    if !off.is_empty() {
+        let least = off.iter().copied().fold(f64::INFINITY, f64::min);
+        let most = off.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        record.notes.push(format!(
+            "in the frames over 3 ms the main thread was off the CPU for {least:.0} to {most:.0} % \
+             of the time"
         ));
     }
     let slow = |part: &dyn Fn(&Sample) -> Duration| {
@@ -539,11 +610,16 @@ fn time_meshing(sections: &[Neighbourhood], blocks: &BlockRegistry, record: &mut
     }
 }
 
-/// The median of making a square of neighbouring columns, one at a time, as while loading.
-fn time_columns(content: Arc<Content>, record: &mut Record) -> Result<()> {
+/// The median of making the columns along the flight, each once and one at a time: those next
+/// to each place in `path`, so that sea, mountains and plains are all in it.
+fn time_columns(content: Arc<Content>, path: &[ColumnPos], record: &mut Record) -> Result<()> {
     let generator = TerrainGenerator::new(SEED, content)?;
-    let mut times: Vec<f64> = (-8..8)
-        .flat_map(|z| (-8..8).map(move |x| ColumnPos::new(x, z)))
+    let mut seen = HashSet::new();
+    let around = path.iter().flat_map(|center| {
+        (-1..=1).flat_map(move |dz| (-1..=1).map(move |dx| center.offset(dx, dz)))
+    });
+    let mut times: Vec<f64> = around
+        .filter(|pos| seen.insert(*pos))
         .map(|pos| {
             let started = Instant::now();
             std::hint::black_box(generator.generate(pos));
@@ -555,7 +631,10 @@ fn time_columns(content: Arc<Content>, record: &mut Record) -> Result<()> {
         .insert("column_median_ms".into(), percentile(&mut times, 50));
     record.info.insert(
         "columns".into(),
-        "preliminary: no features yet, and light only falls straight down".into(),
+        format!(
+            "{} along the flight; preliminary: no features, and no light is computed",
+            times.len()
+        ),
     );
     Ok(())
 }
@@ -569,6 +648,8 @@ struct Merging {
     full: u64,
     /// The same without either.
     plain: u64,
+    /// With light but without AO.
+    light_only: u64,
 }
 
 /// The quads that would be left if `simplify` took something out of what must be equal to merge.
@@ -619,6 +700,7 @@ impl Merging {
         self.meshed += other.meshed;
         self.full += other.full;
         self.plain += other.plain;
+        self.light_only += other.light_only;
     }
 
     fn of(mesh: &SectionMesh) -> Self {
@@ -629,6 +711,7 @@ impl Merging {
                 fields.ao = [3; 4];
                 fields.light = [Light::DARK; 4];
             }),
+            light_only: remerged(mesh, |fields| fields.ao = [3; 4]),
         }
     }
 
@@ -672,10 +755,18 @@ impl Merging {
         record
             .counters
             .insert("terrain_quads_without".into(), self.plain);
+        record
+            .counters
+            .insert("terrain_quads_with_light_only".into(), self.light_only);
         if self.plain > 0 {
             record.values.insert(
-                "quad_ratio_ao_light".into(),
+                "quad_ratio_ao_only".into(),
                 self.full as f64 / self.plain as f64,
+            );
+            record.info.insert(
+                "quads".into(),
+                "AO only: light is uniform until PR-201, so the ratio says nothing about light"
+                    .into(),
             );
         }
     }
@@ -988,18 +1079,19 @@ mod tests {
                 meshed,
                 full,
                 plain,
+                light_only,
             } = Merging::of(&mesh);
             assert_eq!(meshed, 2);
-            (full, plain)
+            (full, plain, light_only)
         };
         let (open, sky, dark) = (3, Light::FULL_SKY, Light::DARK);
         let first = quad(0, open, sky, 1);
-        assert_eq!(merging(first, quad(1, open, sky, 1)), (1, 1));
-        assert_eq!(merging(first, quad(1, 1, sky, 1)), (2, 1));
-        assert_eq!(merging(first, quad(1, open, dark, 1)), (2, 1));
-        assert_eq!(merging(first, quad(1, open, sky, 2)), (2, 2));
+        assert_eq!(merging(first, quad(1, open, sky, 1)), (1, 1, 1));
+        assert_eq!(merging(first, quad(1, 1, sky, 1)), (2, 1, 1));
+        assert_eq!(merging(first, quad(1, open, dark, 1)), (2, 1, 2));
+        assert_eq!(merging(first, quad(1, open, sky, 2)), (2, 2, 2));
         // Not side by side.
-        assert_eq!(merging(first, quad(2, open, sky, 1)), (2, 2));
+        assert_eq!(merging(first, quad(2, open, sky, 1)), (2, 2, 2));
     }
 
     #[test]

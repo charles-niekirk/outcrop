@@ -11,7 +11,8 @@ use clap::Parser;
 
 #[derive(Debug, Parser)]
 enum Task {
-    /// Everything CI checks: formatting, lints, tests, licences. Run before every push.
+    /// Formatting, lints, tests and licences, as CI checks them. CI also runs `bench counters`.
+    /// Run before every push.
     Check(check::Args),
     /// Measures speed and judges it by the budgets. See docs/BUDGETS.md.
     Bench(bench::Args),

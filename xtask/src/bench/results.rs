@@ -22,6 +22,19 @@ pub fn saved(folder: &Path, name: &str) -> Result<PathBuf> {
     Ok(folder.join(name).with_extension("ron"))
 }
 
+/// What CI compares with, which only `bench counters --update` writes.
+pub const EXPECTED_COUNTS: &str = "counters-small";
+
+/// Like [`saved`], for writing.
+pub fn to_save(folder: &Path, name: &str) -> Result<PathBuf> {
+    // Also in other letters: some systems do not tell them apart.
+    ensure!(
+        !name.eq_ignore_ascii_case(EXPECTED_COUNTS),
+        "{name:?} is taken by the counts that CI expects"
+    );
+    saved(folder, name)
+}
+
 pub fn load(path: &Path) -> Result<Record> {
     let shown = path.display();
     let size = std::fs::metadata(path)
@@ -91,6 +104,11 @@ pub fn compare(old: &Record, new: &Record) -> Result<String> {
         };
         let _ = writeln!(text, "{name:<32} {before:>12.3} -> {now:>12.3}  {change}");
     }
+    for (name, before) in &old.values {
+        if !new.values.contains_key(name) {
+            let _ = writeln!(text, "{name:<32} {before:>12.3} -> {:>12}", "gone");
+        }
+    }
     let counters = differing_counters(old, new);
     if counters.is_empty() {
         let _ = writeln!(text, "all {} counters are the same", new.counters.len());
@@ -133,7 +151,12 @@ mod tests {
             &"a".repeat(65),
         ] {
             assert!(saved(folder, bad).is_err(), "{bad:?}");
+            assert!(to_save(folder, bad).is_err(), "{bad:?}");
         }
+        assert!(to_save(folder, "phase-1").is_ok());
+        assert!(saved(folder, EXPECTED_COUNTS).is_ok());
+        assert!(to_save(folder, EXPECTED_COUNTS).is_err());
+        assert!(to_save(folder, "Counters-Small").is_err());
     }
 
     #[test]
@@ -175,6 +198,9 @@ mod tests {
         let text = compare(&record(), &new).unwrap();
         assert!(text.contains("c: 7 before, 8 now"), "{text}");
         assert!(text.contains("d: - before, 1 now"), "{text}");
+        new.values.clear();
+        let text = compare(&record(), &new).unwrap();
+        assert!(text.contains("gone"), "{text}");
         new.bench = "flythrough".into();
         assert!(compare(&record(), &new).is_err());
     }

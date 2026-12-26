@@ -27,6 +27,7 @@
         "place2_visible_sections": 55,
         "terrain_quads_meshed": 278763,
         "terrain_quads_with_ao_and_light": 278867,
+        "terrain_quads_with_light_only": 163408,
         "terrain_quads_without": 163408,
     },
     notes: [],

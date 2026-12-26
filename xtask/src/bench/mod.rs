@@ -70,7 +70,7 @@ fn timed(root: &Path, bench: &str, mobs: u32, files: &Files) -> Result<()> {
     let folder = root.join("benches/results");
     // Before the minutes of work that a wrong name would waste.
     let save = (files.save.as_deref())
-        .map(|name| results::saved(&folder, name))
+        .map(|name| results::to_save(&folder, name))
         .transpose()?;
     let old = (files.compare.as_deref())
         .map(|name| results::load(&results::saved(&folder, name)?))
@@ -90,7 +90,7 @@ fn timed(root: &Path, bench: &str, mobs: u32, files: &Files) -> Result<()> {
         println!("No compiler is running.");
     }
 
-    let work = work_folder(root)?;
+    let work = work_folder(&program)?;
     let started = Instant::now();
     let record = match bench {
         "flythrough" => {
@@ -109,6 +109,15 @@ fn timed(root: &Path, bench: &str, mobs: u32, files: &Files) -> Result<()> {
         _ => play(&program, bench, &["--mobs", &mobs.to_string()], &work, None)?,
     };
     let took = started.elapsed();
+    // A build may have started while we were measuring.
+    let mut compilers = compilers;
+    let later = machine::compilers();
+    if let Some(warning) = machine::warning(None, &later) {
+        println!("\nWARNING: after the run, {warning}\nThese times cannot be trusted.");
+    }
+    compilers.extend(later);
+    compilers.sort_unstable();
+    compilers.dedup();
 
     let mut record = record;
     machine::describe(root, &mut record.info);
@@ -142,8 +151,17 @@ fn timed(root: &Path, bench: &str, mobs: u32, files: &Files) -> Result<()> {
     }
     // Also when a budget is missed: results are kept as measured.
     if let Some(path) = save {
+        let replaced = path.exists();
         results::write(&path, &record)?;
-        println!("saved as {}", path.display());
+        println!(
+            "saved as {}{}",
+            path.display(),
+            if replaced {
+                ", replacing what was there"
+            } else {
+                ""
+            }
+        );
     }
     ensure!(failed.is_empty(), "budgets not met: {}", failed.join("; "));
     Ok(())
@@ -168,10 +186,10 @@ fn print(record: &Record) {
 }
 
 fn counters(root: &Path, update: bool) -> Result<()> {
-    let expected = root.join("benches/results/counters-small.ron");
+    let expected = results::saved(&root.join("benches/results"), results::EXPECTED_COUNTS)?;
     let old = (!update).then(|| results::load(&expected)).transpose()?;
     let program = build(root, false)?;
-    let work = work_folder(root)?;
+    let work = work_folder(&program)?;
     let mut record = play(&program, "counters", &[], &work, None)?;
     // Only counts are committed: the rest differs between machines.
     record.info.clear();
@@ -208,34 +226,47 @@ fn merge(into: &mut Record, more: Record) -> Result<()> {
     Ok(())
 }
 
-fn target(root: &Path) -> PathBuf {
-    std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), PathBuf::from)
-}
-
-fn work_folder(root: &Path) -> Result<PathBuf> {
-    let folder = target(root).join("bench");
+/// Where the runs write, next to the game.
+fn work_folder(program: &Path) -> Result<PathBuf> {
+    let folder = program.with_file_name("bench");
     std::fs::create_dir_all(&folder)?;
-    // Absolute, whatever the game's working directory is.
-    Ok(std::path::absolute(folder)?)
+    Ok(folder)
 }
 
-/// Builds the game, for release with the allocation counter, and says where it is.
+/// Builds the game, for release with the allocation counter, and says where cargo put it.
+/// Guessing that from the environment can miss, and run a binary of an earlier build.
 fn build(root: &Path, release: bool) -> Result<PathBuf> {
     let mut cargo = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     cargo
         .args(["build", "--locked", "--package", "outcrop"])
+        .arg("--message-format=json-render-diagnostics")
         .current_dir(root)
-        .stdin(Stdio::null());
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit());
     if release {
         cargo.args(["--release", "--features", "count-allocations"]);
     }
-    let status = cargo.status().context("could not start cargo")?;
-    ensure!(status.success(), "the game does not build");
-    let folder = if release { "release" } else { "debug" };
-    let program = format!("outcrop{}", std::env::consts::EXE_SUFFIX);
-    Ok(std::path::absolute(
-        target(root).join(folder).join(program),
-    )?)
+    let output = cargo.output().context("could not start cargo")?;
+    ensure!(output.status.success(), "the game does not build");
+    executable(&String::from_utf8_lossy(&output.stdout))
+        .context("cargo did not say where it put the game")
+}
+
+/// The path of the game among cargo's messages, one JSON object on each line.
+fn executable(messages: &str) -> Option<PathBuf> {
+    messages.lines().find_map(|line| {
+        let message: serde_json::Value = serde_json::from_str(line).ok()?;
+        let target = message.get("target")?;
+        let is_game = message.get("reason")? == "compiler-artifact"
+            && target.get("name")? == "outcrop"
+            && target
+                .get("kind")?
+                .as_array()?
+                .iter()
+                .any(|kind| kind == "bin");
+        let path = message.get("executable")?.as_str()?;
+        is_game.then(|| PathBuf::from(path))
+    })
 }
 
 /// Runs one benchmark of the game and reads what it wrote. With `memory`, macOS writes there
@@ -295,6 +326,28 @@ mod tests {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         command
+    }
+
+    #[test]
+    fn the_game_is_where_cargo_says() {
+        let artifact = |name: &str, kind: &str, path: &str| {
+            format!(
+                r#"{{"reason":"compiler-artifact","target":{{"name":"{name}","kind":["{kind}"]}},"executable":{path}}}"#
+            )
+        };
+        let messages = [
+            "not JSON".to_owned(),
+            artifact("outcrop", "custom-build", r#""/t/build-script""#),
+            artifact("outcrop", "lib", "null"),
+            artifact("xtask", "bin", r#""/t/xtask""#),
+            artifact("outcrop", "bin", r#""/elsewhere/release/outcrop""#),
+            r#"{"reason":"build-finished","success":true}"#.to_owned(),
+        ];
+        assert_eq!(
+            executable(&messages.join("\n")),
+            Some(PathBuf::from("/elsewhere/release/outcrop"))
+        );
+        assert_eq!(executable(&messages[..4].join("\n")), None);
     }
 
     #[test]
