@@ -1,0 +1,462 @@
+//! The client's copy of the world, and which of its sections need a new mesh.
+
+use std::sync::Arc;
+
+use glam::DVec3;
+use outcrop_content::{Content, Shape};
+use outcrop_jobs::{JobId, JobPool};
+use outcrop_mesh::Neighbourhood;
+use outcrop_render::Camera;
+use outcrop_types::{
+    BlockPos, BlockState, ColumnPos, Direction, LocalPos, SECTION_SIZE, SECTIONS_PER_COLUMN,
+    SectionPos,
+};
+use outcrop_world::{Column, LightSection};
+use rustc_hash::FxHashMap;
+
+use crate::MeshSink;
+use crate::meshing::{Answer, Mesher};
+
+/// How much further away a section seems that the camera does not see, as a factor of the squared
+/// distance. Those next to the player still come before those on the horizon.
+const OUT_OF_VIEW: i64 = 4;
+
+/// The columns that the server sent, and their meshes on the way to the screen.
+///
+/// A section is meshed once all 26 around it are known, and again whenever one of them changes.
+/// Until the new mesh is there, the old one stays on the screen.
+pub struct ClientWorld {
+    content: Arc<Content>,
+    columns: FxHashMap<ColumnPos, Slot>,
+    mesher: Mesher,
+    /// Every section that needs a mesh and has its neighbours. Also holds some that no longer do,
+    /// which are left out when their turn comes.
+    queue: Vec<Queued>,
+    /// Reused by [`Self::finish_meshes`].
+    answers: Vec<Answer>,
+    failed: usize,
+}
+
+struct Slot {
+    column: Arc<Column>,
+    /// How many of the 8 columns around this one are there.
+    around: u8,
+    sections: [SectionState; SECTIONS_PER_COLUMN],
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct SectionState {
+    mesh: MeshState,
+    /// Whether the sink has quads of it.
+    shown: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum MeshState {
+    /// Needs a mesh.
+    #[default]
+    Dirty,
+    /// A job makes one. An answer to any other request is out of date.
+    Meshing {
+        request: u64,
+        job: JobId,
+    },
+    Done,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Queued {
+    /// The lowest goes first.
+    rank: i64,
+    pos: SectionPos,
+}
+
+impl Queued {
+    /// The position decides between equals, so that the order depends on nothing else.
+    fn key(&self) -> (i64, i32, i32, i32) {
+        (self.rank, self.pos.y, self.pos.z, self.pos.x)
+    }
+}
+
+/// For the overlay and for benchmarks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WorldStats {
+    pub columns: usize,
+    /// Sections that wait for a job.
+    pub queued: usize,
+    /// Sections that jobs are working on.
+    pub meshing: usize,
+    /// Sections whose mesh could not be made because of a bug. They stay as they were.
+    pub failed: usize,
+}
+
+impl ClientWorld {
+    pub fn new(content: Arc<Content>, jobs: Arc<JobPool>) -> Self {
+        Self {
+            mesher: Mesher::new(Arc::clone(&content), jobs),
+            content,
+            columns: FxHashMap::default(),
+            queue: Vec::new(),
+            answers: Vec::new(),
+            failed: 0,
+        }
+    }
+
+    pub fn column(&self, pos: ColumnPos) -> Option<&Arc<Column>> {
+        self.columns.get(&pos).map(|slot| &slot.column)
+    }
+
+    /// The block at a place, or `None` where nothing is known.
+    pub fn block(&self, pos: BlockPos) -> Option<BlockState> {
+        self.column(pos.column()).map(|column| column.get(pos))
+    }
+
+    pub fn stats(&self) -> WorldStats {
+        WorldStats {
+            columns: self.columns.len(),
+            queued: self.queue.len(),
+            meshing: self.mesher.out(),
+            failed: self.failed,
+        }
+    }
+
+    /// Whether every section that can be meshed has been, and handed to the sink.
+    pub fn is_meshed(&self) -> bool {
+        self.queue.is_empty() && self.mesher.out() == 0
+    }
+
+    /// Whether the column has all its neighbours, without which it is not drawn.
+    pub fn is_surrounded(&self, pos: ColumnPos) -> bool {
+        self.columns.get(&pos).is_some_and(|slot| slot.around == 8)
+    }
+
+    /// Takes in a column, also in place of an older one.
+    pub fn load(&mut self, column: Arc<Column>) {
+        let pos = column.pos;
+        let sections = |pos: ColumnPos| (0..SECTIONS_PER_COLUMN).map(move |i| pos.section(i));
+        if let Some(slot) = self.columns.get_mut(&pos) {
+            slot.column = column;
+            for changed in neighbours(pos).chain([pos]) {
+                sections(changed).for_each(|section| self.mark(section));
+            }
+            return;
+        }
+
+        let mut around = 0;
+        for neighbour in neighbours(pos) {
+            if let Some(slot) = self.columns.get_mut(&neighbour) {
+                slot.around += 1;
+                around += 1;
+                // It may have meshes from before this column went away for a while.
+                for section in sections(neighbour) {
+                    self.invalidate(section);
+                }
+            }
+        }
+        let slot = Slot {
+            column,
+            around,
+            sections: Default::default(),
+        };
+        self.columns.insert(pos, slot);
+        // Those that this column was missing for. None of them can be in the queue yet.
+        for complete in neighbours(pos).chain([pos]) {
+            self.enqueue(complete);
+        }
+    }
+
+    /// Forgets a column, and takes it off the screen.
+    pub fn unload(&mut self, pos: ColumnPos, sink: &mut impl MeshSink) {
+        let Some(slot) = self.columns.remove(&pos) else {
+            return;
+        };
+        for (i, section) in slot.sections.into_iter().enumerate() {
+            if let MeshState::Meshing { job, .. } = section.mesh {
+                self.mesher.cancel(job);
+            }
+            if section.shown {
+                sink.remove(pos.section(i));
+            }
+        }
+        // They keep their meshes, which are still right.
+        for neighbour in neighbours(pos) {
+            if let Some(slot) = self.columns.get_mut(&neighbour) {
+                slot.around -= 1;
+            }
+        }
+    }
+
+    /// Changes blocks in one section. Does nothing if it is not loaded.
+    pub fn set_blocks(&mut self, section: SectionPos, blocks: &[(LocalPos, BlockState)]) {
+        let Some(slot) = self.columns.get_mut(&section.column()) else {
+            return;
+        };
+        let column = Arc::make_mut(&mut slot.column);
+        // One bit for each of the 27 sections that see a change.
+        let mut touched = 0_u32;
+        for &(local, state) in blocks {
+            column.set(section.block(local), state);
+            let reach = |at: u32| {
+                [
+                    -i32::from(at == 0),
+                    i32::from(at == SECTION_SIZE as u32 - 1),
+                ]
+            };
+            let [x, y, z] = [local.x(), local.y(), local.z()].map(reach);
+            for dy in y[0]..=y[1] {
+                for dz in z[0]..=z[1] {
+                    for dx in x[0]..=x[1] {
+                        touched |= 1 << ((dy + 1) * 9 + (dz + 1) * 3 + dx + 1);
+                    }
+                }
+            }
+        }
+        self.touch(section, touched);
+    }
+
+    /// Replaces the light of one section. Does nothing if it is not loaded.
+    pub fn set_light(&mut self, section: SectionPos, light: Arc<LightSection>) {
+        let slot = self.columns.get_mut(&section.column());
+        if let (Some(slot), Some(i)) = (slot, section.index_in_column()) {
+            Arc::make_mut(&mut slot.column).light[i] = light;
+            // Faces take their light from the voxels in front of them, also across borders.
+            self.touch(section, (1 << 27) - 1);
+        }
+    }
+
+    /// Marks those of the sections around `middle` whose bit is set.
+    fn touch(&mut self, middle: SectionPos, touched: u32) {
+        for i in (0..27).filter(|i| touched >> i & 1 == 1) {
+            let [dx, dy, dz] = [i % 3 - 1, i / 9 - 1, i / 3 % 3 - 1];
+            let pos = SectionPos::new(middle.x + dx, middle.y + dy, middle.z + dz);
+            self.mark(pos);
+        }
+    }
+
+    fn state(&mut self, pos: SectionPos) -> Option<&mut SectionState> {
+        let index = pos.index_in_column()?;
+        Some(&mut self.columns.get_mut(&pos.column())?.sections[index])
+    }
+
+    /// The section needs a new mesh, and one that is being made is out of date. Returns whether
+    /// it did not need one before.
+    fn invalidate(&mut self, pos: SectionPos) -> bool {
+        let Some(state) = self.state(pos) else {
+            return false;
+        };
+        let before = std::mem::replace(&mut state.mesh, MeshState::Dirty);
+        if let MeshState::Meshing { job, .. } = before {
+            self.mesher.cancel(job);
+        }
+        before != MeshState::Dirty
+    }
+
+    /// The section or something next to it has changed.
+    fn mark(&mut self, pos: SectionPos) {
+        // Otherwise it is in the queue already, or will be once it has all its neighbours.
+        if self.invalidate(pos) && self.is_surrounded(pos.column()) {
+            self.queue.push(Queued { rank: 0, pos });
+        }
+    }
+
+    /// Queues what a column needs, if it has just got the last of its neighbours. Sections that
+    /// are plainly without faces need no job.
+    fn enqueue(&mut self, pos: ColumnPos) {
+        let Some(around) = Around::find(&self.columns, pos) else {
+            return;
+        };
+        let mut hidden = [false; SECTIONS_PER_COLUMN];
+        for (i, hidden) in hidden.iter_mut().enumerate() {
+            *hidden = around.hides(i, &self.content);
+        }
+        let Some(slot) = self.columns.get_mut(&pos) else {
+            return;
+        };
+        for (i, state) in slot.sections.iter_mut().enumerate() {
+            if state.mesh != MeshState::Dirty {
+                continue;
+            }
+            if hidden[i] && !state.shown {
+                state.mesh = MeshState::Done;
+            } else {
+                let pos = pos.section(i);
+                self.queue.push(Queued { rank: 0, pos });
+            }
+        }
+    }
+
+    /// Hands sections to the job pool: those on the screen that have changed, then the nearest,
+    /// those in view first.
+    pub fn start_meshes(&mut self, camera: &Camera) {
+        let room = self.mesher.room();
+        if self.queue.is_empty() || room == 0 {
+            return;
+        }
+        let frustum = camera.frustum();
+        let columns = &self.columns;
+        self.queue.retain_mut(|queued| {
+            let Queued { rank, pos } = queued;
+            let slot = columns.get(&pos.column()).filter(|slot| slot.around == 8);
+            let state = slot.zip(pos.index_in_column()).map(|(s, i)| s.sections[i]);
+            // It may have gone, or be here twice.
+            let Some(state) = state.filter(|state| state.mesh == MeshState::Dirty) else {
+                return false;
+            };
+            let middle = pos.origin().min_corner() + DVec3::splat(f64::from(SECTION_SIZE) / 2.0);
+            let distance = middle.distance_squared(camera.position) as i64;
+            *rank = match state.shown {
+                // Below all others, but still in order.
+                true => distance - (i64::MAX >> 1),
+                false if frustum.sees_section(*pos) => distance,
+                false => distance * OUT_OF_VIEW,
+            };
+            true
+        });
+        if self.queue.len() > room {
+            self.queue.select_nth_unstable_by_key(room, Queued::key);
+        }
+        let count = room.min(self.queue.len());
+        self.queue[..count].sort_unstable_by_key(Queued::key);
+
+        let mut started = 0;
+        for i in 0..count {
+            let Queued { rank, pos } = self.queue[i];
+            // The second entry of a section that is here twice.
+            let is_dirty = |s: &mut SectionState| s.mesh == MeshState::Dirty;
+            if !self.state(pos).is_some_and(is_dirty) {
+                continue;
+            }
+            let Some(around) = Around::find(&self.columns, pos.column()) else {
+                continue;
+            };
+            let (request, job) = self.mesher.request(around.neighbourhood(pos), rank);
+            started += 1;
+            if let Some(state) = self.state(pos) {
+                state.mesh = MeshState::Meshing { request, job };
+            }
+        }
+        debug_assert!(started <= room);
+        self.queue.drain(..count);
+    }
+
+    /// Passes on the meshes that are finished.
+    pub fn finish_meshes(&mut self, sink: &mut impl MeshSink) {
+        while let Some(answer) = self.mesher.answer() {
+            self.finish(answer, sink);
+        }
+    }
+
+    /// Waits for all meshes that were started and passes them on, always in the same order. Only
+    /// for scripts, which have to repeat exactly.
+    pub fn wait_for_meshes(&mut self, sink: &mut impl MeshSink) {
+        let mut answers = std::mem::take(&mut self.answers);
+        self.mesher.wait(&mut answers);
+        for answer in answers.drain(..) {
+            self.finish(answer, sink);
+        }
+        self.answers = answers;
+    }
+
+    fn finish(&mut self, answer: Answer, sink: &mut impl MeshSink) {
+        let Answer {
+            pos,
+            request,
+            done,
+            mesh,
+        } = answer;
+        let current = |s: &&mut SectionState| matches!(s.mesh, MeshState::Meshing { request: latest, .. } if latest == request);
+        // Otherwise the section has changed since, or is gone.
+        if let Some(state) = self.state(pos).filter(current) {
+            state.mesh = MeshState::Done;
+            if done {
+                if state.shown || !mesh.is_empty() {
+                    sink.upload(pos, &mesh);
+                }
+                state.shown = !mesh.is_empty();
+            } else {
+                // It would panic again, so it waits for the next change.
+                tracing::error!(?pos, "a section could not be meshed");
+                self.failed += 1;
+            }
+        }
+        self.mesher.recycle(mesh);
+    }
+}
+
+impl Drop for ClientWorld {
+    /// The pool goes on without this world, so it must not keep its jobs.
+    fn drop(&mut self) {
+        for state in self.columns.values().flat_map(|slot| &slot.sections) {
+            if let MeshState::Meshing { job, .. } = state.mesh {
+                self.mesher.cancel(job);
+            }
+        }
+    }
+}
+
+/// The 8 columns around one.
+fn neighbours(pos: ColumnPos) -> impl Iterator<Item = ColumnPos> {
+    let offsets = (-1..=1).flat_map(|dz| (-1..=1).map(move |dx| (dx, dz)));
+    offsets
+        .filter(|&offset| offset != (0, 0))
+        .map(move |(dx, dz)| pos.offset(dx, dz))
+}
+
+/// A column and the 8 around it, in `z`, `x` order.
+struct Around<'a> {
+    columns: [&'a Arc<Column>; 9],
+    middle: ColumnPos,
+}
+
+impl<'a> Around<'a> {
+    /// `None` unless all are there.
+    fn find(columns: &'a FxHashMap<ColumnPos, Slot>, middle: ColumnPos) -> Option<Self> {
+        let slot = columns.get(&middle).filter(|slot| slot.around == 8)?;
+        let mut found = [&slot.column; 9];
+        for (i, column) in (0..).zip(&mut found) {
+            let pos = middle.offset(i % 3 - 1, i / 3 - 1);
+            *column = &columns.get(&pos)?.column;
+        }
+        Some(Self {
+            columns: found,
+            middle,
+        })
+    }
+
+    fn column(&self, pos: ColumnPos) -> &'a Column {
+        let (dx, dz) = (pos.x - self.middle.x, pos.z - self.middle.z);
+        self.columns[((dz + 1) * 3 + dx + 1) as usize]
+    }
+
+    fn neighbourhood(&self, pos: SectionPos) -> Neighbourhood {
+        Neighbourhood::gather(pos, |at| {
+            let i = at.index_in_column()?;
+            let column = self.column(at.column());
+            Some((
+                Arc::clone(&column.sections[i]),
+                Arc::clone(&column.light[i]),
+            ))
+        })
+    }
+
+    /// Whether it is plain without a look at single blocks that a section has no faces: all air,
+    /// or solid between solid neighbours. True for most sections.
+    fn hides(&self, index: usize, content: &Content) -> bool {
+        let uniform = |pos: SectionPos| {
+            let i = pos.index_in_column()?;
+            let state = self.column(pos.column()).sections[i].as_uniform()?;
+            Some(content.blocks.props(state))
+        };
+        let pos = self.middle.section(index);
+        let Some(props) = uniform(pos) else {
+            return false;
+        };
+        let solid = |pos: SectionPos| match pos.index_in_column() {
+            // Below the world counts as solid, above it is open.
+            None => pos.y < self.middle.section(0).y,
+            Some(_) => uniform(pos).is_some_and(|props| props.occludes),
+        };
+        props.shape == Shape::None
+            || props.occludes && Direction::ALL.into_iter().all(|side| solid(pos.step(side)))
+    }
+}

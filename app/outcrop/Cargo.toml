@@ -12,11 +12,24 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+outcrop-client.workspace = true
+outcrop-content.workspace = true
+outcrop-jobs.workspace = true
+outcrop-protocol.workspace = true
 outcrop-render.workspace = true
+outcrop-sim.workspace = true
 outcrop-types.workspace = true
+outcrop-world.workspace = true
+outcrop-worldgen.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 glam.workspace = true
+memory-stats.workspace = true
+ron.workspace = true
+serde.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 winit.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,100 @@
+//! A stand-in for the terrain renderer, and meshes made the simple way to compare with.
+#![allow(dead_code)]
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use glam::DVec3;
+use outcrop_client::{ClientWorld, MeshSink};
+use outcrop_content::Content;
+use outcrop_mesh::{Neighbourhood, Scratch, SectionMesh, mesh_section};
+use outcrop_protocol::ColumnGenerator;
+use outcrop_render::Camera;
+use outcrop_types::{BlockState, ColumnPos, SectionPos};
+use outcrop_world::{Column, ColumnStage};
+use outcrop_worldgen::TerrainGenerator;
+
+pub fn content() -> Arc<Content> {
+    let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/base");
+    Content::load(&[pack]).expect("the base pack loads")
+}
+
+/// A state that hides its neighbours.
+pub fn solid(content: &Content) -> BlockState {
+    let states = (0..content.blocks.len()).map(|i| BlockState(i as u16));
+    states
+        .into_iter()
+        .find(|state| content.blocks.props(*state).occludes)
+        .expect("in the base pack")
+}
+
+/// Real terrain, as the server would send it.
+pub fn terrain(content: &Arc<Content>) -> impl Fn(ColumnPos) -> Arc<Column> + use<> {
+    let generator = TerrainGenerator::new(1, Arc::clone(content)).expect("a complete pack");
+    move |pos| {
+        let mut column = generator.generate(pos);
+        column.stage = ColumnStage::Lit;
+        Arc::new(column)
+    }
+}
+
+pub fn square(radius: i32) -> impl Iterator<Item = ColumnPos> {
+    (-radius..=radius).flat_map(move |z| (-radius..=radius).map(move |x| ColumnPos::new(x, z)))
+}
+
+pub fn camera(position: DVec3) -> Camera {
+    Camera {
+        position,
+        yaw: 0.4,
+        pitch: -0.3,
+        fov_y: 1.2,
+        aspect: 1.6,
+    }
+}
+
+/// Remembers what it was told, like the renderer.
+#[derive(Default)]
+pub struct Screen {
+    pub meshes: HashMap<SectionPos, SectionMesh>,
+    /// Every upload in order.
+    pub uploads: Vec<SectionPos>,
+}
+
+impl MeshSink for Screen {
+    fn upload(&mut self, pos: SectionPos, mesh: &SectionMesh) {
+        self.uploads.push(pos);
+        if mesh.is_empty() {
+            self.meshes.remove(&pos);
+        } else {
+            self.meshes.insert(pos, mesh.clone());
+        }
+    }
+
+    fn remove(&mut self, pos: SectionPos) {
+        self.meshes.remove(&pos);
+    }
+}
+
+/// Runs until there is nothing left to mesh.
+pub fn settle(world: &mut ClientWorld, camera: &Camera, screen: &mut Screen) {
+    while !world.is_meshed() {
+        world.start_meshes(camera);
+        world.wait_for_meshes(screen);
+    }
+}
+
+/// The mesh that a section should have, from what the world holds now.
+pub fn expected(world: &ClientWorld, content: &Content, pos: SectionPos) -> SectionMesh {
+    let around = Neighbourhood::gather(pos, |at| {
+        let i = at.index_in_column()?;
+        let column = world.column(at.column())?;
+        Some((
+            Arc::clone(&column.sections[i]),
+            Arc::clone(&column.light[i]),
+        ))
+    });
+    let mut mesh = SectionMesh::default();
+    mesh_section(&around, &content.blocks, &mut Scratch::default(), &mut mesh);
+    mesh
+}
