@@ -55,8 +55,10 @@ const TINTS: [[u8; 3]; 4] = [
 /// [`Renderer::pass_mut`](crate::Renderer::pass_mut); neither that nor [`Self::remove`] touches
 /// the GPU, which happens in the next frames within [`Self::set_upload_budget`].
 ///
-/// Translucent quads are drawn after all others, the furthest section first, but in no order
-/// within a section.
+/// Translucent quads are drawn after all others, but only roughly from back to front: the
+/// furthest section first within each buffer of quads, one buffer after the other, and in no
+/// order within a section. As they write depth, a near one can hide one behind it. PR-205
+/// replaces this.
 #[derive(Debug)]
 pub struct Terrain {
     store: Store,
@@ -190,6 +192,9 @@ impl Terrain {
 
     /// Shows a section with these quads from one of the next frames on. Until then it stays as
     /// it was. Replaces an earlier mesh, and an empty one is the same as [`Self::remove`].
+    ///
+    /// Sections go in the order in which they came, those that are shown already before new ones.
+    /// New ones still get a turn after every few of those.
     pub fn upload(&mut self, pos: SectionPos, mesh: &SectionMesh) {
         self.store.upload(pos, mesh);
     }
@@ -379,7 +384,8 @@ impl Terrain {
                 });
             }
         };
-        // Near things first, to hide what is behind them, but blended ones on top of that.
+        // Near things first, to hide what is behind them, but blended ones on top of that. Both
+        // hold within a page only, which costs time for the former and order for the latter.
         for &entry in &self.order {
             list(entry, 0..LAYERS - 1);
         }

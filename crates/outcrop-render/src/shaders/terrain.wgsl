@@ -11,8 +11,8 @@
 // Linear RGB by tint number. 0 is white.
 @group(1) @binding(4) var<uniform> tints: array<vec4<f32>, 4>;
 
-// How far each quad reaches beyond its edges, as a share of the distance from the eye: 0.0001 is
-// a tenth of a pixel at 1440p. Where the edge of one quad ends in the middle of another's, the
+// How far each quad reaches beyond its edges, as a share of the depth: 0.0001 is a tenth of a
+// pixel at 1440p. Where the edge of one quad ends in the middle of another's, the
 // two are rounded differently, and the background would shine through single pixels.
 override OVERLAP: f32 = 0.0001;
 
@@ -71,7 +71,10 @@ fn vs_main(@builtin(vertex_index) index: u32, @builtin(instance_index) instance:
     var out: Varyings;
     let exact = camera_relative(origins[instance].xyz, point);
     let outwards = u * (corner.x * 2.0 - 1.0) + v * (corner.y * 2.0 - 1.0);
-    out.relative = exact + outwards * (OVERLAP * length(exact));
+    // Depth grows evenly along an edge, so each point of it moves by its own depth's share, however
+    // far away the corners are. That holds for corners behind the eye too, whose depth is negative.
+    let depth = (frame.view_projection * vec4<f32>(exact, 1.0)).w;
+    out.relative = exact + outwards * (OVERLAP * depth);
     out.position = frame.view_projection * vec4<f32>(out.relative, 1.0);
     let s = TEXTURE_S[face];
     let t = TEXTURE_T[face];
@@ -99,16 +102,20 @@ fn vs_main(@builtin(vertex_index) index: u32, @builtin(instance_index) instance:
 // smaller than screen pixels, nothing moves and the sampler does it all.
 //
 // Textures repeat, so what lies beyond the edge of a quad is the other side of the texture. The
-// middle of the outermost texels is therefore as far as it goes.
+// middle of the outermost texels is therefore as far as it goes, or of the outermost screen pixel
+// where that is larger, because the sampler then takes a smaller level with larger texels. The
+// smallest level that has sides at all has two texels of 8, with their middles 4 from the edge.
 fn block_texture(in: Varyings) -> vec4<f32> {
     let texel = in.uv * TEXTURE_SIZE;
     let border = round(texel);
-    let width = clamp(fwidth(texel), vec2<f32>(0.0001), vec2<f32>(1.0));
+    let pixel = fwidth(texel);
+    let width = clamp(pixel, vec2<f32>(0.0001), vec2<f32>(1.0));
     let sharp = border + clamp((texel - border) / width, vec2<f32>(-0.5), vec2<f32>(0.5));
+    let inset = clamp(pixel * 0.5, vec2<f32>(0.5), vec2<f32>(4.0));
     let inside = clamp(
         sharp,
-        in.bounds.xy * TEXTURE_SIZE + 0.5,
-        in.bounds.zw * TEXTURE_SIZE - 0.5,
+        in.bounds.xy * TEXTURE_SIZE + inset,
+        in.bounds.zw * TEXTURE_SIZE - inset,
     );
     return textureSample(textures, texture_sampler, inside / TEXTURE_SIZE, in.surface.x);
 }

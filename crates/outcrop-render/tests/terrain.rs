@@ -105,6 +105,9 @@ fn frame(yaw: f32, pitch: f32) -> FrameInput<'static> {
 /// Compares the yard, seen from its middle, with a golden image. Between them the views show
 /// faces in all six directions. Each is a test of its own, so that CI reports, and uploads, every
 /// view that differs and not only the first.
+///
+/// None looks straight along an axis: edges would lie along whole rows of pixels, and the least
+/// difference between drivers would move all of a row.
 fn yard_matches(golden: &str, yaw: f32, pitch: f32) {
     let Some(gpu) = testing::gpu() else { return };
     let content = base_content();
@@ -129,12 +132,12 @@ fn the_yard_to_the_south_matches_golden() {
 
 #[test]
 fn the_yard_to_the_east_matches_golden() {
-    yard_matches("terrain_east", 90.0, -14.0);
+    yard_matches("terrain_east", 83.0, -11.0);
 }
 
 #[test]
 fn the_yard_to_the_west_matches_golden() {
-    yard_matches("terrain_west", -90.0, -14.0);
+    yard_matches("terrain_west", -83.0, -11.0);
 }
 
 /// Pits and posts from above. Each has four corners that must look alike, which they only do if
@@ -319,6 +322,111 @@ fn the_far_side_of_a_texture_does_not_bleed_over_the_edge() {
                         "step {step}, column {column}, row {row}: {got} for {expected}"
                     );
                 }
+            }
+        }
+    }
+}
+
+/// How far a quad reaches beyond its edge must not depend on how long it is.
+/// Two strips of 32 blocks lie side by side, and the eye is over the line between them, which is
+/// then the middle of the picture. In the slanted views one end of the strips is behind the eye.
+#[test]
+fn long_quads_end_where_they_should_up_close() {
+    let Some(gpu) = testing::gpu() else { return };
+    let content = base_content();
+    // A small part of the middle of a picture 1440 pixels high.
+    let size = (64, 64);
+    let fov_y = 2.0 * (32.0 / 720.0 * 32.5_f32.to_radians().tan()).atan();
+    for textures in [["snow_block", "bedrock"], ["bedrock", "snow_block"]] {
+        let mut mesh = SectionMesh::default();
+        for (z, texture) in [15, 16].into_iter().zip(textures) {
+            let [strip] =
+                slab(&content, &format!("block/{texture}")).opaque[Direction::Up.index()][..]
+            else {
+                panic!("a slab is one quad");
+            };
+            let fields = strip.fields().unwrap();
+            mesh.opaque[Direction::Up.index()].push(Quad::new(&QuadFields {
+                block: [0, 0, z],
+                // An upward face has its width along z.
+                width: 1,
+                ..fields
+            }));
+        }
+        let mut renderer = renderer(&gpu, &content, size);
+        terrain(&mut renderer).upload(SectionPos::default(), &mesh);
+        for (height, pitch) in [0.3, 0.6, 1.62, 5.0]
+            .into_iter()
+            .flat_map(|height| [-90.0, -60.0, -40.0].map(|pitch| (height, pitch)))
+        {
+            // To the east, along the strips: north is on the left.
+            let eye = DVec3::new(16.0, 1.0 + height, 16.0);
+            let mut camera = camera(eye, 90.0, pitch, size);
+            camera.fov_y = fov_y;
+            let image = draw(&gpu, &mut renderer, size, &FrameInput::new(camera));
+            for (y, x) in (0..size.1).flat_map(|y| (0..size.0).map(move |x| (y, x))) {
+                let snow = image.pixel(x, y)[0] > 150;
+                assert_eq!(
+                    snow,
+                    textures[usize::from(x >= 32)] == "snow_block",
+                    "{textures:?} from {height} at {pitch} degrees: pixel {x}, {y}"
+                );
+            }
+        }
+    }
+}
+
+/// The same from further away, where a pixel covers several texels and smaller levels are used.
+#[test]
+fn the_far_side_of_a_texture_does_not_bleed_over_the_edge_at_a_distance() {
+    let Some(gpu) = testing::gpu() else { return };
+    // White above and black below, which all levels but the last can tell apart.
+    let pack = tempfile::tempdir().unwrap();
+    let blocks = pack.path().join("data/blocks");
+    let textures = pack.path().join("textures/block");
+    std::fs::create_dir_all(&blocks).unwrap();
+    std::fs::create_dir_all(&textures).unwrap();
+    std::fs::write(blocks.join("half.ron"), "{\"half\": ()}").unwrap();
+    let half = Image {
+        width: 16,
+        height: 16,
+        rgba: [[255; 4].repeat(128), [0, 0, 0, 255].repeat(128)].concat(),
+    };
+    half.save_png(textures.join("half.png")).unwrap();
+    let packs = [pack.path().to_owned()];
+    let content = Content::load(&packs).unwrap();
+
+    let size = (64, 64);
+    let mut renderer = Renderer::new(&gpu, Offscreen::FORMAT, size);
+    renderer.add(Terrain::new(&renderer.setup(), &content, &packs).unwrap());
+    let up = slab(&content, "block/half").opaque[Direction::Up.index()][0];
+    let mut wall = SectionMesh::default();
+    wall.opaque[Direction::South.index()].push(Quad::new(&QuadFields {
+        face: Direction::South,
+        height: 1,
+        ..up.fields().unwrap()
+    }));
+    terrain(&mut renderer).upload(SectionPos::default(), &wall);
+
+    for texels_per_pixel in [1.0, 1.4, 2.0, 2.8, 4.0, 5.6, 8.0_f64] {
+        // How far the middle of the outermost pixel is inside the wall, in pixels.
+        for inside in [0.05, 0.2, 0.35, 0.5] {
+            let shift = (0.5 - inside) * texels_per_pixel / 16.0;
+            // With the eye at the height of an edge, that edge is the middle of the picture.
+            for (eye, row, expected) in [(1.0 + shift, 32, 0.78), (-shift, 31, 0.0)] {
+                let mut camera = camera(DVec3::new(16.0, eye, 11.0), 0.0, 0.0, size);
+                // The wall is 10 blocks away.
+                let height = 64.0 * texels_per_pixel / 16.0;
+                camera.fov_y = 2.0 * (height / 2.0 / 10.0).atan() as f32;
+                let mut frame = FrameInput::new(camera);
+                frame.fog.colour = Vec3::new(1.0, 0.0, 1.0);
+                let image = draw(&gpu, &mut renderer, size, &frame);
+                let got = linear(image.pixel(32, row)[1]);
+                assert!(
+                    (got - expected).abs() < 0.1,
+                    "{texels_per_pixel} texels per pixel, {inside} inside, row {row}: {got} for \
+                     {expected}"
+                );
             }
         }
     }

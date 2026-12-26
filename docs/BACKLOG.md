@@ -15,3 +15,5 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - A client dismissed while its channel is full sees the connection close without the reason (`outcrop-sim/src/session.rs`). Matters once there is a network transport.
 - `Image::load_png` (`outcrop-render/src/image.rs`) allocates whatever size the PNG header claims. Only tests call it; block textures have their own reader (PR-107).
 - PR-601: 6 million drawn quads take 14 ms of GPU time on an M4 Pro (PR-107's synthetic scene), against about 1 ms for generated terrain at radius 16. Look there if forests or view distance raise the quad count.
+- PR-205: translucent draws go page by page with depth writes on (`outcrop-render/src/terrain/mod.rs`), so once a second page of quads exists, near water in the first can hide far water in the second.
+- The 1×1 mip level of a cutout texture always ends up opaque, even at 20% coverage (`coverage_scale` in `outcrop-render/src/terrain/textures.rs` never considers covering no pixel). Leaves are fine; decide with the first thin plants.

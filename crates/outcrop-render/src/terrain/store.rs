@@ -12,9 +12,13 @@ pub(super) const LAYERS: usize = 3;
 /// Freed places are used again after this many frames, by when the GPU no longer reads them.
 const FRAMES_IN_FLIGHT: u64 = 3;
 
-/// Empty buffers kept for the next meshes, and how many quads they may hold to be worth it.
+/// Empty buffers kept for the next meshes, and how many quads they may hold together: 12 MB.
 const SPARE: usize = 64;
-const SPARE_QUADS: usize = 8192;
+const SPARE_QUADS: usize = 1 << 20;
+
+/// Changes to sections on the screen go before new sections, but after this many a new one has its
+/// turn, or a world that keeps changing would never grow.
+const CHANGES_PER_NEW: u32 = 3;
 
 /// Where each direction of each layer ends, counted from the section's first quad.
 type Ends = [[u32; ORDER.len()]; LAYERS];
@@ -42,10 +46,16 @@ pub(super) struct Store {
     placed: Vec<Placed>,
     quads: u64,
 
-    /// `queue` holds the keys of `waiting`, in the order in which they go.
-    queue: VecDeque<SectionPos>,
     waiting: FxHashMap<SectionPos, Waiting>,
+    /// The order in which `waiting` goes, for sections that are there already and for new ones.
+    changes: Queue,
+    new: Queue,
+    /// Changes that have gone since a new section had its turn.
+    changes_in_a_row: u32,
+    next_ticket: u64,
     spare: Vec<Vec<Quad>>,
+    /// What the buffers in `spare` can hold together.
+    spare_quads: usize,
 }
 
 /// A section that can be drawn.
@@ -67,8 +77,42 @@ impl Placed {
 
 #[derive(Debug)]
 struct Waiting {
+    ticket: u64,
     quads: Vec<Quad>,
     ends: Ends,
+}
+
+/// First come, first served. Entries of sections that were removed stay until they are skipped:
+/// their tickets are no longer in `Store::waiting`.
+#[derive(Debug, Default)]
+struct Queue {
+    entries: VecDeque<(SectionPos, u64)>,
+}
+
+impl Queue {
+    fn push(&mut self, pos: SectionPos, ticket: u64, waiting: &FxHashMap<SectionPos, Waiting>) {
+        // Seldom enough to cost nothing on average, and it keeps the queue from growing without
+        // end where no frames are drawn.
+        if self.entries.len() > 2 * waiting.len() + 64 {
+            self.entries.retain(|entry| is_waiting(waiting, *entry));
+        }
+        self.entries.push_back((pos, ticket));
+    }
+
+    /// The section whose turn it is.
+    fn front(&mut self, waiting: &FxHashMap<SectionPos, Waiting>) -> Option<SectionPos> {
+        while let Some(&entry) = self.entries.front() {
+            if is_waiting(waiting, entry) {
+                return Some(entry.0);
+            }
+            self.entries.pop_front();
+        }
+        None
+    }
+}
+
+fn is_waiting(waiting: &FxHashMap<SectionPos, Waiting>, (pos, ticket): (SectionPos, u64)) -> bool {
+    waiting.get(&pos).is_some_and(|w| w.ticket == ticket)
 }
 
 #[derive(Debug)]
@@ -103,9 +147,13 @@ impl Store {
             positions: Vec::new(),
             placed: Vec::new(),
             quads: 0,
-            queue: VecDeque::new(),
             waiting: FxHashMap::default(),
+            changes: Queue::default(),
+            new: Queue::default(),
+            changes_in_a_row: 0,
+            next_ticket: 0,
             spare: Vec::new(),
+            spare_quads: 0,
         }
     }
 
@@ -119,7 +167,7 @@ impl Store {
     }
 
     pub fn waiting(&self) -> usize {
-        self.queue.len()
+        self.waiting.len()
     }
 
     pub fn quads(&self) -> u64 {
@@ -132,34 +180,45 @@ impl Store {
             self.remove(pos);
             return;
         }
-        let waiting = match self.waiting.entry(pos) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                // Changes to what is on the screen go before what is not there yet.
-                if self.index.contains_key(&pos) {
-                    self.queue.push_front(pos);
+        // A newer mesh takes the place of the older one in the queue.
+        let (ticket, mut quads) = match self.waiting.remove(&pos) {
+            Some(waiting) => (waiting.ticket, waiting.quads),
+            None => {
+                let ticket = self.next_ticket;
+                self.next_ticket += 1;
+                let queue = if self.index.contains_key(&pos) {
+                    &mut self.changes
                 } else {
-                    self.queue.push_back(pos);
-                }
-                entry.insert(Waiting {
-                    quads: self.spare.pop().unwrap_or_default(),
-                    ends: Ends::default(),
-                })
+                    &mut self.new
+                };
+                queue.push(pos, ticket, &self.waiting);
+                (ticket, Vec::new())
             }
         };
-        waiting.quads.clear();
         let layers = [&mesh.opaque, &mesh.cutout, &mesh.translucent];
-        for (layer, ends) in layers.into_iter().zip(&mut waiting.ends) {
+        let count = layers.into_iter().flatten().map(Vec::len).sum();
+        if quads.capacity() < count {
+            self.recycle(quads);
+            quads = self.buffer(count);
+        }
+        quads.clear();
+        let mut ends = Ends::default();
+        for (layer, ends) in layers.into_iter().zip(&mut ends) {
             for (direction, end) in ORDER.into_iter().zip(ends) {
-                waiting.quads.extend_from_slice(&layer[direction.index()]);
-                *end = waiting.quads.len() as u32;
+                quads.extend_from_slice(&layer[direction.index()]);
+                *end = quads.len() as u32;
             }
         }
+        let waiting = Waiting {
+            ticket,
+            quads,
+            ends,
+        };
+        self.waiting.insert(pos, waiting);
     }
 
     pub fn remove(&mut self, pos: SectionPos) {
         if let Some(waiting) = self.waiting.remove(&pos) {
-            self.queue.retain(|queued| *queued != pos);
             self.recycle(waiting.quads);
         }
         let Some(index) = self.index.remove(&pos) else {
@@ -195,7 +254,7 @@ impl Store {
     /// The first goes whatever its size. Returns the bytes handed over.
     pub fn transfer(&mut self, budget: u64, mut write: impl FnMut(Transfer<'_>)) -> u64 {
         let mut bytes = 0;
-        while let Some(&pos) = self.queue.front() {
+        while let Some((pos, new)) = self.next() {
             let size = self
                 .waiting
                 .get(&pos)
@@ -203,10 +262,11 @@ impl Store {
             if bytes > 0 && bytes + size > budget {
                 break;
             }
-            self.queue.pop_front();
-            let Some(Waiting { quads, ends }) = self.waiting.remove(&pos) else {
-                continue;
+            // Its entry in the queue goes with the next look at the front.
+            let Some(Waiting { quads, ends, .. }) = self.waiting.remove(&pos) else {
+                break;
             };
+            self.changes_in_a_row = if new { 0 } else { self.changes_in_a_row + 1 };
             bytes += size;
 
             let (page, first) = self.place(quads.len() as u32);
@@ -247,6 +307,21 @@ impl Store {
         bytes
     }
 
+    /// The section whose turn it is, and whether it is a new one.
+    fn next(&mut self) -> Option<(SectionPos, bool)> {
+        let change = self.changes.front(&self.waiting);
+        let new = self.new.front(&self.waiting);
+        if new.is_none() {
+            // Nothing is held up, so nothing is owed.
+            self.changes_in_a_row = 0;
+        }
+        match (change, new) {
+            (Some(pos), _) if self.changes_in_a_row < CHANGES_PER_NEW => Some((pos, false)),
+            (_, Some(pos)) => Some((pos, true)),
+            (change, None) => change.map(|pos| (pos, false)),
+        }
+    }
+
     /// Room for `count` quads, on a new page if no other has it.
     fn place(&mut self, count: u32) -> (u32, u32) {
         let pages = self.pages.iter_mut().enumerate();
@@ -272,9 +347,30 @@ impl Store {
         self.retired.push_back((self.frame, quads));
     }
 
+    /// An empty buffer for `count` quads: the smallest spare one that is large enough. Otherwise
+    /// the largest grows, so that after a while the spare ones fit whatever comes.
+    fn buffer(&mut self, count: usize) -> Vec<Quad> {
+        let spare = self.spare.iter().map(Vec::capacity).enumerate();
+        let best = spare.min_by_key(|(_, size)| match size.checked_sub(count) {
+            Some(waste) => (false, waste),
+            None => (true, count - size),
+        });
+        let mut quads = match best {
+            Some((i, size)) => {
+                self.spare_quads -= size;
+                self.spare.swap_remove(i)
+            }
+            None => Vec::new(),
+        };
+        quads.reserve(count);
+        quads
+    }
+
     fn recycle(&mut self, mut quads: Vec<Quad>) {
-        if self.spare.len() < SPARE && quads.capacity() <= SPARE_QUADS {
+        let size = quads.capacity();
+        if size > 0 && self.spare.len() < SPARE && self.spare_quads + size <= SPARE_QUADS {
             quads.clear();
+            self.spare_quads += size;
             self.spare.push(quads);
         }
     }
@@ -423,7 +519,12 @@ mod tests {
                         }
                     }
                 }
-                prop_assert_eq!(store.queue.len(), store.waiting.len());
+                // Everything that waits is in one queue, once.
+                let entries = store.changes.entries.iter().chain(&store.new.entries);
+                let live: Vec<_> = entries.filter(|e| is_waiting(&store.waiting, **e)).collect();
+                prop_assert_eq!(live.len(), store.waiting.len());
+                let spare: usize = store.spare.iter().map(Vec::capacity).sum();
+                prop_assert_eq!(spare, store.spare_quads);
             }
             prop_assert_eq!(store.waiting(), 0);
 
@@ -452,5 +553,53 @@ mod tests {
         let mut order = vec![];
         store.transfer(u64::MAX, |transfer| order.push(transfer.pos));
         assert_eq!(order, [seen, new]);
+    }
+
+    /// With room for one section a frame, and every section on the screen changing all the time.
+    #[test]
+    fn neither_new_sections_nor_old_changes_wait_forever() {
+        let mut store = Store::new(1000);
+        let seen: Vec<_> = (0..10).map(|x| SectionPos::new(x, 0, 0)).collect();
+        for pos in &seen {
+            store.upload(*pos, &mesh(0, 1));
+        }
+        store.transfer(u64::MAX, |_| ());
+        let new: Vec<_> = (0..5).map(|x| SectionPos::new(x, 1, 0)).collect();
+        for pos in &new {
+            store.upload(*pos, &mesh(1, 1));
+        }
+        let mut order = vec![];
+        for _ in 0..40 {
+            for pos in &seen {
+                store.upload(*pos, &mesh(2, 1));
+            }
+            store.begin_frame();
+            store.transfer(1, |transfer| order.push(transfer.pos));
+        }
+        assert_eq!(order.len(), 40);
+        // The new ones in turn, each after three changes.
+        let places = new.iter().map(|pos| order.iter().position(|p| p == pos));
+        assert_eq!(places.collect::<Vec<_>>(), [3, 7, 11, 15, 19].map(Some));
+        // The changes in turn as well.
+        for pos in &seen {
+            assert!(order.iter().filter(|p| *p == pos).count() >= 3, "{pos:?}");
+        }
+    }
+
+    /// Entries of removed sections are left behind in the queue, but not without end.
+    #[test]
+    fn the_queue_stays_short_when_nothing_is_drawn() {
+        let mut store = Store::new(1000);
+        let kept = SectionPos::new(0, 1, 0);
+        store.upload(kept, &mesh(1, 1));
+        for i in 0..10_000 {
+            let pos = SectionPos::new(i % 7, 0, 0);
+            store.upload(pos, &mesh(0, 1));
+            store.remove(pos);
+        }
+        assert!(store.new.entries.len() < 100);
+        let mut order = vec![];
+        store.transfer(u64::MAX, |transfer| order.push(transfer.pos));
+        assert_eq!(order, [kept]);
     }
 }

@@ -183,6 +183,26 @@ fn a_warm_frame_allocates_nothing() {
     assert_eq!(warm, 0);
 }
 
+/// Whatever the size of the meshes: a section can have far more quads than most do.
+#[test]
+fn large_meshes_reuse_their_buffers() {
+    let mut store = Store::new(1 << 20);
+    let meshes = [mesh(5, 1), mesh(2000, 2), mesh(40, 3), mesh(900, 4)];
+    let mut frame = |i: usize| {
+        let before = ALLOCATIONS.get();
+        for (k, pos) in positions(20).enumerate() {
+            store.upload(pos, &meshes[(i + k) % meshes.len()]);
+        }
+        store.begin_frame();
+        assert!(store.transfer(u64::MAX, |_| ()) > 0);
+        ALLOCATIONS.get() - before
+    };
+    let cold: usize = (0..50).map(&mut frame).sum();
+    assert!(cold > 0, "or the counter does not work");
+    let warm: usize = (50..100).map(&mut frame).sum();
+    assert_eq!(warm, 0);
+}
+
 /// What `wgpu` allocates for a frame is its own affair, but it must not grow with the world.
 #[test]
 fn a_frame_costs_the_same_allocations_for_few_and_many_sections() {
