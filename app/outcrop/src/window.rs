@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, anyhow};
-use outcrop_client::{Action, Button, Input};
+use outcrop_client::{Action, ActionState, Button, Input};
 use outcrop_render::{Gpu, WindowSurface};
 use winit::{
     application::ApplicationHandler,
@@ -26,6 +26,25 @@ const RETRY: Duration = Duration::from_millis(100);
 const STALLED: Duration = Duration::from_secs(10);
 /// The most time that passes in the game between two frames, however long it really was.
 const LONGEST_STEP: Duration = Duration::from_millis(100);
+
+/// Whether the window should capture the mouse (`true`) or let go of it. `None` leaves it as it
+/// is.
+///
+/// Only a window with focus may have it. macOS passes clicks to windows in the background too,
+/// and from there nobody could give the mouse back: Escape would go to another program.
+fn mouse_change(actions: &ActionState, has_focus: bool, captured: bool) -> Option<bool> {
+    let lets_go = !has_focus || actions.pressed(Action::ReleaseMouse);
+    if captured {
+        lets_go.then_some(false)
+    } else {
+        (!lets_go && actions.pressed(Action::CaptureMouse)).then_some(true)
+    }
+}
+
+/// The seconds that the game advances when the last frame was this long ago.
+fn step(since_last: Duration) -> f64 {
+    since_last.min(LONGEST_STEP).as_secs_f64()
+}
 
 struct View {
     // Goes before what it draws to.
@@ -116,10 +135,11 @@ impl View {
     /// Advances the game and shows a frame. Returns false if nothing could be drawn; then the
     /// game waits as well.
     fn frame(&mut self, since_last: Duration) -> Result<bool> {
-        if self.input.actions().pressed(Action::ReleaseMouse) {
-            self.release_mouse();
-        } else if self.input.actions().pressed(Action::CaptureMouse) && !self.captured {
-            self.capture_mouse();
+        let has_focus = self.window.has_focus();
+        match mouse_change(self.input.actions(), has_focus, self.captured) {
+            Some(true) => self.capture_mouse(),
+            Some(false) => self.release_mouse(),
+            None => {}
         }
         let Some(frame) = self.surface.acquire(&self.gpu) else {
             return Ok(false);
@@ -128,7 +148,7 @@ impl View {
         self.game.frame(
             &target,
             self.input.actions(),
-            since_last.min(LONGEST_STEP).as_secs_f64(),
+            step(since_last),
             self.window.scale_factor() as f32,
         )?;
         self.input.end_frame();
@@ -245,8 +265,52 @@ impl ApplicationHandler for App {
         view.release_mouse();
         let started = Instant::now();
         if let Err(error) = view.game.close() {
-            self.error.get_or_insert(error);
+            // If something went wrong before, this may be why.
+            self.error = Some(match self.error.take() {
+                Some(first) => error.context(format!("{first:#}")),
+                None => error,
+            });
         }
         tracing::info!("closed in {:.1?}", started.elapsed());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_click_into_a_window_with_focus_captures_the_mouse() {
+        let pressed = |actions: &[Action]| {
+            let mut state = ActionState::default();
+            actions.iter().for_each(|action| state.press(*action));
+            state
+        };
+        let nothing = pressed(&[]);
+        let click = pressed(&[Action::CaptureMouse]);
+        let escape = pressed(&[Action::ReleaseMouse]);
+        let both = pressed(&[Action::CaptureMouse, Action::ReleaseMouse]);
+
+        assert_eq!(mouse_change(&click, true, false), Some(true));
+        assert_eq!(mouse_change(&click, false, false), None);
+        for actions in [&nothing, &escape, &both] {
+            assert_eq!(mouse_change(actions, true, false), None);
+        }
+
+        for actions in [&escape, &both] {
+            assert_eq!(mouse_change(actions, true, true), Some(false));
+        }
+        for actions in [&nothing, &click] {
+            assert_eq!(mouse_change(actions, true, true), None);
+            // Even if nothing has said that the focus is gone.
+            assert_eq!(mouse_change(actions, false, true), Some(false));
+        }
+    }
+
+    #[test]
+    fn a_long_pause_is_a_short_step() {
+        assert_eq!(step(Duration::from_millis(8)), 0.008);
+        assert_eq!(step(LONGEST_STEP), 0.1);
+        assert_eq!(step(Duration::from_secs(3600)), 0.1);
     }
 }

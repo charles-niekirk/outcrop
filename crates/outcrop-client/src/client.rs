@@ -25,6 +25,7 @@ pub struct Client {
     /// What it said.
     sent: Option<Fly>,
     corrections: u32,
+    farewell: Option<String>,
 }
 
 impl Client {
@@ -50,6 +51,7 @@ impl Client {
             seq: 0,
             sent: None,
             corrections: 0,
+            farewell: None,
         })
     }
 
@@ -66,11 +68,16 @@ impl Client {
         self.corrections
     }
 
+    /// Why the server closed the connection, if it said so before [`Self::receive`] failed.
+    pub fn farewell(&self) -> Option<&str> {
+        self.farewell.as_deref()
+    }
+
     /// Applies what the server has sent, for no longer than `budget`. The rest waits for the
     /// next call.
     ///
     /// # Errors
-    /// If the connection has ended, with the server's reason if it gave one.
+    /// If the connection has ended. [`Self::farewell`] may know why.
     pub fn receive(&mut self, sink: &mut impl MeshSink, budget: Option<Duration>) -> Result<()> {
         let started = Instant::now();
         while let Some(msg) = self.transport.try_recv()? {
@@ -113,6 +120,7 @@ impl Client {
             }
             ServerMsg::Disconnect { reason } => {
                 tracing::error!(reason, "the server closed the connection");
+                self.farewell = Some(reason);
                 return Err(Error::Disconnected);
             }
             // Nothing sends or shows these yet.
@@ -156,8 +164,9 @@ impl Client {
                 self.sent = Some(self.player);
                 Ok(())
             }
-            // The server is busy. The next move says it all.
-            Err(Error::Full) => Ok(()),
+            // If the server is busy, the next move says it all. If it is gone, `receive` says so,
+            // after the messages in which it may have said why.
+            Err(Error::Full | Error::Disconnected) => Ok(()),
             Err(error) => Err(error),
         }
     }

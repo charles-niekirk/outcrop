@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::Result;
+use anyhow::{Error, Result};
 use outcrop_client::{Action, ActionState, Client, Fly, ViewDistance};
 use outcrop_content::Content;
 use outcrop_jobs::JobPool;
@@ -143,7 +143,7 @@ impl Game {
     /// the overlay.
     ///
     /// # Errors
-    /// If the server is gone.
+    /// If the server is gone, with its reason if it gave one.
     pub fn frame(
         &mut self,
         target: &wgpu::TextureView,
@@ -167,7 +167,13 @@ impl Game {
         let aspect = self.renderer.aspect();
         let terrain = terrain(&mut self.renderer);
         let budget = (self.timing == Timing::Live).then_some(MESSAGE_BUDGET);
-        self.client.receive(terrain, budget)?;
+        self.client.receive(terrain, budget).map_err(|error| {
+            let error = Error::new(error);
+            match self.client.farewell() {
+                Some(reason) => error.context(reason.to_owned()),
+                None => error,
+            }
+        })?;
         let received = Instant::now();
         let camera = camera(&self.client.player, aspect);
         match self.timing {
@@ -248,4 +254,52 @@ fn camera(player: &Fly, aspect: f32) -> Camera {
 
 fn terrain(renderer: &mut Renderer) -> &mut Terrain {
     renderer.pass_mut().expect("`open` added it")
+}
+
+#[cfg(test)]
+mod tests {
+    use outcrop_render::{Offscreen, testing};
+
+    use super::*;
+    use crate::assets;
+
+    const SIZE: (u32, u32) = (64, 64);
+
+    /// Frames until one fails.
+    fn error(game: &mut Game, target: &Offscreen) -> String {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(10) {
+            match game.frame(target.view(), &ActionState::default(), 0.05, 1.0) {
+                Ok(_) => std::thread::sleep(Duration::from_millis(1)),
+                Err(error) => return format!("{error:#}"),
+            }
+        }
+        panic!("the game goes on without a server");
+    }
+
+    #[test]
+    fn a_game_whose_server_is_gone_says_why() {
+        let Some(gpu) = testing::gpu() else { return };
+        let target = Offscreen::new(&gpu, SIZE.0, SIZE.1);
+        for transport in [TransportKind::Local, TransportKind::Serialized] {
+            let open = || {
+                let packs = assets::packs(None).unwrap();
+                let mut setup = Setup::new(packs, 1, ViewDistance::new(2)).unwrap();
+                setup.transport = transport;
+                Game::open(&gpu, Offscreen::FORMAT, SIZE, setup).unwrap()
+            };
+            let (mut game, other) = (open(), open());
+            while !game.client.has_joined() {
+                game.frame(target.view(), &ActionState::default(), 0.05, 1.0)
+                    .unwrap();
+            }
+            // The server stops while the player is in the middle of the world.
+            std::mem::replace(&mut game.host, other.host)
+                .stop()
+                .unwrap();
+            let text = error(&mut game, &target);
+            assert!(text.contains("the server stopped"), "{transport:?}: {text}");
+            game.close().unwrap();
+        }
+    }
 }

@@ -227,10 +227,16 @@ fn messages_beyond_the_budget_wait_for_the_next_frame() {
 #[test]
 fn the_end_of_the_connection_is_an_error() {
     let mut screen = Screen::default();
-    let (mut client, _sent, server) = scripted(9);
+    let (mut client, sent, server) = scripted(9);
     let reason = "the server stopped".to_owned();
+    server.send(welcome(DVec3::ZERO)).unwrap();
+    client.receive(&mut screen, None).unwrap();
     server.send(ServerMsg::Disconnect { reason }).unwrap();
+    drop((server, sent));
+    client.send_move().unwrap();
+    assert_eq!(client.farewell(), None, "not read yet");
     assert!(client.receive(&mut screen, None).is_err());
+    assert_eq!(client.farewell(), Some("the server stopped"));
 
     let (mut client, _sent, server) = scripted(9);
     drop(server);

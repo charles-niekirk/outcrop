@@ -104,10 +104,18 @@ fn parse(text: &str) -> Result<Vec<Step>> {
                     "two pictures are called {name:?}"
                 );
             }
-            Step::WaitLoaded | Step::WaitTicks(_) | Step::Expect(_) => {}
+            Step::WaitTicks(ticks) => ensure!(
+                seconds(*ticks) <= LONGEST,
+                "{step:?}: at most {LONGEST} seconds"
+            ),
+            Step::WaitLoaded | Step::Expect(_) => {}
         }
     }
     Ok(steps)
+}
+
+fn seconds(ticks: u32) -> f64 {
+    f64::from(ticks) / f64::from(TICKS_PER_SECOND)
 }
 
 pub fn takes_pictures(steps: &[Step]) -> bool {
@@ -195,7 +203,7 @@ impl<'a> Player<'a> {
             }
             Step::WaitLoaded => self.wait_loaded()?,
             Step::WaitTicks(ticks) => {
-                self.frames_for(f64::from(*ticks) / f64::from(TICKS_PER_SECOND))?;
+                self.frames_for(seconds(*ticks))?;
             }
             Step::Screenshot(name) => {
                 let folder = folder.context("there is no folder for pictures")?;
@@ -373,6 +381,7 @@ mod tests {
             "[Fly(seconds: -1.0)]",
             "[Fly(seconds: inf)]",
             "[Fly(seconds: 1.0, climb: 2.0)]",
+            "[WaitTicks(4294967295)]",
             "[Teleport(NaN, 0.0, 0.0)]",
             "[Look(yaw: inf, pitch: 0.0)]",
             "[Jump]",

@@ -59,7 +59,8 @@ kira = "0.12"
 gilrs = "0.11"
 
 # Errors, logging, CLI
-memory-stats = "1.2"
+# On Linux the default reads and parses all of `smaps`, which takes too long for a frame.
+memory-stats = { version = "1.2", features = ["always_use_statm"] }
 thiserror = "2.0"
 anyhow = "1.0"
 tracing = "0.1"
