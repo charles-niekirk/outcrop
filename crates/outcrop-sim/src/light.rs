@@ -713,8 +713,7 @@ mod tests {
             let jobs = Arc::new(JobPool::new(1).unwrap());
             let mut sim = sim_with(transport, Arc::clone(&jobs));
             let mut player = Player::join(&mut sim, 2);
-            sim.tick();
-            finish_jobs(&sim);
+            join_and_generate(&mut sim, &jobs);
             // All columns are made. The only worker is held up, so that light has to wait.
             let gate = hold(&jobs);
             sim.tick();
@@ -777,6 +776,15 @@ mod tests {
         });
         running.recv().unwrap();
         open
+    }
+
+    /// Ticks once, in which the player joins and the columns are asked for, and lets them all be
+    /// made. None arrives in that tick, however fast the worker is: it is held up meanwhile.
+    fn join_and_generate(sim: &mut Sim, jobs: &JobPool) {
+        let gate = hold(jobs);
+        sim.tick();
+        drop(gate);
+        finish_jobs(sim);
     }
 
     /// Waits for the jobs, so that the next tick takes in everything.
@@ -897,8 +905,7 @@ mod tests {
         let jobs = Arc::new(JobPool::new(1).unwrap());
         let mut sim = sim_with(TransportKind::Local, Arc::clone(&jobs));
         let mut player = Player::join(&mut sim, 2);
-        sim.tick();
-        finish_jobs(&sim);
+        join_and_generate(&mut sim, &jobs);
         let gate = hold(&jobs);
         sim.tick();
         let pos = ColumnPos::new(0, 0);
@@ -924,8 +931,7 @@ mod tests {
         let jobs = Arc::new(JobPool::new(1).unwrap());
         let mut sim = sim_with(TransportKind::Local, Arc::clone(&jobs));
         let mut player = Player::join(&mut sim, 5);
-        sim.tick();
-        finish_jobs(&sim);
+        join_and_generate(&mut sim, &jobs);
         let gate = hold(&jobs);
         sim.tick();
         player.walk_to(3.0 * 32.0);
