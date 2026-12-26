@@ -2,9 +2,12 @@
 //!
 //! The light of a column depends on the blocks of the 3×3 columns around it and on nothing else.
 //! So a column waits until its neighbours are there and then gets its light from a job. Edits
-//! repair light within the tick, across borders, as long as all columns that they reach have
-//! theirs. If one does not, the others are lit again by jobs as soon as that is possible, so that
-//! in the end nothing depends on the order in which things happened.
+//! repair light within the tick, across borders, as long as the light of all columns that they
+//! reach is right. If one still waits, all of them are lit again by jobs as soon as that is
+//! possible, so that in the end nothing depends on the order in which things happened.
+//!
+//! What keeps that true: the light of a column that does not wait is exact, and light never
+//! passes from one that waits to one that does not.
 
 use std::sync::Arc;
 
@@ -37,20 +40,24 @@ pub(crate) struct Lighting {
     requests: u64,
     /// Unbounded so that no worker waits, but never holds more than one answer per request.
     answers: (Sender<Answer>, Receiver<Answer>),
-    /// Columns that have no light yet, or whose light may be wrong. With the job that works on
-    /// it, unless a neighbour is missing.
+    /// Columns whose light may be wrong, and those that wait for their first. With the job that
+    /// works on it, unless a neighbour is missing.
     waiting: FxHashMap<ColumnPos, Option<Job>>,
     /// Those that might have all neighbours now. Empty between ticks, like the next two.
     ready: Vec<ColumnPos>,
     /// Sections whose light is not what it was, each once.
     changed: Vec<SectionPos>,
     updater: LightUpdater,
+    /// Reused by [`Self::rerank`].
+    ranks: Vec<(JobId, i64)>,
 }
 
 #[derive(Clone, Copy, Debug)]
 struct Job {
     id: JobId,
     request: u64,
+    /// Whether blocks have changed since it started.
+    outdated: bool,
 }
 
 type ColumnLight = [Arc<LightSection>; SECTIONS_PER_COLUMN];
@@ -77,16 +84,26 @@ impl Drop for Reply {
     }
 }
 
-/// Only columns with light. Those without get theirs from a job.
-impl LightWorld for Chunks {
+/// The columns that an edit may repair: those whose light is exact, or those that have some and
+/// wait for better. Never both at once, or wrong light could get into columns that are done.
+struct LitColumns<'a> {
+    chunks: &'a mut Chunks,
+    waiting: &'a FxHashMap<ColumnPos, Option<Job>>,
+    /// Which of the two.
+    exact: bool,
+}
+
+impl LightWorld for LitColumns<'_> {
     fn column(&self, pos: ColumnPos) -> Option<&Column> {
-        self.get(pos)
+        self.chunks
+            .get(pos)
+            .filter(|column| column.stage >= ColumnStage::Lit)
+            .filter(|_| self.waiting.contains_key(&pos) != self.exact)
             .map(|column| &**column)
-            .filter(|column| column.stage == ColumnStage::Lit)
     }
 
     fn column_mut(&mut self, pos: ColumnPos) -> Option<&mut Column> {
-        self.get_mut(pos).map(Arc::make_mut)
+        self.chunks.get_mut(pos).map(Arc::make_mut)
     }
 }
 
@@ -103,6 +120,7 @@ impl Lighting {
             ready: Vec::new(),
             changed: Vec::new(),
             updater: LightUpdater::default(),
+            ranks: Vec::new(),
         }
     }
 
@@ -116,70 +134,116 @@ impl Lighting {
         self.waiting.values().flatten().count()
     }
 
-    /// The column needs light from a job. One that is at work already has seen old blocks.
+    /// The column needs light from a job. One that is at work already has seen old blocks, but is
+    /// left to finish: if every change began anew, steady ones would keep a column dark for ever.
     fn request(&mut self, pos: ColumnPos) {
-        if let Some(Some(job)) = self.waiting.insert(pos, None) {
-            self.jobs.cancel(job.id);
+        if let Some(Some(job)) = self.waiting.get_mut(&pos) {
+            job.outdated = true;
+        } else {
+            self.waiting.insert(pos, None);
+            self.ready.push(pos);
         }
-        self.ready.push(pos);
     }
 
-    fn change(&mut self, chunks: &mut Chunks, BlockChange { pos, old, new }: BlockChange) {
+    /// Whether the light of all columns that the change reaches is exact.
+    fn is_settled(&self, chunks: &Chunks, change: &BlockChange) -> bool {
+        reached(change.pos).all(|pos| {
+            let column = chunks.get(pos);
+            column.is_some_and(|c| c.stage >= ColumnStage::Lit) && !self.waiting.contains_key(&pos)
+        })
+    }
+
+    fn change(&mut self, chunks: &mut Chunks, changes: &mut Vec<BlockChange>) {
         let blocks = &self.content.blocks;
-        if let Some(column) = chunks.get_mut(pos.column()) {
-            let blocks_sky = |state| blocks.props(state).light_filter > 0;
-            Arc::make_mut(column).update_height(pos, blocks_sky);
-        }
-        let of = |state| {
-            let props = blocks.props(state);
-            (props.light_filter, props.light_emission)
-        };
-        if of(old) == of(new) {
-            return;
-        }
-        self.updater.block_changed(chunks, blocks, pos, old, new);
-        let settled = reached(pos).all(|pos| {
-            LightWorld::column(chunks, pos).is_some() && !self.waiting.contains_key(&pos)
+        changes.retain(|&BlockChange { pos, old, new }| {
+            if let Some(column) = chunks.get_mut(pos.column()) {
+                let blocks_sky = |state| blocks.props(state).light_filter > 0;
+                Arc::make_mut(column).update_height(pos, blocks_sky);
+            }
+            let of = |state| {
+                let props = blocks.props(state);
+                (props.light_filter, props.light_emission)
+            };
+            of(old) != of(new)
         });
-        if !settled {
-            for pos in reached(pos).filter(|&pos| chunks.get(pos).is_some()) {
-                self.request(pos);
+        // First find out which columns have to wait. Each one that does can unsettle other
+        // changes, so this goes on until nothing is new.
+        loop {
+            let waiting = self.waiting.len();
+            for change in &*changes {
+                if !self.is_settled(chunks, change) {
+                    for pos in reached(change.pos).filter(|&pos| chunks.get(pos).is_some()) {
+                        self.request(pos);
+                    }
+                }
+            }
+            if self.waiting.len() == waiting {
+                break;
             }
         }
+        // Where columns wait this is only for the looks, until their jobs are done.
+        for change in changes.drain(..) {
+            let exact = self.is_settled(chunks, &change);
+            let mut world = LitColumns {
+                chunks,
+                waiting: &self.waiting,
+                exact,
+            };
+            let BlockChange { pos, old, new } = change;
+            let blocks = &self.content.blocks;
+            self.updater
+                .block_changed(&mut world, blocks, pos, old, new);
+        }
     }
 
-    /// Takes in what a job has made.
+    /// Takes in what a job has made, before this tick's changes are looked at.
     fn finish(&mut self, chunks: &mut Chunks, answer: Answer) {
         let Answer {
             pos,
             request,
             light,
         } = answer;
-        let current = self.waiting.get(&pos).copied().flatten();
-        if current.is_none_or(|job| job.request != request) {
-            return;
-        }
-        self.waiting.remove(&pos);
-        let Some(light) = light else {
-            tracing::error!(?pos, "a column could not be lit");
+        let job = self.waiting.get(&pos).copied().flatten();
+        let Some(job) = job.filter(|job| job.request == request) else {
             return;
         };
+        self.waiting.remove(&pos);
+        if job.outdated {
+            self.request(pos);
+        }
         let Some(column) = chunks.get_mut(pos) else {
             return;
         };
+        if light.is_none() {
+            tracing::error!(?pos, "a column could not be lit");
+        }
         if column.stage < ColumnStage::Lit {
-            // Nobody else has the column yet, unless a job of a neighbour does.
+            // Nobody else has the column yet, unless a job of a neighbour does. Outdated light is
+            // better than none. So is what the column came with, after a panic: a hole in the
+            // world would be worse, and trying the same blocks again would not help.
             let column = Arc::make_mut(column);
-            column.light = light;
+            if let Some(light) = light {
+                column.light = light;
+            }
             column.stage = ColumnStage::Lit;
             return;
         }
-        for (i, light) in light.into_iter().enumerate() {
-            if column.light[i] != light {
+        // Edits have repaired what is there since, so it is better than outdated light.
+        for (i, light) in light.into_iter().flatten().enumerate() {
+            if !job.outdated && column.light[i] != light {
                 Arc::make_mut(column).light[i] = light;
                 self.changed.push(pos.section(i));
             }
         }
+    }
+
+    /// Near columns are lit first, wherever the players are now.
+    fn rerank(&mut self, chunks: &Chunks) {
+        self.ranks.clear();
+        let jobs = self.waiting.iter();
+        let ranks = jobs.filter_map(|(&pos, job)| Some(((*job)?.id, chunks.rank(pos))));
+        self.ranks.extend(ranks);
+        self.jobs.rerank(&self.ranks);
     }
 
     /// Starts a job if the column waits for one and all its neighbours are there.
@@ -211,7 +275,13 @@ impl Lighting {
             // Before the answer, so that the server need not copy columns to change them.
             drop(around);
         });
-        self.waiting.insert(pos, Some(Job { id, request }));
+        let outdated = false;
+        let job = Job {
+            id,
+            request,
+            outdated,
+        };
+        self.waiting.insert(pos, Some(job));
     }
 }
 
@@ -255,26 +325,33 @@ pub(crate) fn update(mut chunks: ResMut<Chunks>, mut lighting: ResMut<Lighting>)
             lighting.jobs.cancel(job.id);
         }
     }
-    // Before the answers: those that have not seen these changes no longer count.
-    let mut changes = std::mem::take(&mut chunks.changes);
-    for change in changes.drain(..) {
-        lighting.change(chunks, change);
+    if std::mem::take(&mut chunks.moved) {
+        lighting.rerank(chunks);
     }
-    chunks.changes = changes;
+    // Before the changes. An answer is right for the blocks before them, and is repaired like any
+    // other light. The other way round, a change in every tick would make every answer outdated.
     while let Ok(answer) = lighting.answers.1.try_recv() {
         lighting.finish(chunks, answer);
     }
 
     let mut arrived = std::mem::take(&mut chunks.arrived);
     for pos in arrived.drain(..) {
-        if chunks.get(pos).is_some_and(|c| c.stage < ColumnStage::Lit) {
-            lighting.request(pos);
+        // Itself, and those that it may be the last missing neighbour of. Some can have light, or
+        // a job at work, from another column in its place: it was dropped and may have come back
+        // with other blocks, or could not be generated before. When a world loads for the first
+        // time there are none of those.
+        for near in (0..9).map(|i| pos.offset(i % 3 - 1, i / 3 - 1)) {
+            if chunks.get(near).is_some() {
+                lighting.request(near);
+            }
         }
-        // It may be the last that one of them was waiting for.
-        let around = (0..9).map(|i| pos.offset(i % 3 - 1, i / 3 - 1));
-        lighting.ready.extend(around);
     }
     chunks.arrived = arrived;
+
+    let mut changes = std::mem::take(&mut chunks.changes);
+    lighting.change(chunks, &mut changes);
+    chunks.changes = changes;
+
     let mut ready = std::mem::take(&mut lighting.ready);
     for pos in ready.drain(..) {
         lighting.start(chunks, pos);
@@ -424,7 +501,7 @@ mod tests {
                 pitch: 0.0,
                 on_ground: true,
                 sneaking: false,
-                flying: false,
+                flying: true,
             };
             self.transport.send(ClientMsg::Move(input)).unwrap();
         }
@@ -508,6 +585,8 @@ mod tests {
             settle(&mut sim, &mut player);
             assert!(player.light.is_empty());
             check(&mut sim, &player, 13);
+            // Loading alone lights each column once.
+            assert_eq!(sim.world_mut().resource::<Lighting>().requests, 13);
 
             // A shaft into the tunnel, a way on into the next column's, a lamp on the border and a
             // roof over some of it: all in one tick.
@@ -565,17 +644,29 @@ mod tests {
             };
             let names = ["air", "air", "stone", "lantern", "glass", "ember"];
             let mut edits = 0;
-            for tick in 0..60 {
-                let x = 6 * tick;
+            let mut walk = |sim: &mut Sim, player: &mut Player, x: i32, count: u32| {
                 player.walk_to(f64::from(x));
-                for _ in 0..4 {
+                for _ in 0..count {
                     let pos =
                         BlockPos::new(x + random(200) - 100, 45 + random(22), random(200) - 100);
-                    edits += u32::from(set(&mut sim, pos, names[random(6) as usize]).is_some());
+                    edits += u32::from(set(sim, pos, names[random(6) as usize]).is_some());
                 }
                 sim.tick();
                 player.read();
                 std::thread::sleep(Duration::from_micros(300));
+            };
+            for tick in 0..60 {
+                let x = 6 * tick;
+                walk(&mut sim, &mut player, x, 4);
+                // On the near side of the last border.
+                let lantern = BlockPos::new(x - x % 32 - 1, ROCK + 1, 7);
+                set(&mut sim, lantern, "lantern");
+            }
+            settle(&mut sim, &mut player);
+            // Halfway back, columns that stayed all the time are next to some that were dropped
+            // and made again, without their lanterns.
+            for tick in (33..60).rev() {
+                walk(&mut sim, &mut player, 6 * tick, 0);
             }
             assert!(edits > 50, "only {edits} edits");
             settle(&mut sim, &mut player);
@@ -594,23 +685,9 @@ mod tests {
             let mut sim = sim_with(transport, Arc::clone(&jobs));
             let mut player = Player::join(&mut sim, 2);
             sim.tick();
-            let start = Instant::now();
-            while sim.is_busy() {
-                assert!(start.elapsed() < Duration::from_secs(30));
-                std::thread::yield_now();
-            }
+            finish_jobs(&sim);
             // All columns are made. The only worker is held up, so that light has to wait.
-            let hold = || {
-                let (open, gate) = crossbeam_channel::bounded::<()>(0);
-                let (sender, running) = crossbeam_channel::bounded(1);
-                jobs.spawn(jobs.kind("gate", 1), i64::MIN, move |_| {
-                    sender.send(()).unwrap();
-                    let _ = gate.recv();
-                });
-                running.recv().unwrap();
-                open
-            };
-            let gate = hold();
+            let gate = hold(&jobs);
             sim.tick();
             assert_eq!(sim.world_mut().resource::<Lighting>().count(), 13);
             for y in 53..=ROCK {
@@ -623,7 +700,7 @@ mod tests {
             check(&mut sim, &player, 13);
 
             // One column has to be lit again, and changes twice before that happens.
-            let gate = hold();
+            let gate = hold(&jobs);
             let column = ColumnPos::new(0, 0);
             let mut lighting = sim.world_mut().resource_mut::<Lighting>();
             lighting.request(column);
@@ -659,5 +736,179 @@ mod tests {
             settle(&mut sim, &mut player);
             check(&mut sim, &player, 13);
         }
+    }
+
+    /// Keeps the only worker of `jobs` from doing anything until the result is dropped.
+    fn hold(jobs: &JobPool) -> Sender<()> {
+        let (open, gate) = crossbeam_channel::bounded::<()>(0);
+        let (sender, running) = crossbeam_channel::bounded(1);
+        jobs.spawn(jobs.kind("gate", 1), i64::MIN, move |_| {
+            sender.send(()).unwrap();
+            let _ = gate.recv();
+        });
+        running.recv().unwrap();
+        open
+    }
+
+    /// Waits for the jobs, so that the next tick takes in everything.
+    fn finish_jobs(sim: &Sim) {
+        let start = Instant::now();
+        while sim.is_busy() {
+            assert!(start.elapsed() < Duration::from_secs(30));
+            std::thread::yield_now();
+        }
+    }
+
+    /// A lantern that flickers next to columns that are still loading, faster than they load or
+    /// not. Neither may keep them from being lit and sent.
+    #[test]
+    fn steady_edits_do_not_keep_a_column_from_getting_light() {
+        for transport in [TransportKind::Local, TransportKind::Serialized] {
+            // Whether each job sees a change while it waits.
+            for slow in [false, true] {
+                let jobs = Arc::new(JobPool::new(1).unwrap());
+                let mut sim = sim_with(transport, Arc::clone(&jobs));
+                let mut player = Player::join(&mut sim, 2);
+                let mut lit = false;
+                let mut flicker = |sim: &mut Sim, player: &mut Player| {
+                    lit = !lit;
+                    let name = if lit { "lantern" } else { "air" };
+                    set(sim, BlockPos::new(16, 64, 16), name);
+                    sim.tick();
+                    player.read();
+                };
+                for _ in 0..12 {
+                    let gate = slow.then(|| hold(&jobs));
+                    // Odd, so that rounds begin with a lantern and without one in turn.
+                    for _ in 0..3 {
+                        flicker(&mut sim, &mut player);
+                        if !slow {
+                            finish_jobs(&sim);
+                        }
+                    }
+                    drop(gate);
+                    finish_jobs(&sim);
+                }
+                assert_eq!(player.columns.len(), 13, "slow: {slow}");
+                if !slow {
+                    check(&mut sim, &player, 13);
+                }
+                settle(&mut sim, &mut player);
+                check(&mut sim, &player, 13);
+            }
+        }
+    }
+
+    /// A column is dropped with a lantern next to one that stays, and comes back without it.
+    #[test]
+    fn light_of_a_neighbour_that_came_back_different_is_gone() {
+        for transport in [TransportKind::Local, TransportKind::Serialized] {
+            let mut sim = sim(transport, 3);
+            let mut player = Player::join(&mut sim, 2);
+            settle(&mut sim, &mut player);
+            let lantern = BlockPos::new(-33, 64, 7);
+            let beside = BlockPos::new(-32, 64, 7);
+            set(&mut sim, lantern, "lantern");
+            settle(&mut sim, &mut player);
+            let light = |sim: &mut Sim| {
+                let chunks = sim.world_mut().resource::<Chunks>();
+                chunks.get(beside.column()).unwrap().light(beside).block()
+            };
+            assert_eq!(light(&mut sim), 14);
+
+            player.walk_to(4.0 * 32.0);
+            settle(&mut sim, &mut player);
+            let chunks = sim.world_mut().resource::<Chunks>();
+            assert!(chunks.get(lantern.column()).is_none());
+            assert_eq!(light(&mut sim), 14);
+            player.walk_to(0.0);
+            settle(&mut sim, &mut player);
+            assert_eq!(light(&mut sim), 0);
+            let columns = player.columns.len();
+            check(&mut sim, &player, columns);
+        }
+    }
+
+    /// While a column waits, its light can be wrong. An edit there must not carry any of that
+    /// into a neighbour, which nobody would light again.
+    #[test]
+    fn wrong_light_of_a_waiting_column_stays_there() {
+        let jobs = Arc::new(JobPool::new(1).unwrap());
+        let mut sim = sim_with(TransportKind::Local, Arc::clone(&jobs));
+        let mut player = Player::join(&mut sim, 2);
+        settle(&mut sim, &mut player);
+        // Reaches the last row of its column, but not the next column.
+        let lantern = BlockPos::new(16, ROCK + 1, 15);
+        set(&mut sim, lantern, "lantern");
+        settle(&mut sim, &mut player);
+
+        let gate = hold(&jobs);
+        let last = BlockPos::new(16, ROCK + 1, 0);
+        let section = (last.y - outcrop_types::MIN_Y) as usize / 32;
+        let mut chunks = sim.world_mut().resource_mut::<Chunks>();
+        let column = Arc::make_mut(chunks.get_mut(last.column()).unwrap());
+        Arc::make_mut(&mut column.light[section]).set(last.local(), Light::new(15, 2));
+        let mut lighting = sim.world_mut().resource_mut::<Lighting>();
+        lighting.request(last.column());
+        sim.tick();
+        set(&mut sim, lantern, "air");
+        sim.tick();
+        let chunks = sim.world_mut().resource::<Chunks>();
+        let beyond = BlockPos::new(16, ROCK + 1, -1);
+        let light = chunks.get(beyond.column()).unwrap().light(beyond);
+        assert_eq!(light, Light::FULL_SKY);
+        drop(gate);
+        settle(&mut sim, &mut player);
+        check(&mut sim, &player, 13);
+    }
+
+    /// The one at the start of the queue answers as a job does that panics.
+    #[test]
+    fn a_column_that_cannot_be_lit_is_sent_as_it_came_and_not_tried_again() {
+        let jobs = Arc::new(JobPool::new(1).unwrap());
+        let mut sim = sim_with(TransportKind::Local, Arc::clone(&jobs));
+        let mut player = Player::join(&mut sim, 2);
+        sim.tick();
+        finish_jobs(&sim);
+        let gate = hold(&jobs);
+        sim.tick();
+        let pos = ColumnPos::new(0, 0);
+        let lighting = sim.world_mut().resource::<Lighting>();
+        let request = lighting.waiting[&pos].unwrap().request;
+        let light = None;
+        let answer = Answer {
+            pos,
+            request,
+            light,
+        };
+        lighting.answers.0.send(answer).unwrap();
+        sim.tick();
+        assert_eq!(sim.world_mut().resource::<Lighting>().count(), 12);
+        drop(gate);
+        settle(&mut sim, &mut player);
+        assert_eq!(player.columns.len(), 13);
+        assert!(player.columns[&pos].light == Column::empty(pos).light);
+    }
+
+    #[test]
+    fn the_nearest_columns_are_lit_first_also_after_moving() {
+        let jobs = Arc::new(JobPool::new(1).unwrap());
+        let mut sim = sim_with(TransportKind::Local, Arc::clone(&jobs));
+        let mut player = Player::join(&mut sim, 5);
+        sim.tick();
+        finish_jobs(&sim);
+        let gate = hold(&jobs);
+        sim.tick();
+        player.walk_to(3.0 * 32.0);
+        sim.tick();
+        drop(gate);
+        finish_jobs(&sim);
+        let answers = &sim.world_mut().resource::<Lighting>().answers.1;
+        let here = ColumnPos::new(3, 0);
+        let order: Vec<_> = answers
+            .try_iter()
+            .map(|answer| answer.pos.distance_squared(here))
+            .collect();
+        assert!(order.len() > 60 && order.is_sorted(), "{order:?}");
     }
 }

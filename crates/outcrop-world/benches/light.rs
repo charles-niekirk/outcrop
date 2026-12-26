@@ -147,11 +147,10 @@ fn edits(c: &mut Criterion) {
         "torchlike",
     );
 
-    let top = BlockPos::new(16, MAX_Y - 1, 16);
     // From the top of the world to the bottom: one block wide, and as wide as light can get.
-    let shaft = |radius: i32| {
+    let shaft = |middle: i32, radius: i32| {
         island(move |BlockPos { x, y, z }| {
-            let inside = (x - 16).abs().max((z - 16).abs()) <= radius;
+            let inside = (x - middle).abs().max((z - middle).abs()) <= radius;
             if inside && y < MAX_Y - 1 && y > MIN_Y {
                 air
             } else {
@@ -159,14 +158,24 @@ fn edits(c: &mut Criterion) {
             }
         })
     };
-    edit(c, "narrow shaft", &shaft(0), top, "air");
-    edit(c, "shaft of 9 by 9", &shaft(4), top, "air");
-    edit(c, "hollow world", &shaft(15), top, "air");
+    let top = |middle| BlockPos::new(middle, MAX_Y - 1, middle);
+    edit(c, "narrow shaft", &shaft(16, 0), top(16), "air");
+    edit(c, "shaft of 9 by 9", &shaft(16, 4), top(16), "air");
+    edit(c, "hollow world", &shaft(16, 15), top(16), "air");
+    // The same on the corner of four columns, and so in four times as many sections.
+    edit(
+        c,
+        "shaft of 9 by 9 on a corner",
+        &shaft(0, 4),
+        top(0),
+        "air",
+    );
+    edit(c, "hollow world on a corner", &shaft(0, 15), top(0), "air");
     // Nothing to light.
     edit(
         c,
         "digging in the dark",
-        &shaft(0),
+        &shaft(16, 0),
         BlockPos::new(3, 20, 3),
         "air",
     );

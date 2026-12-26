@@ -25,3 +25,4 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - PR-601: frame p50 of the flythrough takes one of two values 10% apart between runs, which hides smaller changes (PR-110).
 - PR-602: `cargo xtask bench flythrough` has no memory number on Windows, so the memory budget fails there, and it has no CPU time of the main thread.
 - The camera uses the system's `sin_cos` (`outcrop-render/src/camera.rs`), so another libm could move a section across the edge of the view and change a counter of the small scene in CI (PR-110).
+- An edit that opens or closes a very large space lights it on the sim thread: up to 3.9 ms for a void of 31×31 over the full height, the largest there can be (`LightUpdater`, PR-201). A flood over some number of voxels could go to a job and arrive a tick later.

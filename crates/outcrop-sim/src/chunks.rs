@@ -25,6 +25,9 @@ pub(crate) struct Chunks {
     /// Blocks that changed since light was last brought up to date. See [`Self::set_block`].
     pub changes: Vec<BlockChange>,
     tickets: Vec<Ticket>,
+    /// Whether the tickets, and with them the [ranks](Self::rank), are new since light was last
+    /// brought up to date.
+    pub moved: bool,
     loader: Loader,
     /// Reused by [`update_tickets`].
     new_tickets: Vec<Ticket>,
@@ -122,6 +125,7 @@ impl Chunks {
             left: Vec::new(),
             changes: Vec::new(),
             tickets: Vec::new(),
+            moved: false,
             loader: Loader {
                 kind: generate_kind(&jobs),
                 jobs,
@@ -222,6 +226,7 @@ pub(crate) fn update_tickets(mut chunks: ResMut<Chunks>, views: Query<&View>) {
         new_tickets,
         ranks,
         left,
+        moved,
         ..
     } = &mut *chunks;
     new_tickets.clear();
@@ -230,6 +235,7 @@ pub(crate) fn update_tickets(mut chunks: ResMut<Chunks>, views: Query<&View>) {
         return;
     }
     std::mem::swap(tickets, new_tickets);
+    *moved = true;
 
     // The margin keeps a player who walks to and fro across a border from loading the same
     // columns again and again.

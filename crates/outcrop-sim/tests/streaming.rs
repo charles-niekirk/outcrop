@@ -180,8 +180,9 @@ fn a_client_that_never_reads_costs_little_and_can_catch_up() {
             client.move_to_column(START.offset(step, 0));
             sim.tick();
             let (loaded, loading) = sim.columns();
-            // Those that get their light are in both.
-            assert!(loaded <= limit && loading <= limit);
+            // Those that are being lit are in both.
+            let lighting = sim.lighting();
+            assert!(lighting <= loaded && loaded + loading - lighting <= limit);
         }
         // What waits in the channel is the welcome and at most two ticks' worth of columns, and
         // each of those is taken back at most once.

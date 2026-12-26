@@ -81,6 +81,7 @@ proptest! {
         let mut updater = LightUpdater::default();
         let mut changed = vec![];
         for (edits, together, backwards) in batches {
+            let single = edits.len() == 1;
             let before = island.clone();
             let mut changes = vec![];
             for ((x, y, z), name) in edits {
@@ -99,7 +100,8 @@ proptest! {
             update(&mut island, &mut updater, &changes);
             island.check(bottom);
 
-            // Every section that differs was named, and each once.
+            // Every section that differs was named, and each once. After several edits there may be
+            // some that changed and changed back.
             changed.clear();
             updater.take_changed(&mut changed);
             let count = changed.len();
@@ -107,9 +109,10 @@ proptest! {
             prop_assert_eq!(changed.len(), count);
             for (&pos, column) in &island.0 {
                 for (i, light) in column.light.iter().enumerate() {
-                    if *light != before.0[&pos].light[i] {
-                        prop_assert!(changed.contains(&pos.section(i)));
-                    }
+                    let differs = *light != before.0[&pos].light[i];
+                    let named = changed.contains(&pos.section(i));
+                    prop_assert!(named || !differs);
+                    prop_assert!(!single || named == differs);
                 }
             }
         }
@@ -282,4 +285,26 @@ fn unknown_blocks_and_impossible_light_do_no_harm() {
             );
         }
     }
+}
+
+/// Two lanterns that reach the next column equally far. Without one of them nothing changes there,
+/// though its light has to be taken away before that is known.
+#[test]
+fn light_that_comes_back_as_it_was_is_no_change() {
+    let mut island = Island::new(square(), 6);
+    let y = MIN_Y + 6 * SECTION_SIZE + 16;
+    let [near, far] = [BlockPos::new(-1, y + 1, -16), BlockPos::new(-2, y, -16)];
+    island.set(near, state("lantern"));
+    island.set(far, state("lantern"));
+    island.light_all();
+    let before = island.clone();
+    let old = island.set(far, state("air"));
+    let mut updater = LightUpdater::default();
+    update(&mut island, &mut updater, &[(far, [old, state("air")])]);
+    island.check(MIN_Y + 6 * SECTION_SIZE);
+    let mut changed = vec![];
+    updater.take_changed(&mut changed);
+    assert_eq!(changed, [far.section()]);
+    let next = ColumnPos::new(0, -1);
+    assert_eq!(island.0[&next].light, before.0[&next].light);
 }

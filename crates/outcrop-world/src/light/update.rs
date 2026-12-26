@@ -35,8 +35,6 @@ pub struct LightUpdater {
     /// Voxels that lost their light, and how much they had.
     lower: Vec<(Key, u8)>,
     changed: Vec<SectionPos>,
-    /// Stands in for light that is being worked on.
-    dark: Arc<LightSection>,
 }
 
 const LEVELS: usize = Light::MAX as usize + 1;
@@ -48,7 +46,8 @@ enum Slot {
     /// Not loaded or not lit.
     Missing,
     Read(Arc<Section>, Arc<LightSection>),
-    Written(Arc<Section>, LightSection),
+    /// With the light that the world still has.
+    Written(Arc<Section>, LightSection, Arc<LightSection>),
 }
 
 /// A voxel in the window: `y << 14 | z << 7 | x`, counted from the window's lowest corner.
@@ -96,7 +95,6 @@ impl Default for LightUpdater {
             raise: Default::default(),
             lower: Vec::new(),
             changed: Vec::new(),
-            dark: Arc::default(),
         }
     }
 }
@@ -201,7 +199,7 @@ impl<W: LightWorld> Work<'_, W> {
     fn level<const SKY: bool>(&mut self, key: Key) -> Option<u8> {
         let light = match self.slot(key) {
             Slot::Read(_, light) => light.get(local(key)),
-            Slot::Written(_, light) => light.get(local(key)),
+            Slot::Written(_, light, _) => light.get(local(key)),
             Slot::Unknown | Slot::Missing => return None,
         };
         Some(if SKY { light.sky() } else { light.block() })
@@ -218,7 +216,7 @@ impl<W: LightWorld> Work<'_, W> {
         if inside {
             let light = match &self.updater.window[slot_of(key)] {
                 Slot::Read(_, light) => light.as_dense(),
-                Slot::Written(_, light) => light.as_dense(),
+                Slot::Written(_, light, _) => light.as_dense(),
                 Slot::Unknown | Slot::Missing => None,
             };
             if let Some(light) = light {
@@ -236,7 +234,7 @@ impl<W: LightWorld> Work<'_, W> {
     #[inline]
     fn block(&mut self, key: Key) -> (u8, u8) {
         let state = match self.slot(key) {
-            Slot::Read(section, _) | Slot::Written(section, _) => section.get(local(key)),
+            Slot::Read(section, _) | Slot::Written(section, ..) => section.get(local(key)),
             Slot::Unknown | Slot::Missing => BlockState::AIR,
         };
         let props = self.blocks.props(state);
@@ -249,7 +247,7 @@ impl<W: LightWorld> Work<'_, W> {
         if matches!(self.updater.window[index], Slot::Read(..)) {
             self.start_writing(index);
         }
-        if let Slot::Written(_, light) = &mut self.updater.window[index] {
+        if let Slot::Written(_, light, _) = &mut self.updater.window[index] {
             let at = local(key);
             let old = light.get(at);
             let new = if SKY {
@@ -261,30 +259,28 @@ impl<W: LightWorld> Work<'_, W> {
         }
     }
 
-    /// Takes the light out of the world, so that it is only copied if someone else has it too.
     #[cold]
     fn start_writing(&mut self, index: usize) {
-        let pos = self.section_pos(index);
         let slot = std::mem::replace(&mut self.updater.window[index], Slot::Missing);
-        let Slot::Read(section, shared) = slot else {
-            return;
-        };
-        if let Some(column) = self.world.column_mut(pos.column()) {
-            column.light[index / 9] = Arc::clone(&self.updater.dark);
+        if let Slot::Read(section, light) = slot {
+            self.updater.window[index] = Slot::Written(section, (*light).clone(), light);
         }
-        self.updater.window[index] = Slot::Written(section, Arc::unwrap_or_clone(shared));
     }
 
-    /// Puts the light back.
+    /// Gives the world its new light. Often some was taken away and came back from elsewhere just
+    /// as it was. That costs clients nothing.
     fn finish(self) {
         while let Some(index) = self.updater.known.pop() {
             let index = usize::from(index);
             let pos = self.section_pos(index);
             let slot = std::mem::replace(&mut self.updater.window[index], Slot::Unknown);
-            if let Slot::Written(_, mut light) = slot
+            let Slot::Written(_, mut light, old) = slot else {
+                continue;
+            };
+            light.compact();
+            if light != *old
                 && let Some(column) = self.world.column_mut(pos.column())
             {
-                light.compact();
                 column.light[index / 9] = Arc::new(light);
                 self.updater.changed.push(pos);
             }

@@ -136,7 +136,12 @@ impl Sim {
     /// lit is in memory already and counts in both.
     pub fn columns(&self) -> (usize, usize) {
         let (loaded, loading) = self.world.resource::<Chunks>().counts();
-        (loaded, loading + self.world.resource::<Lighting>().count())
+        (loaded, loading + self.lighting())
+    }
+
+    /// How many columns are being lit.
+    pub fn lighting(&self) -> usize {
+        self.world.resource::<Lighting>().count()
     }
 
     /// Whether jobs of this server are waiting or running. Once they are not, the next tick takes
