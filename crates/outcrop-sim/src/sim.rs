@@ -12,6 +12,7 @@ use outcrop_types::{BlockPos, Error, GameMode, Result, SEA_LEVEL, WorldTime};
 
 use crate::chunks::{Chunks, generate_kind};
 use crate::clock::{TickStats, TickTimes};
+use crate::light::Lighting;
 use crate::persistence::{Storage, WorldInfo};
 use crate::server::ServerConfig;
 use crate::session::{Client, LastPlayer, Player};
@@ -41,8 +42,7 @@ impl Sim {
     pub(crate) fn open(config: ServerConfig, wait: impl WaitForSpawn) -> Result<Option<Self>> {
         let ServerConfig {
             seed,
-            // No system needs block properties yet: light (PR-201) will be the first.
-            content: _,
+            content,
             generator,
             store,
             jobs,
@@ -93,7 +93,8 @@ impl Sim {
         let mut world = World::new();
         world.insert_resource(WorldInfo(meta));
         world.insert_resource(LastPlayer::default());
-        world.insert_resource(Chunks::new(jobs, generator));
+        world.insert_resource(Chunks::new(Arc::clone(&jobs), generator));
+        world.insert_resource(Lighting::new(jobs, content));
         Ok(Some(Self {
             world,
             schedule: schedule::build(),
@@ -131,9 +132,23 @@ impl Sim {
         players.iter(&self.world).count()
     }
 
-    /// How many columns are in memory, and how many are being made.
+    /// How many columns are in memory, and how many are being made or lit. A column that is being
+    /// lit is in memory already and counts in both.
     pub fn columns(&self) -> (usize, usize) {
-        self.world.resource::<Chunks>().counts()
+        let (loaded, loading) = self.world.resource::<Chunks>().counts();
+        (loaded, loading + self.world.resource::<Lighting>().count())
+    }
+
+    /// Whether jobs of this server are waiting or running. Once they are not, the next tick takes
+    /// in everything that was asked for up to the last one. For those who drive a `Sim` by hand
+    /// and need every run to be the same: any new kind of job of the server belongs in here.
+    pub fn is_busy(&self) -> bool {
+        self.world.resource::<Chunks>().is_busy() || self.world.resource::<Lighting>().is_busy()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn world_mut(&mut self) -> &mut World {
+        &mut self.world
     }
 
     /// Says goodbye to the clients, saves, and waits until everything is written.

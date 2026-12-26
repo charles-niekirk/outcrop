@@ -16,7 +16,7 @@ use outcrop_protocol::{
 };
 use outcrop_sim::{ServerConfig, Sim, TransportKind};
 use outcrop_types::{BlockPos, BlockState, ColumnPos, Error};
-use outcrop_world::{Column, ColumnStage};
+use outcrop_world::{Column, ColumnStage, light_column};
 
 pub const BOTH: [TransportKind; 2] = [TransportKind::Local, TransportKind::Serialized];
 
@@ -240,6 +240,24 @@ pub fn settle(sim: &mut Sim, client: &mut TestClient) {
         assert!(start.elapsed() < LONG, "still loading {loading} columns");
         std::thread::yield_now();
     }
+}
+
+/// The column as a client should get it: lit from what the generator gives for the 9 around it.
+pub fn lit(generator: &impl ColumnGenerator, pos: ColumnPos) -> Column {
+    let around: [Column; 9] =
+        std::array::from_fn(|i| generator.generate(pos.offset(i as i32 % 3 - 1, i as i32 / 3 - 1)));
+    let mut column = around[4].clone();
+    column.light = light_column(&around.each_ref(), &content().blocks);
+    column.stage = ColumnStage::Lit;
+    column
+}
+
+/// The columns that the server needs for [`circle`]: light takes the neighbours as well.
+pub fn with_neighbours(columns: impl IntoIterator<Item = ColumnPos>) -> Vec<ColumnPos> {
+    let around = |pos: ColumnPos| (0..9).map(move |i| pos.offset(i % 3 - 1, i / 3 - 1));
+    let mut all = sorted(columns.into_iter().flat_map(around));
+    all.dedup();
+    all
 }
 
 /// The columns within a distance, sorted, found without the server's help.

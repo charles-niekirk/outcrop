@@ -76,6 +76,13 @@ impl LightSection {
         Self(Repr::Uniform(light))
     }
 
+    /// Takes light in [`LocalPos`] order. Collapses to uniform when possible.
+    pub(crate) fn from_lights(lights: &[Light; SECTION_VOLUME]) -> Self {
+        let mut section = Self(Repr::Dense(lights.iter().map(|light| light.0).collect()));
+        section.compact();
+        section
+    }
+
     #[inline]
     pub fn get(&self, pos: LocalPos) -> Light {
         match &self.0 {
@@ -84,6 +91,7 @@ impl LightSection {
         }
     }
 
+    #[inline]
     pub fn set(&mut self, pos: LocalPos, light: Light) {
         match &mut self.0 {
             Repr::Uniform(old) if *old == light => {}
@@ -104,6 +112,15 @@ impl LightSection {
         }
     }
 
+    /// The bytes of [`Light`] in [`LocalPos`] order, if the section is not uniform.
+    #[inline]
+    pub(crate) fn as_dense(&self) -> Option<&[u8; SECTION_VOLUME]> {
+        match &self.0 {
+            Repr::Uniform(_) => None,
+            Repr::Dense(values) => values.first_chunk(),
+        }
+    }
+
     /// Unpacks all values in [`LocalPos`] order.
     pub fn copy_to(&self, out: &mut [Light; SECTION_VOLUME]) {
         match &self.0 {
@@ -119,7 +136,9 @@ impl LightSection {
     pub fn compact(&mut self) {
         if let Repr::Dense(values) = &self.0 {
             let first = values[0];
-            if values.iter().all(|&v| v == first) {
+            // Without an exit inside a block, so that many are compared at a time.
+            let same = |block: &[u8]| block.iter().fold(true, |same, &v| same & (v == first));
+            if values.chunks(256).all(same) {
                 self.0 = Repr::Uniform(Light(first));
             }
         }

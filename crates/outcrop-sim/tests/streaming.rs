@@ -4,12 +4,14 @@ mod common;
 
 use std::sync::Arc;
 
-use common::{BOTH, Markers, TestClient, circle, config, settle, sim, sorted};
+use common::{
+    BOTH, Markers, TestClient, circle, config, lit, settle, sim, sorted, with_neighbours,
+};
 use glam::DVec3;
 use outcrop_protocol::{ClientMsg, ColumnGenerator, PROTOCOL_VERSION, ServerMsg};
 use outcrop_sim::{COLUMNS_PER_TICK, MAX_VIEW_DISTANCE, Sim, TransportKind, UNLOAD_MARGIN};
 use outcrop_types::{BlockPos, ColumnPos, GameMode, PlayerId};
-use outcrop_world::{Column, ColumnStage};
+use outcrop_world::Column;
 
 /// Where [`Markers`] lets players start.
 const START: ColumnPos = ColumnPos::new(-2, 0);
@@ -37,9 +39,7 @@ fn a_client_gets_the_columns_around_it_and_new_ones_when_it_moves() {
         assert_eq!(sorted(client.columns.keys().copied()), circle(START, 6));
         assert!(client.unloaded.is_empty());
         for (&pos, column) in &client.columns {
-            let mut expected = Markers::column(pos);
-            expected.stage = ColumnStage::Lit;
-            assert_eq!(**column, expected);
+            assert_eq!(**column, lit(&Markers, pos));
         }
 
         // Far enough to lose some columns, near enough to keep others.
@@ -56,15 +56,18 @@ fn a_client_gets_the_columns_around_it_and_new_ones_when_it_moves() {
         let mut new = circle(there, 6);
         new.retain(|pos| !stay.contains(pos));
         assert_eq!(sorted(client.loaded.iter().copied()), new);
-        // The server keeps no more than the client.
-        assert_eq!(sim.columns(), (client.columns.len(), 0));
+        // The server keeps no more than the client, and their neighbours.
+        let all = with_neighbours(circle(START, 6).into_iter().chain(circle(there, 6)));
+        let mut near = with_neighbours(kept);
+        near.retain(|pos| all.contains(pos));
+        assert_eq!(sim.columns(), (near.len(), 0));
 
         // Nothing is left of the first place after a long jump.
         let far = ColumnPos::new(-5000, 7000);
         client.move_to_column(far);
         settle(&mut sim, &mut client);
         assert_eq!(sorted(client.columns.keys().copied()), circle(far, 6));
-        assert_eq!(sim.columns(), (client.columns.len(), 0));
+        assert_eq!(sim.columns(), (with_neighbours(circle(far, 6)).len(), 0));
     }
 }
 
@@ -113,7 +116,8 @@ fn columns_come_nearest_first_and_a_few_per_tick() {
         drop(first);
         settle(&mut sim, &mut second);
         assert!(second.unloaded.is_empty());
-        assert_eq!(sim.columns().0, second.columns.len());
+        let needed = with_neighbours(second.columns.keys().copied());
+        assert_eq!(sim.columns().0, needed.len());
     }
 }
 
@@ -171,12 +175,13 @@ fn a_client_that_never_reads_costs_little_and_can_catch_up() {
     for transport in BOTH {
         let mut sim = sim(transport);
         let mut client = TestClient::join(&mut sim, 6);
-        let limit = circle(START, 6 + UNLOAD_MARGIN).len();
+        let limit = with_neighbours(circle(START, 6 + UNLOAD_MARGIN)).len();
         for step in 0..1000 {
             client.move_to_column(START.offset(step, 0));
             sim.tick();
             let (loaded, loading) = sim.columns();
-            assert!(loaded + loading <= limit);
+            // Those that get their light are in both.
+            assert!(loaded <= limit && loading <= limit);
         }
         // What waits in the channel is the welcome and at most two ticks' worth of columns, and
         // each of those is taken back at most once.
@@ -218,7 +223,8 @@ fn players_share_the_columns_where_their_circles_meet() {
         let all = both.len();
         both.dedup();
         assert!(both.len() < all, "the circles do not meet");
-        assert_eq!(sim.columns(), (both.len(), 0));
+        let needed = with_neighbours(both);
+        assert_eq!(sim.columns(), (needed.len(), 0));
 
         let far = START.offset(0, 300);
         leaves.move_to_column(far);
@@ -228,9 +234,10 @@ fn players_share_the_columns_where_their_circles_meet() {
         assert_eq!(sorted(stays.columns.keys().copied()), circle(START, 5));
         assert!(stays.unloaded.is_empty());
         // What only the player who left had seen is gone, up to the margin around the other.
-        let mut kept = circle(START, 5 + UNLOAD_MARGIN);
-        kept.retain(|pos| both.contains(pos));
-        assert_eq!(sim.columns(), (kept.len() + leaves.columns.len(), 0));
+        let mut kept = with_neighbours(circle(START, 5 + UNLOAD_MARGIN));
+        kept.retain(|pos| needed.contains(pos));
+        let there = with_neighbours(leaves.columns.keys().copied());
+        assert_eq!(sim.columns(), (kept.len() + there.len(), 0));
     }
 }
 

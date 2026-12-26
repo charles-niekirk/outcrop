@@ -2,7 +2,7 @@
 
 use bevy_ecs::prelude::*;
 use outcrop_protocol::{ClientMsg, ServerMsg};
-use outcrop_types::{BlockPos, ColumnPos};
+use outcrop_types::{BlockPos, ColumnPos, SectionPos};
 use outcrop_world::ColumnStage;
 use rustc_hash::FxHashSet;
 
@@ -41,6 +41,8 @@ pub(crate) struct View {
     missing: Vec<ColumnPos>,
     /// Sent, but now too far away.
     leaving: Vec<ColumnPos>,
+    /// Sections of columns it has whose light has changed since. Kept by [`crate::light::send`].
+    pub stale_light: Vec<SectionPos>,
 }
 
 impl View {
@@ -51,7 +53,13 @@ impl View {
             sent: FxHashSet::default(),
             missing: Vec::new(),
             leaving: Vec::new(),
+            stale_light: Vec::new(),
         }
+    }
+
+    /// Whether the client has the column.
+    pub fn has(&self, pos: ColumnPos) -> bool {
+        self.sent.contains(&pos)
     }
 
     pub fn ticket(&self) -> Option<Ticket> {

@@ -12,14 +12,15 @@ On the reference machine (M4 Pro, 24 GB), 2560×1440, view radius 16 sections, f
 | --- | --- | --- |
 | Frame time in the scripted flythrough | p50 at most 8.3 ms, p99 at most 12.5 ms | |
 | Main-thread CPU per frame | at most 3 ms | |
-| Meshing one section, with AO and light | at most 200 µs median | Yes: light does not vary, see below |
-| Full column: generate, features, light | at most 8 ms median on one core | Yes: no features, and no light is computed |
+| Meshing one section, with AO and light | at most 200 µs median | |
+| Full column: generate, features, light | at most 8 ms median on one core | Yes: no features |
 | New world to full view distance | at most 5 s | |
 | Tick with 200 mobs | p99 at most 10 ms | |
 | Block edit to visible | at most 2 frames | |
 | Process memory | at most 1.5 GB | |
 
-Until PR-201 there is no light engine: every column has full sky light everywhere.
+Results saved before PR-201 are from a game without a light engine, where every column had full
+sky light everywhere.
 
 **For the owner to decide: what the 3 ms of main-thread CPU means.** It can be read as the time
 the main thread takes (wall time) or as the time it runs on a processor (CPU time). Both are
@@ -66,9 +67,10 @@ count the same in every frame; `every_frame_digest` shows that they did.
 | `memory_gb` | macOS: the peak physical footprint of the process that flies, from `/usr/bin/time -l`, which includes GPU memory. Linux: peak resident size (`VmHWM`). Windows: not measured, so the budget fails there. |
 | `full_view_s` | From `Game::open` until everything in view is on the screen. |
 | `mesh_section_median_us` | Sections with faces around the end of the flight, one at a time on one thread. |
-| `column_median_ms` | The columns next to where the flight was, one at a time. No features, and no light is computed. |
+| `column_median_ms` | The columns next to where the flight was, one at a time: generating and lighting. No features yet. |
+| `light_column_*_ms` | Of that, the light. |
 | `allocations_*` | Allocations of the main thread inside `Game::frame`, wgpu's own included. `still` is with nothing new to show. |
-| `quad_ratio_ao_only` | Quads with AO and light over quads without, on every surrounded column that the flight saw. **AO only: light is uniform until PR-201**, so the number says nothing about what light costs, which is what [ADR 0003](adr/0003-light-in-quads.md)'s limit of 2.5 and its fallback are about. `terrain_quads_with_light_only` equals `terrain_quads_without` for that reason. No trees until PR-303. |
+| `quad_ratio` | Quads with AO and light over quads without, on every surrounded column that the flight saw. This is what the limit of 2.5 in [ADR 0003](adr/0003-light-in-quads.md) is about. No trees until PR-303. `quad_ratio_ao_only` and `quad_ratio_light_only` are the same with one of the two. In results from before PR-201, `quad_ratio_ao_only` is all there is. |
 | `live_*` | What the game that was timed had drawn. It should be close to the stepped game's counts: a world that falls behind would only look faster. |
 
 The longest frames are listed with the part of the frame they spent their time in.
