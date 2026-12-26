@@ -28,3 +28,4 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - The camera uses the system's `sin_cos` (`outcrop-render/src/camera.rs`), so another libm could move a section across the edge of the view and change a counter of the small scene in CI (PR-110).
 - PR-208: cave culling lets the walk leave the camera's section through every face (`outcrop-render/src/terrain/cull.rs`). Flooding from the eye's block would hide more when the eye is in a small cave.
 - On the M4, two renders of the same frame can differ by 1 in one channel of a pixel. A test that compares frames exactly has to redraw before it calls that a difference (`outcrop-client/tests/culling.rs`, PR-208).
+- PR-208 (for PR-601): on the flythrough the visibility walk adds 0.3 to 0.5 ms of main-thread CPU per frame and, without caves, saves 0.4% of draws. Measure again after PR-302; if it matters, make the walk cheaper or move it off the main thread.
