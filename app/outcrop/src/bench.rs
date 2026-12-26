@@ -57,7 +57,7 @@ const SIZE: (u32, u32) = (2560, 1440);
 const RATE: u32 = 120;
 const FRAME: Duration = Duration::from_nanos(1_000_000_000 / RATE as u64);
 /// The height at which the flight starts.
-const HEIGHT: f64 = 180.0;
+const HEIGHT: f64 = 200.0;
 /// Waiting this long for the world is a failure.
 const PATIENCE: Duration = Duration::from_secs(60);
 const STILL_FRAMES: usize = 2 * RATE as usize;
@@ -156,14 +156,16 @@ const fn leg(seconds: u32, yaw: f32, turn: f32, pitch: f32, climb: f32, sprint: 
     }
 }
 
-/// 40 s: out to the northwest over a bay, down, once round at walking pace, east and up, and back
-/// south looking down. Changing it makes earlier results incomparable.
+/// 40 s with seed 1: along the coast to the mountains in the west, up between the peaks, once
+/// round at walking pace, south and down over the lowlands, and east looking down. Sea, rock and
+/// plain are all in it, and the camera stays above the ground. Changing it makes earlier results
+/// incomparable.
 const PATH: [Leg; 5] = [
-    leg(12, -36.0, 0.0, -6.0, 0.0, true),
-    leg(6, 30.0, 0.0, -15.0, -0.1, true),
-    leg(4, 30.0, 90.0, -8.0, 0.0, false),
-    leg(10, 90.0, 0.0, 0.0, 0.1, true),
-    leg(8, 150.0, 0.0, -30.0, 0.0, true),
+    leg(11, -65.0, 0.0, -10.0, 0.0, true),
+    leg(7, -60.0, 0.0, -15.0, 0.1, true),
+    leg(4, -60.0, 90.0, -12.0, 0.0, false),
+    leg(10, 180.0, 0.0, -8.0, -0.1, true),
+    leg(8, 100.0, 0.0, -25.0, 0.0, true),
 ];
 
 /// The game, its picture and the actions of whoever flies.

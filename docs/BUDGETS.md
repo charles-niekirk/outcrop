@@ -41,9 +41,9 @@ starts with the load of the machine and warns when a build is running.
 ## What the flythrough does
 
 Seed 1, view distance 16, 2560×1440 off screen, no window. First the time from a new world until
-everything in view is there. Then 40 s of flight, 4,800 frames: northwest over a bay, down, once
-round at walking pace, east and up, and back south looking down (`PATH` in
-`app/outcrop/src/bench.rs`).
+everything in view is there. Then 40 s of flight, 4,800 frames: along a coast to the mountains,
+up between the peaks, once round at walking pace, south and down over the lowlands, and east
+looking down (`PATH` in `app/outcrop/src/bench.rs`).
 
 It runs twice, in two processes. **Times** come from a live game, paced to 120 frames a second.
 **Counts** come from a stepped game, where server, workers and frames take turns, so two runs
