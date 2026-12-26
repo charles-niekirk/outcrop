@@ -26,13 +26,10 @@ the main thread takes (wall time) or as the time it runs on a processor (CPU tim
 reported. Until that is decided the budget is judged by wall time, the stricter of the two.
 
 The first results, measured at the end of Phase 1, are in `benches/results/` (`phase-1`,
-`phase-1-second` for the run right after it, and `phase-1-tick`). Main-thread CPU per frame was
-missed: the longest frame took 6.7 and 7.2 ms, and 7 frames of 4,800 took more than 3 ms.
-
-The first results, measured at the end of Phase 1, are in `benches/results/` (`phase-1`,
 `phase-1-second` for the run right after it, and `phase-1-tick`). Main-thread time per frame was
 missed: the longest frame took 5.9 and 3.9 ms of wall time (1.8 ms of CPU time at most), and 3 and
-2 frames of 4,800 took more than 3 ms.
+2 frames of 4,800 took more than 3 ms. Two later runs of the same code gave 5.5 and 6.4 ms, with 2
+and 7 such frames and at most 1.9 ms of CPU time.
 
 ## Commands
 

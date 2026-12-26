@@ -2,7 +2,7 @@
 
 A block sandbox built for speed, in Rust on [wgpu](https://wgpu.rs). Endless procedural terrain, block and sky light, caves, survival and creative play, for macOS, Windows and Linux.
 
-> **Status:** just started. The program opens a window with a test pattern. The [roadmap](docs/plan/ROADMAP.md) shows what comes next.
+> **Status:** early. You can fly through an endless textured world, but not touch it yet. The [roadmap](docs/plan/ROADMAP.md) shows what comes next.
 
 ## Build
 
@@ -11,6 +11,8 @@ You need Rust 1.95 or newer.
 ```bash
 cargo run --release -p outcrop
 ```
+
+Click the window to look around with the mouse, and press Escape to let go of it. W, A, S and D or the arrow keys fly, Space or E rises, left Ctrl or Q sinks, and Shift is faster. O shows or hides the numbers.
 
 On Ubuntu or Debian, install these first:
 
