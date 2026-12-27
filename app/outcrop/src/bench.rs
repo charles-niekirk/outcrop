@@ -35,6 +35,7 @@ use outcrop_worldgen::TerrainGenerator;
 use crate::{
     game::{FrameReport, Game, Setup},
     host::Timing,
+    script::NOON,
 };
 use format::{FORMAT, Record};
 
@@ -213,6 +214,8 @@ impl<'a> Run<'a> {
     ) -> Result<Self> {
         let mut setup = Setup::new(packs.to_vec(), SEED, ViewDistance::new(view))?;
         setup.timing = timing;
+        // By day, as before there was a sky.
+        setup.start_time = Some(NOON);
         Ok(Self {
             gpu,
             target: Offscreen::new(gpu, size.0, size.1),

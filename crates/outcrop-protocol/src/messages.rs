@@ -56,6 +56,9 @@ pub enum ClientMsg {
     RequestGameMode(GameMode),
     /// The player leaves. The server saves and stops sending.
     Goodbye,
+    /// Jumps to this time of the world, for debugging and scripts. The server allows it in
+    /// creative mode and answers with [`ServerMsg::TimeSet`] either way.
+    SetTime(WorldTime),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -102,4 +105,7 @@ pub enum ServerMsg {
     },
     /// Sent after [`Welcome`](Self::Welcome) to a player who was flying when the world was left.
     SetFlying(bool),
+    /// The time is now this, after someone asked for [`ClientMsg::SetTime`]. Unlike
+    /// [`Time`](Self::Time), a client takes it over at once.
+    TimeSet(WorldTime),
 }

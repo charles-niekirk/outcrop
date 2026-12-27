@@ -4,7 +4,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use smallvec::SmallVec;
 
-use crate::{Camera, pass::MAX_TIMED_PASSES};
+use crate::{Camera, SkyInput, pass::MAX_TIMED_PASSES, sky::Atmosphere};
 
 /// Everything the renderer needs to know about one frame.
 #[derive(Clone, Copy, Debug)]
@@ -13,23 +13,28 @@ pub struct FrameInput<'a> {
     /// Fraction of the day as in `WorldTime::day_fraction`: 0.0 sunrise, 0.25 noon.
     pub time_of_day: f32,
     pub fog: Fog,
+    /// With a [`Sky`](crate::Sky) pass, what it shows. Fog then takes the colours of the sky,
+    /// and [`Fog::colour`] is not used.
+    pub sky: Option<SkyInput>,
     /// Shows the developer overlay. Ignored without the `debug-ui` feature.
     pub overlay: Option<OverlayInput<'a>>,
 }
 
 impl FrameInput<'_> {
-    /// Noon, without fog or overlay.
+    /// Noon, without sky, fog or overlay.
     pub fn new(camera: Camera) -> Self {
         Self {
             camera,
             time_of_day: 0.25,
             fog: Fog::default(),
+            sky: None,
             overlay: None,
         }
     }
 }
 
-/// Fades distant geometry into one colour, which is also the background.
+/// Fades distant geometry into one colour, which is also the background; or, with
+/// [`FrameInput::sky`], into the sky.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Fog {
     /// Linear RGB.
@@ -101,21 +106,46 @@ pub(crate) struct FrameUniform {
     time_of_day: f32,
     camera_fraction: [f32; 3],
     fog_start: f32,
-    fog_colour: [f32; 3],
+    pub(crate) fog_colour: [f32; 3],
     fog_end: f32,
+    sky_zenith: [f32; 3],
+    daylight: f32,
+    sky_glow: [f32; 3],
+    glow_strength: f32,
+    sky_light: [f32; 3],
+    _pad0: u32,
+    glow_towards: [f32; 2],
+    _pad1: [u32; 2],
 }
 
 impl FrameUniform {
     pub(crate) fn new(input: &FrameInput<'_>) -> Self {
         let block = input.camera.block();
+        let atmosphere = Atmosphere::at(input.time_of_day);
+        // Without a sky, one colour all over.
+        let (horizon, zenith, glow_strength) = match input.sky {
+            Some(_) => (
+                atmosphere.horizon,
+                atmosphere.zenith,
+                atmosphere.glow_strength,
+            ),
+            None => (input.fog.colour, input.fog.colour, 0.0),
+        };
         Self {
             view_projection: input.camera.view_projection().to_cols_array_2d(),
             camera_block: [block.x, block.y, block.z],
             time_of_day: input.time_of_day,
             camera_fraction: input.camera.fraction().to_array(),
             fog_start: input.fog.start,
-            fog_colour: input.fog.colour.to_array(),
+            fog_colour: horizon.to_array(),
             fog_end: input.fog.end,
+            sky_zenith: zenith.to_array(),
+            daylight: atmosphere.daylight,
+            sky_glow: atmosphere.glow.to_array(),
+            glow_strength,
+            sky_light: atmosphere.sky_light.to_array(),
+            glow_towards: atmosphere.glow_towards.to_array(),
+            ..Zeroable::zeroed()
         }
     }
 }
@@ -173,6 +203,12 @@ mod tests {
             fog_start,
             fog_colour,
             fog_end,
+            sky_zenith,
+            daylight,
+            sky_glow,
+            glow_strength,
+            sky_light,
+            glow_towards,
         );
         assert_eq!(layout::wgsl(FRAME_WGSL, "Frame"), rust);
     }
