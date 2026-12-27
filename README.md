@@ -12,7 +12,7 @@ You need Rust 1.95 or newer.
 cargo run --release -p outcrop
 ```
 
-Click the window to look around with the mouse, and press Escape to let go of it. W, A, S and D or the arrow keys fly, Space or E rises, left Ctrl or Q sinks, and Shift is faster. O shows or hides the numbers.
+Click the window to look around with the mouse, and press Escape to let go of it. You start on foot: W, A, S and D or the arrow keys walk, Space jumps and swims up, left Ctrl sneaks and dives, and Shift sprints. F switches to flying, where Space or E rises, left Ctrl or Q sinks, and Shift is faster. O shows or hides the numbers.
 
 On Ubuntu or Debian, install these first:
 

@@ -26,3 +26,7 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - PR-602: `cargo xtask bench flythrough` has no memory number on Windows, so the memory budget fails there, and it has no CPU time of the main thread.
 - The camera uses the system's `sin_cos` (`outcrop-render/src/camera.rs`), so another libm could move a section across the edge of the view and change a counter of the small scene in CI (PR-110).
 - An edit that opens or closes a very large space lights it on the sim thread: up to 3.9 ms for a void of 31×31 over the full height, the largest there can be (`LightUpdater`, PR-201). A flood over some number of voxels could go to a job and arrive a tick later.
+- PR-205: stairs collide as if they all rose towards the north (`boxes_of` in `outcrop-physics/src/world.rs`): take the facing from the state, and give the content pack a way to say a block's boxes if more shapes come.
+- PR-406: the client ignores `GameModeChanged` for anything but flying, and nothing sends it yet.
+- PR-406: the server judges each move of a walker by itself (`is_possible_move`), so a dishonest client can fly on foot. It has to know the velocity, or the time since the ground, before survival.
+- PR-406: a player whose flight is forbidden while inside a block stays stuck in it. The server has to put them somewhere free.

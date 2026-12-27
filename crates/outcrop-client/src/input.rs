@@ -16,10 +16,16 @@ pub enum Action {
     CaptureMouse,
     ReleaseMouse,
     ToggleOverlay,
+    /// On foot. Shares its button with `Rise`, which is for flying.
+    Jump,
+    /// Walk slowly without falling off ledges, and dive.
+    Sneak,
+    /// Between flying and walking.
+    ToggleFlying,
 }
 
 impl Action {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 13] = [
         Self::MoveForward,
         Self::MoveBack,
         Self::MoveLeft,
@@ -30,6 +36,9 @@ impl Action {
         Self::CaptureMouse,
         Self::ReleaseMouse,
         Self::ToggleOverlay,
+        Self::Jump,
+        Self::Sneak,
+        Self::ToggleFlying,
     ];
 }
 
@@ -143,8 +152,11 @@ impl Default for Bindings {
             (K::ArrowRight, A::MoveRight),
             (K::Space, A::Rise),
             (K::KeyE, A::Rise),
+            (K::Space, A::Jump),
             (K::ControlLeft, A::Sink),
             (K::KeyQ, A::Sink),
+            (K::ControlLeft, A::Sneak),
+            (K::KeyF, A::ToggleFlying),
             (K::ShiftLeft, A::Sprint),
             (K::ShiftRight, A::Sprint),
             (K::Escape, A::ReleaseMouse),
