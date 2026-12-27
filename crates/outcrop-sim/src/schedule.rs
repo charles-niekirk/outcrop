@@ -3,7 +3,7 @@
 use bevy_ecs::prelude::*;
 use bevy_ecs::schedule::{ScheduleLabel, SingleThreadedExecutor};
 
-use crate::{chunks, edit, light, persistence, player_move, session, view};
+use crate::{chunks, deeds, edit, light, persistence, session, view};
 
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 struct Tick;
@@ -17,19 +17,14 @@ pub(crate) fn build() -> Schedule {
     let receive = (
         persistence::receive,
         session::receive,
-        player_move::apply,
+        deeds::apply,
         view::follow,
     )
         .chain();
-    // Whatever changes blocks goes before `light::update`. Players edit where they were before
-    // they moved on, so that goes before the columns there are dropped.
-    let simulate = (
-        edit::apply,
-        chunks::update_tickets,
-        chunks::collect,
-        light::update,
-    )
-        .chain();
+    // Whatever changes blocks goes before `light::update`. What players do comes even before
+    // `update_tickets`: they may edit and then go far away in one tick, or leave, and the columns
+    // are dropped only after that.
+    let simulate = (chunks::update_tickets, chunks::collect, light::update).chain();
     // Blocks before their light, and saving last, to see all of a tick.
     let send = (
         edit::send,

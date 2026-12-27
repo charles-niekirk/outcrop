@@ -19,13 +19,12 @@ use outcrop_protocol::{ClientMsg, ServerMsg};
 use outcrop_types::{BlockPos, BlockState, ItemId};
 
 use crate::chunks::Chunks;
-use crate::player_move::Blocks;
-use crate::session::{Client, Player, Pose};
+use crate::session::{Client, Pose};
 use crate::transport::CAPACITY;
 use crate::view::View;
 
-/// Blocks further away than a client may reach, for what the server cannot know: the client draws
-/// a walker between two steps, and the step on its way here is not the one it looked from.
+/// Blocks further away than a client may reach, for rounding and for what comes between: the
+/// player looks from between two steps, not quite from either.
 const SLACK: f64 = 1.0;
 /// Edits per tick that a player can keep up. More than anyone clicks, and twice what holding both
 /// buttons does.
@@ -44,7 +43,8 @@ const UNREAD_BLOCKS: usize = CAPACITY / 2;
 pub(crate) struct Editor {
     /// How many more edits are taken now.
     left: f32,
-    /// Where the feet were at the end of the last tick.
+    /// Where the feet were before the last step on foot. A walker is drawn, and looks, from
+    /// somewhere between that and where they are.
     from: DVec3,
     /// Places that the client may be wrong about, because it was refused an edit there.
     doubtful: Vec<BlockPos>,
@@ -60,6 +60,17 @@ impl Editor {
             doubtful: Vec::new(),
             answers: VecDeque::new(),
         }
+    }
+
+    /// A tick has passed.
+    pub fn rest(&mut self) {
+        self.left = (self.left + EDITS_PER_TICK).min(MOST_EDITS);
+    }
+
+    /// The player was at `before` until now.
+    pub fn moved(&mut self, before: DVec3, pose: &Pose) {
+        // A flight is told as it is when they click, and may have come from anywhere.
+        self.from = if pose.flying { pose.position } else { before };
     }
 
     /// Whether the player may edit once more. Refused edits count too: refusing them is work.
@@ -86,8 +97,6 @@ impl Editor {
 }
 
 /// Whether a player reaches the block from anywhere on the way between two places of the eyes.
-/// All moves of a tick are taken in before its edits, so nobody knows any more where on that way
-/// the player was.
 fn reaches(from: DVec3, to: DVec3, pos: BlockPos) -> bool {
     let way = to - from;
     let middle = pos.min_corner() + 0.5;
@@ -112,65 +121,58 @@ fn is_placeable(content: &Content, state: BlockState) -> bool {
         && placed.any(|places| blocks.block_of(places) == block)
 }
 
-/// Does what the players ask, if it is possible.
+/// Does what a player asks, if it is possible. `feet` says where all players stand, this one
+/// included.
 pub(crate) fn apply(
-    mut editors: Query<(&Client, &Pose, &mut Editor)>,
-    players: Query<&Pose, With<Player>>,
-    mut chunks: ResMut<Chunks>,
-    content: Res<Blocks>,
+    msg: &ClientMsg,
+    editor: &mut Editor,
+    pose: &Pose,
+    feet: &[DVec3],
+    chunks: &mut Chunks,
+    content: &Content,
 ) {
-    let content = &*content.0;
     let blocks = &content.blocks;
-    let chunks = &mut *chunks;
     let get = |chunks: &Chunks, pos: BlockPos| Some(chunks.get(pos.column())?.get(pos));
-    for (client, pose, mut editor) in &mut editors {
-        let editor = &mut *editor;
-        editor.left = (editor.left + EDITS_PER_TICK).min(MOST_EDITS);
-        let eye = DVec3::Y * EYE_HEIGHT;
-        let (from, to) = (editor.from + eye, pose.position + eye);
-        editor.from = pose.position;
-        // Before anything is computed with a position, which the client may have made up.
-        let near = |pos| reaches(from, to, pos);
-        for msg in &client.inbox {
-            match *msg {
-                ClientMsg::BreakBlock { seq, pos } => {
-                    let near = near(pos);
-                    let accepted = editor.take()
-                        && near
-                        && pos.in_world()
-                        && get(chunks, pos).is_some_and(|there| is_breakable(blocks.props(there)))
-                        && chunks.set_block(pos, BlockState::AIR).is_some();
-                    editor.answer(seq, accepted);
-                    if !accepted && near {
-                        editor.doubt(pos);
-                    }
-                }
-                ClientMsg::PlaceBlock {
-                    seq,
-                    against,
-                    face,
-                    state,
-                } => {
-                    let near = near(against);
-                    let into = (editor.take() && near)
-                        .then(|| place_at(blocks, |pos| get(chunks, pos), against, face))
-                        .flatten()
-                        .filter(|_| is_placeable(content, state))
-                        .filter(|&pos| {
-                            let props = blocks.props(state);
-                            let body = |pose: &Pose| Body::PLAYER.bounds(pose.position);
-                            !(players.iter()).any(|pose| is_in_the_way(props, pos, &body(pose)))
-                        });
-                    let accepted = into.is_some_and(|pos| chunks.set_block(pos, state).is_some());
-                    editor.answer(seq, accepted);
-                    if !accepted && near {
-                        editor.doubt(against);
-                        editor.doubt(against.step(face));
-                    }
-                }
-                _ => {}
+    let eye = DVec3::Y * EYE_HEIGHT;
+    // Before anything is computed with a position, which the client may have made up.
+    let near = |editor: &Editor, pos| reaches(editor.from + eye, pose.position + eye, pos);
+    match *msg {
+        ClientMsg::BreakBlock { seq, pos } => {
+            let near = near(editor, pos);
+            let accepted = editor.take()
+                && near
+                && pos.in_world()
+                && get(chunks, pos).is_some_and(|there| is_breakable(blocks.props(there)))
+                && chunks.set_block(pos, BlockState::AIR).is_some();
+            editor.answer(seq, accepted);
+            if !accepted && near {
+                editor.doubt(pos);
             }
         }
+        ClientMsg::PlaceBlock {
+            seq,
+            against,
+            face,
+            state,
+        } => {
+            let near = near(editor, against);
+            let into = (editor.take() && near)
+                .then(|| place_at(blocks, |pos| get(chunks, pos), against, face))
+                .flatten()
+                .filter(|_| is_placeable(content, state))
+                .filter(|&pos| {
+                    let props = blocks.props(state);
+                    let mut bodies = feet.iter().map(|feet| Body::PLAYER.bounds(*feet));
+                    !bodies.any(|body| is_in_the_way(props, pos, &body))
+                });
+            let accepted = into.is_some_and(|pos| chunks.set_block(pos, state).is_some());
+            editor.answer(seq, accepted);
+            if !accepted && near {
+                editor.doubt(against);
+                editor.doubt(against.step(face));
+            }
+        }
+        _ => {}
     }
 }
 

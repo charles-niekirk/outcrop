@@ -208,12 +208,13 @@ impl Client {
         look_at(&self.world, &self.content.blocks, camera.position, forward)
     }
 
-    /// Breaks and places blocks as the actions say, and shows the result at once. Call after
-    /// [`Self::steer`], so that it goes by where the player looks now.
+    /// Breaks and places blocks as the actions say, and shows the result at once. Call in every
+    /// frame, after [`Self::steer`], so that it goes by where the player looks now.
     pub fn interact(&mut self, actions: &ActionState, dt: f64) -> Result<()> {
         if !self.joined {
             return Ok(());
         }
+        self.edits.settle(&mut self.world, dt);
         self.hand.choose(actions);
         for tool in Tool::ALL {
             if !self.hand.wants(tool, actions, dt) {

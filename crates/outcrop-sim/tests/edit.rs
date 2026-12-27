@@ -205,6 +205,8 @@ fn nobody_is_built_in_by_somebody_else() {
         // They are told all the same what is there, since they may have shown something else.
         assert_eq!(seen(&client, under.step(Direction::Up)), BlockState::AIR);
         other.move_to(DVec3::new(2.5, 64.0, 7.5));
+        // Within a tick, players come one after the other.
+        sim.tick();
         assert!(ask(&mut sim, &mut client, into(2)));
         // Both see it.
         answers(&mut other);

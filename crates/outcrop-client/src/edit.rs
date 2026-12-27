@@ -4,7 +4,8 @@
 //! no answer yet, [`Edits`] remembers what the server last said is there, and keeps that up to
 //! date while the player goes on seeing their own version. The answer to the last edit of a place
 //! ends that: the server has said what is there by then, whether it agreed or not, so what it
-//! said is shown. Nothing is ever undone step by step, and so nothing can be undone twice.
+//! said is shown. Nothing is ever undone step by step, and so nothing can be undone twice. The
+//! same goes for light, which is only a guess until the server's comes, or fails to.
 
 use std::sync::Arc;
 
@@ -231,6 +232,21 @@ struct Place {
     light: Light,
 }
 
+/// A place that is as the server says, but whose light is still a guess. The light comes right
+/// after the answer, if there is any: where the server found the same as before, it says nothing.
+#[derive(Clone, Copy, Debug)]
+struct Guess {
+    pos: BlockPos,
+    /// What the server last said.
+    light: Light,
+    /// Seconds until that counts, if nothing else is heard.
+    wait: f64,
+}
+
+/// How long a guess stays. Long enough for light that comes with the answer, also if it takes a
+/// few frames to read. Light that comes even later is still taken in then.
+const PATIENCE: f64 = 0.25;
+
 /// The edits that the server has not answered.
 #[derive(Debug, Default)]
 pub(crate) struct Edits {
@@ -238,6 +254,8 @@ pub(crate) struct Edits {
     seq: u32,
     /// Few, so they are searched one by one.
     places: Vec<Place>,
+    /// Never at one of the `places`.
+    guesses: Vec<Guess>,
     refused: u32,
 }
 
@@ -263,6 +281,9 @@ impl Edits {
         let (Some(truth), Some(light)) = (world.block(edit.pos), world.light(edit.pos)) else {
             return;
         };
+        // What is seen there may still be a guess, which must not pass for the server's word.
+        let guess = self.guesses.iter().position(|guess| guess.pos == edit.pos);
+        let light = guess.map_or(light, |i| self.guesses.swap_remove(i).light);
         let i = (self.places.iter())
             .position(|place| place.pos == edit.pos)
             .unwrap_or_else(|| {
@@ -310,6 +331,7 @@ impl Edits {
         light: Arc<LightSection>,
     ) {
         world.set_light(section, light);
+        self.guesses.retain(|guess| guess.pos.section() != section);
         for place in &mut self.places {
             if place.pos.section() == section
                 && let Some(light) = world.light(place.pos)
@@ -324,6 +346,7 @@ impl Edits {
     pub fn load(&mut self, world: &mut ClientWorld, blocks: &BlockRegistry, column: Arc<Column>) {
         let pos = column.pos;
         world.load(column);
+        self.guesses.retain(|guess| guess.pos.column() != pos);
         for place in &mut self.places {
             if place.pos.column() == pos
                 && let (Some(truth), Some(light)) = (world.block(place.pos), world.light(place.pos))
@@ -345,10 +368,29 @@ impl Edits {
             // Light that belongs to an accepted edit comes after the answer. Until then what was
             // guessed is better than what was there before.
             let guessed = place.truth == place.shown && place.truth != place.before;
-            if !guessed {
+            if guessed {
+                self.guesses.push(Guess {
+                    pos: place.pos,
+                    light: place.light,
+                    wait: PATIENCE,
+                });
+            } else {
                 world.set_voxel(place.pos, place.truth, place.light, false);
             }
             false
+        });
+    }
+
+    /// Gives up guesses that the server has not replaced. A guess can be wrong where the server
+    /// has nothing to say: it may have come through a hole that was refused.
+    pub fn settle(&mut self, world: &mut ClientWorld, dt: f64) {
+        self.guesses.retain_mut(|guess| {
+            guess.wait -= dt;
+            let over = guess.wait <= 0.0;
+            if over && let Some(there) = world.block(guess.pos) {
+                world.set_voxel(guess.pos, there, guess.light, false);
+            }
+            !over
         });
     }
 }

@@ -16,8 +16,10 @@ use outcrop_protocol::{
     ClientMsg, ClientTransport, ColumnGenerator, MoveInput, PROTOCOL_VERSION, ServerMsg,
 };
 use outcrop_sim::{ServerConfig, Sim, TransportKind};
-use outcrop_types::{BlockPos, BlockState, ColumnPos, Direction, Result, SectionPos, TICK_SECONDS};
-use outcrop_world::{Column, ColumnStage};
+use outcrop_types::{
+    BlockPos, BlockState, ColumnPos, Direction, Result, SECTION_VOLUME, SectionPos, TICK_SECONDS,
+};
+use outcrop_world::{Column, ColumnStage, Light};
 
 const BOTH: [TransportKind; 2] = [TransportKind::Local, TransportKind::Serialized];
 /// Steps that a message needs, one way.
@@ -36,17 +38,25 @@ const AROUND: [[i32; 3]; 5] = [
     [-1, 62, -1],
 ];
 
-/// A thin floor over nothing, so that light falls through every hole.
-struct Floor(Arc<Content>);
+/// A floor over nothing. If it is thin, light falls through every hole.
+struct Floor {
+    content: Arc<Content>,
+    layers: i32,
+}
+
+/// Enough to dig down for a while.
+const THICK: i32 = 60;
 
 impl ColumnGenerator for Floor {
     fn generate(&self, pos: ColumnPos) -> Column {
-        let stone = self.0.blocks.state("stone").unwrap();
+        let stone = self.content.blocks.state("stone").unwrap();
         let mut column = Column::empty(pos);
         let origin = pos.section(0).origin();
         for z in origin.z..origin.z + 32 {
             for x in origin.x..origin.x + 32 {
-                column.set(BlockPos::new(x, FLOOR, z), stone);
+                for y in FLOOR + 1 - self.layers..=FLOOR {
+                    column.set(BlockPos::new(x, y, z), stone);
+                }
             }
         }
         for [x, y, z] in AROUND {
@@ -193,9 +203,17 @@ struct Game {
 impl Game {
     /// Standing on the floor near the corner, with everything around loaded.
     fn new(transport: TransportKind, delay: u32) -> Self {
+        Self::on(1, transport, delay)
+    }
+
+    /// On a floor of so many layers.
+    fn on(layers: i32, transport: TransportKind, delay: u32) -> Self {
         let content = content();
         let jobs = Arc::new(JobPool::new(3).unwrap());
-        let generator = Arc::new(Floor(Arc::clone(&content)));
+        let generator = Arc::new(Floor {
+            content: Arc::clone(&content),
+            layers,
+        });
         let mut config = ServerConfig::new(1, Arc::clone(&content), generator, Arc::clone(&jobs));
         config.transport = transport;
         let mut sim = Sim::new(config).unwrap();
@@ -265,6 +283,35 @@ impl Game {
         self.wire.lock().unwrap().now += 1;
     }
 
+    /// A sixtieth of a second, a third of a tick. The clocks of client and server need not agree
+    /// on which frame a tick comes in: `sends` is for the client's, `ticks` for the server's.
+    fn frame(&mut self, actions: &mut ActionState, sends: bool, ticks: bool) {
+        const DT: f64 = 1.0 / 60.0;
+        self.client.steer(actions, DT);
+        self.client.interact(actions, DT).unwrap();
+        actions.end_frame();
+        if sends {
+            self.client.send_move().unwrap();
+        }
+        if ticks {
+            let mut wire = self.wire.lock().unwrap();
+            let now = wire.now;
+            while let Some((_, msg)) = wire.up.pop_front_if(|(at, _)| *at <= now) {
+                self.server.send(msg).unwrap();
+            }
+            self.sim.tick();
+            let at = wire.now + wire.delay;
+            while let Some(msg) = self.server.try_recv().unwrap() {
+                wire.down.push_back((at, msg));
+            }
+        }
+        self.client.receive(&mut self.screen, None).unwrap();
+        if ticks {
+            self.wire.lock().unwrap().now += 1;
+            self.other.read();
+        }
+    }
+
     /// One press of a button, let go within the frame.
     fn click(&mut self, action: Action) {
         let mut actions = ActionState::default();
@@ -276,7 +323,8 @@ impl Game {
     /// Until every message has arrived and every mesh is there.
     fn rest(&mut self) {
         let delay = self.wire.lock().unwrap().delay;
-        for _ in 0..4 + 2 * delay {
+        // And until no guess is left.
+        for _ in 0..10 + 2 * delay {
             self.step(&ActionState::default());
         }
         while !self.client.world.is_meshed() {
@@ -303,6 +351,16 @@ impl Game {
 
     /// The client has given up all pretence: blocks, light and pictures are as the server says.
     fn check(&self) {
+        self.check_world();
+        for &pos in self.other.columns.keys() {
+            if self.client.world.is_surrounded(pos) {
+                (0..12).for_each(|i| self.check_mesh(pos.section(i)));
+            }
+        }
+    }
+
+    /// The same without the pictures.
+    fn check_world(&self) {
         assert_eq!(self.client.unanswered_edits(), 0);
         assert!(self.client.world.has_shown_edits());
         let mut count = 0;
@@ -312,9 +370,15 @@ impl Game {
             };
             count += 1;
             assert!(ours.sections == theirs.sections, "blocks at {pos:?}");
-            assert!(ours.light == theirs.light, "light at {pos:?}");
-            if self.client.world.is_surrounded(pos) {
-                (0..12).for_each(|i| self.check_mesh(pos.section(i)));
+            // By value: a section that is dark all over may still be stored voxel by voxel.
+            for (i, (ours, theirs)) in ours.light.iter().zip(&theirs.light).enumerate() {
+                let same = Arc::ptr_eq(ours, theirs) || ours == theirs || {
+                    let mut light = [[Light::new(0, 0); SECTION_VOLUME]; 2];
+                    ours.copy_to(&mut light[0]);
+                    theirs.copy_to(&mut light[1]);
+                    light[0] == light[1]
+                };
+                assert!(same, "light in {:?}", pos.section(i));
             }
         }
         assert!(count >= 9, "only {count} columns to compare");
@@ -522,7 +586,9 @@ fn nobody_builds_into_themselves() {
     });
 }
 
-/// Both players do whatever they like to the same few blocks. In the end, both see the same.
+/// Both players do whatever they like to the same few blocks, in one place after the other. Each
+/// time both see the same in the end. Later edits would hide what went wrong with earlier ones,
+/// so there are only a few in each place.
 #[test]
 fn random_edits_of_two_players_end_in_one_world() {
     // A fixed sequence of random numbers (xorshift).
@@ -533,43 +599,220 @@ fn random_edits_of_two_players_end_in_one_world() {
         seed ^= seed << 17;
         (seed >> 16) % end
     };
-    let random = std::cell::RefCell::new(&mut random);
-    each(|mut game, delay| {
-        let mut random = random.borrow_mut();
-        let names = ["stone", "glass", "ice", "leaves"];
+    // In solid rock, light only comes through the holes, so that it matters which are refused.
+    let games = BOTH
+        .into_iter()
+        .flat_map(|t| DELAYS.map(|delay| (t, delay)));
+    for ((transport, delay), layers) in games.flat_map(|game| [(game, 1), (game, THICK)]) {
+        let mut game = Game::on(layers, transport, delay);
+        let names = ["stone", "glass", "ice", "leaves", "bedrock"];
         game.client.player.set_flying(true);
-        game.client.player.teleport(DVec3::new(1.5, 66.0, 1.5));
-        let place = |random: &mut dyn FnMut(u64) -> u64| {
-            BlockPos::new(
-                random(5) as i32 - 2,
-                FLOOR - 1 + random(4) as i32,
-                random(5) as i32 - 2,
-            )
-        };
-        let mut most = 0;
-        for _ in 0..150 {
-            let pos = place(&mut **random);
-            match random(4) {
-                0 => {}
-                1 => {
-                    let state = game.state(names[random(4) as usize]);
-                    game.other
-                        .put(pos, Direction::ALL[random(6) as usize], state);
+        let (mut most, mut refused) = (0, 0);
+        for spot in 0..32 {
+            let middle = BlockPos::new(spot % 8 * 6 - 21, FLOOR, spot / 8 * 9 - 13);
+            let above = middle.min_corner() + DVec3::new(0.5, 3.0, 0.5);
+            game.client.player.teleport(above);
+            game.other.go(above);
+            game.client.player.look(0.0, -1.5);
+            let place = |random: &mut dyn FnMut(u64) -> u64| {
+                let [x, z] = [0; 2].map(|_| random(3) as i32 - 1);
+                BlockPos::new(middle.x + x, FLOOR + 1 - random(4) as i32, middle.z + z)
+            };
+            let before = game.client.refused_edits();
+            for _ in 0..2 + random(8) {
+                // Often on in the same direction, and often both at the same block.
+                if random(3) == 0 {
+                    game.look_at(place(&mut random).min_corner() + 0.5);
                 }
-                _ => game.other.dig(pos),
+                let pos = match game.client.target() {
+                    Some(hit) if random(2) == 0 => hit.pos,
+                    _ => place(&mut random),
+                };
+                match random(4) {
+                    0 => {}
+                    1 => game.other.dig(pos),
+                    // Something else in place of what is there.
+                    _ => {
+                        let state = game.state(names[random(5) as usize]);
+                        let side = Direction::ALL[random(6) as usize];
+                        game.other.dig(pos);
+                        game.other.put(pos.step(side), side.opposite(), state);
+                    }
+                }
+                assert!(game.client.take(names[random(4) as usize]));
+                match random(5) {
+                    0 => game.step(&ActionState::default()),
+                    1 => game.click(Action::Place),
+                    _ => game.click(Action::Break),
+                }
+                most = most.max(game.client.unanswered_edits());
             }
-            game.look_at(place(&mut **random).min_corner() + 0.5);
-            assert!(game.client.take(names[random(4) as usize]));
-            match random(4) {
-                0 => game.step(&ActionState::default()),
-                1 => game.click(Action::Break),
-                _ => game.click(Action::Place),
-            }
-            most = most.max(game.client.unanswered_edits());
+            game.rest();
+            game.check_world();
+            refused += game.client.refused_edits() - before;
         }
         // Or this would have shown nothing.
-        assert!(delay == 0 || most > 1, "{most}");
+        assert!(delay == 0 || (most > 1 && refused > 5), "{most} {refused}");
+        game.check();
+    }
+}
+
+/// A hole that is refused has let in light that the next one was guessed by. The server finds
+/// that nothing has changed there, so it says nothing about it.
+#[test]
+fn light_that_came_through_a_refused_hole_goes_out() {
+    each(|mut game, _| {
+        let top = BlockPos::new(-1, FLOOR + 1, -1);
+        game.client.player.set_flying(true);
+        game.client.player.teleport(DVec3::new(-0.5, 66.0, -0.5));
+        game.look_on(top);
+        game.click(Action::Break);
         game.rest();
+        let upper = top.step(Direction::Down);
+        let lower = upper.step(Direction::Down);
+        let bedrock = game.state("bedrock");
+        game.look_on(upper);
+        game.other.dig(upper);
+        (game.other).put(upper.step(Direction::East), Direction::West, bedrock);
+        game.click(Action::Break);
+        if game.client.target().is_some_and(|hit| hit.pos != lower) {
+            // Without a delay the client knows by now, and does not see the lower one.
+            return;
+        }
+        game.click(Action::Break);
+        game.rest();
+        assert_eq!(game.client.refused_edits(), 1);
+        assert_eq!(game.seen(lower), BlockState::AIR);
+        game.check();
+    });
+}
+
+/// Every way in which frames, ticks of the client and ticks of the server can fall together, in
+/// both transports.
+fn on_foot(test: impl Fn(Game, &dyn Fn(u32) -> (bool, bool), u32)) {
+    for transport in BOTH {
+        for delay in DELAYS {
+            for (client, server) in (0..9).map(|i| (i / 3, i % 3)) {
+                let mut game = Game::on(THICK, transport, delay);
+                game.client.player.set_flying(false);
+                game.rest();
+                let clocks = |frame| (frame % 3 == client, frame % 3 == server);
+                test(game, &clocks, client + 3 * server);
+            }
+        }
+    }
+}
+
+/// Steps into gaps that were opened in the same tick, and blocks where the player has just been.
+#[test]
+fn who_digs_and_builds_on_foot_is_never_put_back() {
+    on_foot(|mut game, clocks, _| {
+        use Action::{Break, Jump, MoveForward, Place};
+        assert!(game.client.take("stone"));
+        let mut frame = 0;
+        let mut hold = |game: &mut Game, held: &[Action], pitches: [f32; 2], frames: u32| {
+            let from = game.client.player.position;
+            let mut actions = ActionState::default();
+            held.iter().for_each(|action| actions.press(*action));
+            for _ in 0..frames {
+                // From one to the other in turn, to clear the way for head and feet.
+                game.client.player.look(0.0, pitches[frame as usize % 2]);
+                let (sends, ticks) = clocks(frame);
+                game.frame(&mut actions, sends, ticks);
+                frame += 1;
+            }
+            game.client.player.position - from
+        };
+        let down = [-1.55; 2];
+        let up = hold(&mut game, &[Jump, Place], down, 180).y;
+        assert!(up > 2.5, "built up by {up}");
+        let dug = hold(&mut game, &[Break], down, 240).y;
+        assert!(dug < -6.0, "dug down by {dug}");
+        let along = hold(&mut game, &[Break, MoveForward], [0.0, -0.8], 180).z;
+        assert!(along < -3.0, "dug along by {along}");
+        // Into the wall ahead, which is where they walk to.
+        hold(&mut game, &[Place, MoveForward], [-0.4, -0.8], 60);
+        game.rest();
+        let client = &game.client;
+        assert_eq!((client.corrections(), client.refused_edits()), (0, 0));
+        game.check();
+    });
+}
+
+/// Several blocks per step, so that the player clicks from a place that no move tells.
+#[test]
+fn clicks_in_a_fast_fall_count() {
+    on_foot(|mut game, clocks, seed| {
+        assert!(game.client.take("planks"));
+        game.client.player.set_flying(true);
+        let height = 110.0 + f64::from(seed) * 0.7;
+        game.client.player.teleport(DVec3::new(2.5, height, 2.5));
+        game.rest();
+        game.client.player.set_flying(false);
+        game.client.player.look(0.0, -1.55);
+        let mut actions = ActionState::default();
+        let (mut fastest, mut clicks, mut frame) = (0.0_f64, 0, 0);
+        // Not much longer than the fall, or the clicks would be more than the server takes.
+        while clicks < 20 {
+            assert!(frame < 600, "only {clicks} clicks");
+            // A new click whenever something is in reach.
+            if game.client.target().is_some() {
+                let action = [Action::Break, Action::Place][frame as usize % 2];
+                actions.press(action);
+                actions.release(action);
+                clicks += 1;
+                fastest = fastest.max(-game.client.player.velocity.y);
+            }
+            let (sends, ticks) = clocks(frame);
+            game.frame(&mut actions, sends, ticks);
+            frame += 1;
+        }
+        assert!(fastest > 25.0, "{fastest}");
+        game.rest();
+        let client = &game.client;
+        assert_eq!((client.corrections(), client.refused_edits()), (0, 0));
+        game.check();
+    });
+}
+
+#[test]
+fn whatever_one_player_does_on_foot_is_believed() {
+    on_foot(|mut game, clocks, seed| {
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64.wrapping_mul(u64::from(seed) + 1);
+        let mut random = |end: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 16) % end
+        };
+        assert!(game.client.take("glass"));
+        let mut actions = ActionState::default();
+        for frame in 0..400 {
+            if frame % 8 == 0 {
+                actions = ActionState::default();
+                for (action, chance) in [
+                    (Action::MoveForward, 70),
+                    (Action::Jump, 40),
+                    (Action::Sprint, 30),
+                    (Action::Sneak, 10),
+                    (Action::Break, 60),
+                    (Action::Place, 50),
+                ] {
+                    if random(100) < chance {
+                        actions.press(action);
+                    }
+                }
+                let yaw = random(628) as f32 / 100.0;
+                game.client
+                    .player
+                    .look(yaw, random(180) as f32 / 100.0 - 1.5);
+            }
+            let (sends, ticks) = clocks(frame);
+            game.frame(&mut actions, sends, ticks);
+        }
+        game.rest();
+        let client = &game.client;
+        assert_eq!((client.corrections(), client.refused_edits()), (0, 0));
         game.check();
     });
 }

@@ -505,7 +505,9 @@ fn stand_above_ground(run: &mut Run, mut at: DVec3) -> Result<()> {
             let props = world.block(*pos).map(|state| blocks.props(state));
             props.is_some_and(outcrop_physics::is_target)
         });
-        if let Some(ground) = ground.next() {
+        if world.is_surrounded(top.column())
+            && let Some(ground) = ground.next()
+        {
             break ground;
         }
         ensure!(started.elapsed() < PATIENCE, "there is no ground at {at}");
@@ -531,7 +533,14 @@ fn edit_blocks(run: &mut Run) -> Result<Vec<f64>> {
             Action::Break => hit.pos,
             _ => hit.pos.step(hit.face),
         };
-        let before = run.game.client().world.block(pos);
+        let world = &run.game.client().world;
+        // A section without all its neighbours is not drawn, so its edits would count as shown at
+        // once.
+        ensure!(
+            world.is_surrounded(pos.column()),
+            "the columns around {pos:?} are not all there"
+        );
+        let before = world.block(pos);
         run.actions.press(action);
         run.actions.release(action);
         let mut frames = 0;

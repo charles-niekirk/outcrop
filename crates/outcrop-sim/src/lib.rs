@@ -10,6 +10,7 @@
 
 mod chunks;
 mod clock;
+mod deeds;
 mod edit;
 mod light;
 mod persistence;

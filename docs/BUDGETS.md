@@ -71,7 +71,7 @@ count the same in every frame; `every_frame_digest` shows that they did.
 | `light_column_*_ms` | Of that, the light. |
 | `allocations_*` | Allocations of the main thread inside `Game::frame`, wgpu's own included. `still` is with nothing new to show. |
 | `quad_ratio` | Quads with AO and light over quads without, on every surrounded column that the flight saw. This is what the limit of 2.5 in [ADR 0003](adr/0003-light-in-quads.md) is about. No trees until PR-303. `quad_ratio_ao_only` and `quad_ratio_light_only` are the same with one of the two. In results from before PR-201, `quad_ratio_ao_only` is all there is. |
-| `block_edit_frames` | The most frames that any of 200 edits took from the click until its new meshes were in the picture. The frame that takes the click is the first and the one that draws the meshes the last. Half of the edits (`_still`) are made with everything loaded, the other half (`_loading`) 1000 blocks away as soon as there is ground, while the world around still comes in. They dig and fill up at every phase between two ticks. |
+| `block_edit_frames` | The most frames that any of 200 edits took from the click until its new meshes were in the picture. The frame that takes the click is the first and the one that draws the meshes the last. Half of the edits (`_still`) are made with everything loaded, the other half (`_loading`) 1000 blocks away as soon as the ground there is drawn, while the world around still comes in. They dig and fill up at every phase between two ticks. |
 | `live_*` | What the game that was timed had drawn. It should be close to the stepped game's counts: a world that falls behind would only look faster. |
 
 The longest frames are listed with the part of the frame they spent their time in.
