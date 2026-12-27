@@ -169,7 +169,7 @@ fn measure(
 ) {
     renderer.set_gpu_timing(true);
     let [mut prepare, mut blended, mut render, mut on_gpu] = [vec![], vec![], vec![], vec![]];
-    let mut frame = frame.clone();
+    let mut frame = *frame;
     let (mut sorted, mut waiting) = (0, 0);
     for i in 0..frames + 20 {
         frame.camera.position += DVec3::new(0.3, 0.02, -1.0) * step;
@@ -300,9 +300,9 @@ fn ocean(content: &Content) -> Loaded {
         };
         let tower = (4..12).contains(&x) && (4..12).contains(&z) && (x % 4 == 0 || z % 3 == 0);
         let block = match at.y {
-            ..=-21 => sand,
+            ..-20 => sand,
             -6..14 if tower => pane,
-            ..0 => water,
+            -20..0 => water,
             _ => BlockState::AIR,
         };
         (block, Light::FULL_SKY)

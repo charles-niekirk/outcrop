@@ -187,11 +187,11 @@ fn sky_light_falls_without_loss_and_fades_sideways() {
     for x in 17..31 {
         assert_eq!(at(&island, x, -20, 16), (31 - x as u8, 0));
     }
-    // Two layers of water take two levels each, and what is left falls on.
-    put(&mut island, updater, (16, -1, 16), "water");
-    put(&mut island, updater, (16, -2, 16), "water");
-    assert_eq!(at(&island, 16, -1, 16), (13, 0));
-    assert_eq!(at(&island, 16, -20, 16), (11, 0));
+    // Two layers of haze take three levels each, and what is left falls on.
+    put(&mut island, updater, (16, -1, 16), "haze");
+    put(&mut island, updater, (16, -2, 16), "haze");
+    assert_eq!(at(&island, 16, -1, 16), (12, 0));
+    assert_eq!(at(&island, 16, -20, 16), (9, 0));
     put(&mut island, updater, (16, -1, 16), "stone");
     assert_eq!(at(&island, 16, -20, 16), (0, 0));
     island.check(GROUND - SECTION_SIZE);

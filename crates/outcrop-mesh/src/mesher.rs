@@ -251,7 +251,7 @@ pub fn mesh_section(
                 plane.find_keys(slice, rows, &cells, shade, &mut scratch.keys);
             } else {
                 let [u, v] = AXES[face.index()].map(step);
-                let shade = |front| corners(cells.shade, front, u, v);
+                let shade = |front| pack(corners(cells.shade, front, u, v));
                 plane.find_keys(slice, rows, &cells, shade, &mut scratch.keys);
             }
             plane.merge(slice, rows, &scratch.keys, mesh);
@@ -638,41 +638,37 @@ impl Plane {
 const OPAQUE: u32 = RenderLayer::Opaque as u32;
 const CUTOUT: u32 = RenderLayer::Cutout as u32;
 
-/// Ambient occlusion and light at the four corners of a face, packed as in a quad. `front` is the
-/// voxel that the face looks into, `u` and `v` are the steps along its axes.
+/// The sums for [`pack`] of what is around each of the four corners of a face. `front` is the voxel
+/// that the face looks into, `u` and `v` are the steps along its axes.
 ///
 /// A corner sees the four voxels around it in the layer in front of the face. Ambient occlusion
 /// counts the open ones, and light is their mean. The diagonal voxel cannot be seen past two
 /// solid ones.
 #[inline]
-pub(crate) fn corners(
-    shade: &[u16; PADDED_VOLUME],
-    front: usize,
-    u: usize,
-    v: usize,
-) -> (u32, u32) {
+pub(crate) fn corners(shade: &[u16; PADDED_VOLUME], front: usize, u: usize, v: usize) -> [u16; 4] {
     let sides = [front - u, front + u, front - v, front + v].map(|i| shade[i]);
     let [left, right, below, above] = sides;
     let corner = |a: u16, b: u16, diagonal: usize| {
         let seen = if a | b == 0 { 0 } else { shade[diagonal] };
         shade[front] + a + b + seen
     };
-    pack([
+    [
         corner(left, below, front - u - v),
         corner(right, below, front + u - v),
         corner(right, above, front + u + v),
         corner(left, above, front - u + v),
-    ])
+    ]
 }
 
-/// Ambient occlusion and light from the sum of what is around each corner, see [`shade_of`].
+/// Ambient occlusion and light from the sum of what is around each corner, see [`shade_of`]. No
+/// sum may be zero.
 #[inline]
 pub(crate) fn pack(sums: [u16; 4]) -> (u32, u32) {
     let mut ao = 0;
     let mut light = [0; 4];
     for (k, sum) in sums.into_iter().enumerate() {
-        // None only where everything is solid, as in a block of light that is walled in.
-        let count = usize::from(sum >> COUNT_SHIFT).max(1);
+        // At least one: a face that looks into a solid voxel is not visible.
+        let count = usize::from(sum >> COUNT_SHIFT);
         ao |= (count as u32 - 1) << (2 * k);
         let mean = |shift| MEAN[count][usize::from(sum >> shift & SUM_MASK)];
         light[k] = Light::new(mean(SKY_SHIFT), mean(0)).0;

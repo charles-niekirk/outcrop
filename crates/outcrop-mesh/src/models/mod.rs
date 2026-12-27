@@ -71,7 +71,7 @@ impl Shading<'_> {
         let axes = AXES[face.index()];
         if !self.partial {
             let [u, v] = axes.map(step);
-            return corners(self.shade, front, u, v);
+            return pack(corners(self.shade, front, u, v).map(not_walled_in));
         }
         pack(CORNERS.map(|corner| {
             // The sides of the voxel in front that touch the corner, and the voxels behind them.
@@ -90,7 +90,7 @@ impl Shading<'_> {
             } else {
                 self.shade_at(next_to(beside_a, b), back_a | back_b)
             };
-            middle + side_a + side_b + diagonal
+            not_walled_in(middle + side_a + side_b + diagonal)
         }))
     }
 
@@ -107,6 +107,12 @@ impl Shading<'_> {
             )
         })
     }
+}
+
+/// Everything around a corner is solid only where a shape shines and is walled in. It is as dark
+/// as a corner can be.
+fn not_walled_in(sum: u16) -> u16 {
+    if sum == 0 { shade_of(Light::DARK) } else { sum }
 }
 
 const fn towards(axis: Axis, positive: bool) -> Direction {
