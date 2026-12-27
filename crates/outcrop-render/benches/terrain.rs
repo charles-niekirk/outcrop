@@ -1,13 +1,14 @@
 //! What terrain costs per frame on the CPU and the GPU.
 //!
 //! ```text
-//! cargo bench -p outcrop-render --bench terrain -- [--scene synthetic|world|ocean] [--draws multi|single]
+//! cargo bench -p outcrop-render --bench terrain -- [--scene synthetic|world|ocean|coast] [--draws multi|single]
 //! ```
 //!
 //! `synthetic` has 5,000 visible sections with 10 million quads, and as many sections behind the
 //! camera. `world` is generated terrain at a view radius of 16 sections. `ocean` is water as far as
 //! one sees, with a tower of glass or ice in every fourth section, and the camera flies over it, so
-//! that blended faces have to be sorted again and again.
+//! that blended faces have to be sorted again and again. `coast` is the same over an uneven floor
+//! that comes close to the surface everywhere, so that its water has a face for almost every block.
 
 #[path = "../tests/common/mod.rs"]
 mod common;
@@ -65,6 +66,7 @@ enum Scene {
     Synthetic,
     World,
     Ocean,
+    Coast,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, ValueEnum)]
@@ -80,14 +82,15 @@ fn main() {
     let gpu = Gpu::headless().expect("a graphics adapter");
     println!("{}, {}×{}", gpu.describe(), SIZE.0, SIZE.1);
     let content = base_content();
-    for scene in [Scene::Synthetic, Scene::World, Scene::Ocean] {
+    for scene in [Scene::Synthetic, Scene::World, Scene::Ocean, Scene::Coast] {
         if args.scene.is_some_and(|only| only != scene) {
             continue;
         }
         let (camera, meshes) = match scene {
             Scene::Synthetic => synthetic(&content),
             Scene::World => world(&content),
-            Scene::Ocean => ocean(&content),
+            Scene::Ocean => ocean(&content, false),
+            Scene::Coast => ocean(&content, true),
         };
         println!("\n{scene:?}");
         let mut renderer = common::renderer(&gpu, &content, SIZE);
@@ -108,7 +111,11 @@ fn main() {
             }
             terrain(&mut renderer).set_multi_draw(draws == Draws::Multi);
             // 40 blocks a second at 60 frames a second.
-            let step = if scene == Scene::Ocean { 0.67 } else { 0.0 };
+            let step = if matches!(scene, Scene::Ocean | Scene::Coast) {
+                0.67
+            } else {
+                0.0
+            };
             measure(
                 &gpu,
                 &mut renderer,
@@ -171,6 +178,15 @@ fn measure(
     let [mut prepare, mut blended, mut render, mut on_gpu] = [vec![], vec![], vec![], vec![]];
     let mut frame = *frame;
     let (mut sorted, mut waiting) = (0, 0);
+    // The first order of everything, which takes a while.
+    for _ in 0..500 {
+        renderer.render(target.view(), &frame);
+        wait(gpu);
+        let pass: &mut Translucent = renderer.pass_mut().expect("was added");
+        if pass.stats().sorted == 0 {
+            break;
+        }
+    }
     for i in 0..frames + 20 {
         frame.camera.position += DVec3::new(0.3, 0.02, -1.0) * step;
         let stats = renderer.render(target.view(), &frame);
@@ -286,8 +302,8 @@ fn synthetic(content: &Content) -> Loaded {
     (camera, meshes)
 }
 
-/// Open water, 20 deep, with towers of panes.
-fn ocean(content: &Content) -> Loaded {
+/// Open water, 20 deep or `shallow`, with towers of panes.
+fn ocean(content: &Content, shallow: bool) -> Loaded {
     let registry = &content.blocks;
     let [water, sand, glass, ice] =
         ["water", "sand", "glass", "ice"].map(|name| state(registry, name));
@@ -299,10 +315,16 @@ fn ocean(content: &Content) -> Loaded {
             ice
         };
         let tower = (4..12).contains(&x) && (4..12).contains(&z) && (x % 4 == 0 || z % 3 == 0);
+        let wave = |c: i32, length: f64| (f64::from(c) / length).sin();
+        let floor = if shallow {
+            (-5.0 + 3.0 * wave(at.x, 9.0) + 3.0 * wave(at.z, 7.0)) as i32
+        } else {
+            -20
+        };
         let block = match at.y {
-            ..-20 => sand,
+            y if y < floor => sand,
             -6..14 if tower => pane,
-            -20..0 => water,
+            ..0 => water,
             _ => BlockState::AIR,
         };
         (block, Light::FULL_SKY)

@@ -60,10 +60,18 @@ fn vs_model(
     let outwards = normalize(point - next) + normalize(point - last);
     let depth = (frame.view_projection * vec4<f32>(exact, 1.0)).w;
     out.relative = exact + outwards * (OVERLAP * depth);
-    out.position = frame.view_projection * vec4<f32>(out.relative, 1.0);
 
     let side = field(flags, MODEL_SIDE_SHIFT, 3u);
-    if field(flags, FLUID_SHIFT, 1u) == 1u {
+    let fluid = field(flags, FLUID_SHIFT, 1u) == 1u;
+    if fluid && side != UP {
+        // A slab or stairs in a fluid have sides in the same plane as the fluid's own, which would
+        // win in some pixels and lose in others. So it goes a little into them. By no more than
+        // the surface reaches beyond its edges, or there would be a gap.
+        out.relative += cross(AXIS_U[side], AXIS_V[side]) * (OVERLAP * depth);
+    }
+    out.position = frame.view_projection * vec4<f32>(out.relative, 1.0);
+
+    if fluid {
         // Its texture lies still while its surface slopes, and goes on beyond the quad.
         out.uv = vec2<f32>(dot(point, TEXTURE_S[side]), dot(point, TEXTURE_T[side]));
         out.bounds = vec4<f32>(-1.0e6, -1.0e6, 1.0e6, 1.0e6);

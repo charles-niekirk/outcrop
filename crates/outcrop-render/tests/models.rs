@@ -59,10 +59,8 @@ fn states(blocks: &BlockRegistry, shapes: &[Shape]) -> Vec<BlockState> {
         .collect()
 }
 
-/// Two rows of stairs, then slabs. The cubes between some of them show what is flush.
-#[test]
-fn slabs_and_stairs_in_every_state_match_golden() {
-    let Some(gpu) = testing::gpu() else { return };
+/// Slabs, then stairs, on open ground.
+fn steps(gpu: &Gpu) -> Renderer {
     let voxel = |blocks: &BlockRegistry, BlockPos { x, y, z }| {
         let steps = states(blocks, &[Shape::Slab, Shape::Stairs]);
         assert_eq!(steps.len(), 2 * 2 + 2 * 8);
@@ -73,18 +71,28 @@ fn slabs_and_stairs_in_every_state_match_golden() {
             _ => BlockState::AIR,
         })
     };
-    let mut renderer = scene(&gpu, voxel, [[0; 3], [0; 3]]);
+    scene(gpu, voxel, [[0; 3], [0; 3]])
+}
+
+#[test]
+fn slabs_and_stairs_in_every_state_match_golden() {
+    let Some(gpu) = testing::gpu() else { return };
+    let mut renderer = steps(&gpu);
     let frame = FrameInput::new(camera(DVec3::new(6.1, 5.0, 10.4), -4.0, -43.0, SIZE));
     matches("shapes_steps", &gpu, &mut renderer, &frame);
-    // The backs, from close to the floor.
+}
+
+/// Their backs, from close to the floor.
+#[test]
+fn slabs_and_stairs_match_golden_from_behind() {
+    let Some(gpu) = testing::gpu() else { return };
+    let mut renderer = steps(&gpu);
     let frame = FrameInput::new(camera(DVec3::new(10.9, 1.3, -0.3), 232.0, -2.0, SIZE));
     matches("shapes_steps_low", &gpu, &mut renderer, &frame);
 }
 
 /// Torches on the floor and on each side of a post, and the plants.
-#[test]
-fn torches_and_plants_in_every_state_match_golden() {
-    let Some(gpu) = testing::gpu() else { return };
+fn torches_and_plants(gpu: &Gpu) -> Renderer {
     let voxel = |blocks: &BlockRegistry, BlockPos { x, y, z }| {
         let state = |name| state(blocks, name);
         let block = match (x, y, z) {
@@ -103,10 +111,22 @@ fn torches_and_plants_in_every_state_match_golden() {
         let glow = 13 - (x - 4).abs() - (y - 2).abs() - (z - 4).abs();
         (block, Light::new(6, glow.clamp(0, 15) as u8))
     };
-    let mut renderer = scene(&gpu, voxel, [[0; 3], [0; 3]]);
-    let mut frame = FrameInput::new(camera(DVec3::new(6.4, 3.7, 8.3), -25.0, -26.0, SIZE));
+    scene(gpu, voxel, [[0; 3], [0; 3]])
+}
+
+#[test]
+fn torches_and_plants_in_every_state_match_golden() {
+    let Some(gpu) = testing::gpu() else { return };
+    let mut renderer = torches_and_plants(&gpu);
+    let frame = FrameInput::new(camera(DVec3::new(6.4, 3.7, 8.3), -25.0, -26.0, SIZE));
     matches("shapes_torches_plants", &gpu, &mut renderer, &frame);
-    frame.camera = camera(DVec3::new(1.6, 2.9, 0.9), 142.0, -14.0, SIZE);
+}
+
+#[test]
+fn torches_and_plants_match_golden_from_behind() {
+    let Some(gpu) = testing::gpu() else { return };
+    let mut renderer = torches_and_plants(&gpu);
+    let frame = FrameInput::new(camera(DVec3::new(1.6, 2.9, 0.9), 142.0, -14.0, SIZE));
     matches("shapes_torches_plants_back", &gpu, &mut renderer, &frame);
 }
 
@@ -188,9 +208,15 @@ fn water_over_sand_matches_golden_from_above() {
 fn water_over_sand_matches_golden_from_below() {
     let Some(gpu) = testing::gpu() else { return };
     let mut renderer = scene(&gpu, lake, LAKE);
-    // Up to the surface, and along the floor towards the shore.
     let frame = lake_frame(DVec3::new(9.3, -4.4, -1.2), -21.0, 34.0);
     matches("water_from_below", &gpu, &mut renderer, &frame);
+}
+
+/// Along the floor towards the shore.
+#[test]
+fn the_floor_of_a_lake_matches_golden() {
+    let Some(gpu) = testing::gpu() else { return };
+    let mut renderer = scene(&gpu, lake, LAKE);
     let frame = lake_frame(DVec3::new(9.3, -3.2, 3.2), -72.0, -9.0);
     matches("water_floor", &gpu, &mut renderer, &frame);
 }
@@ -210,9 +236,92 @@ fn glass_in_front_of_water_matches_golden() {
     let mut renderer = scene(&gpu, lake, LAKE);
     let frame = lake_frame(DVec3::new(-8.4, 2.4, 0.3), 32.0, -14.0);
     matches("water_behind_glass", &gpu, &mut renderer, &frame);
-    // And from under water, its surface in front of the glass.
+}
+
+/// From under water, with its surface in front of the glass.
+#[test]
+fn water_in_front_of_glass_matches_golden() {
+    let Some(gpu) = testing::gpu() else { return };
+    let mut renderer = scene(&gpu, lake, LAKE);
     let frame = lake_frame(DVec3::new(-2.5, -0.8, -2.2), -65.0, 45.0);
     matches("water_before_glass", &gpu, &mut renderer, &frame);
+}
+
+/// Shallow water over an uneven floor, whose colour takes a face for almost every block, and a
+/// wall of glass on a bank in it: the water in front of the wall and that behind it each have to
+/// be drawn in their turn.
+#[test]
+fn glass_on_a_coast_matches_golden() {
+    let Some(gpu) = testing::gpu() else { return };
+    let voxel = |blocks: &BlockRegistry, BlockPos { x, y, z }| {
+        let hash = (x.wrapping_mul(0x1F1F_1F1F) ^ z.wrapping_mul(0x3D4D_51CB)).wrapping_mul(0x9E37);
+        let floor = ((z - 32) / 4 + (hash >> 9 & 1)).min(0);
+        let bank = z == 20 && (2..30).contains(&x);
+        lit(match y {
+            1..=4 if bank => state(blocks, "glass"),
+            _ if y < floor || bank && y <= 0 => state(blocks, "sand"),
+            ..=0 => state(blocks, "water"),
+            _ => BlockState::AIR,
+        })
+    };
+    let pos = SectionPos::new(0, 0, 0);
+    let content = base_content();
+    let faces = mesh_of(&content.blocks, pos, |p| voxel(&content.blocks, p))
+        .blended
+        .len();
+    assert!(faces > 256, "{faces}");
+    let mut renderer = scene(&gpu, voxel, [[0, -1, 0], [0; 3]]);
+    let frame = FrameInput::new(camera(DVec3::new(4.0, 3.2, 24.0), 25.0, -12.0, SIZE));
+    matches("water_coast", &gpu, &mut renderer, &frame);
+}
+
+/// The sides of a slab in water lie in the same planes as the water around it. Below the surface
+/// they have to look like those of a whole block, which has no water at its sides.
+#[test]
+fn water_does_not_cover_the_sides_of_a_slab_in_it() {
+    let Some(gpu) = testing::gpu() else { return };
+    let mut look = |name: &str| {
+        let voxel = |blocks: &BlockRegistry, pos: BlockPos| {
+            lit(match (pos.x, pos.y, pos.z) {
+                (_, ..=0, _) => state(blocks, "sand"),
+                (6, 1, 6) => state(blocks, name),
+                (_, 1, _) => state(blocks, "water[level=4]"),
+                _ => BlockState::AIR,
+            })
+        };
+        let mut renderer = scene(&gpu, voxel, [[0; 3], [0; 3]]);
+        [0.0, 0.7, 2.0].map(|away| {
+            let camera = camera(
+                DVec3::new(8.3 + away, 3.4 + away, 8.6 + away),
+                -44.0,
+                -35.0,
+                SIZE,
+            );
+            let image = draw(&gpu, &mut renderer, SIZE, &FrameInput::new(camera));
+            (camera, image)
+        })
+    };
+    let (slab, block) = (look("planks_slab"), look("planks"));
+    for ((camera, slab), (_, block)) in slab.iter().zip(&block) {
+        // Points on the two sides that are seen, up to just below the surface at 7 sixteenths.
+        for (along, up) in (2..19).flat_map(|a| (2..8).map(move |u| (a, u))) {
+            let (along, up) = (f64::from(along) / 20.0, f64::from(up) / 20.0);
+            for point in [
+                DVec3::new(7.0, 1.0 + up, 6.0 + along),
+                DVec3::new(6.0 + along, 1.0 + up, 7.0),
+            ] {
+                let clip = camera.view_projection() * camera.relative(point).extend(1.0);
+                let x = (clip.x / clip.w * 0.5 + 0.5) * SIZE.0 as f32;
+                let y = (0.5 - clip.y / clip.w * 0.5) * SIZE.1 as f32;
+                let [a, b] = [slab, block].map(|image| image.pixel(x as u32, y as u32));
+                let differs = a.iter().zip(&b).any(|(a, b)| a.abs_diff(*b) > 6);
+                assert!(
+                    !differs,
+                    "{point} at {x} {y}: {a:?} on the slab, {b:?} on the block"
+                );
+            }
+        }
+    }
 }
 
 /// As the eye goes under, the line between air and water moves over the picture, and nothing of

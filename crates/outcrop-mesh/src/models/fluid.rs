@@ -391,6 +391,8 @@ pub struct FluidSurface {
     /// The height of the surface in the world. Where the fluid goes on further up than was looked,
     /// that is how far it goes at least.
     pub height: f64,
+    /// Whether nothing solid lies on it.
+    pub open: bool,
 }
 
 /// How many blocks further up to look for a surface.
@@ -423,6 +425,8 @@ pub fn fluid_surface(
         pos = up(pos);
     }
 
+    let open = !props(up(pos)).is_some_and(|p| p.occludes);
+
     let corner = |x: i32, z: i32| {
         let blocks = [(-1, -1), (0, -1), (-1, 0), (0, 0)].map(|(dx, dz)| {
             let beside = BlockPos::new(x + dx, pos.y, z + dz);
@@ -441,7 +445,11 @@ pub fn fluid_surface(
     let north = mix(corner(pos.x, pos.z), corner(pos.x + 1, pos.z), s);
     let south = mix(corner(pos.x, pos.z + 1), corner(pos.x + 1, pos.z + 1), s);
     let height = f64::from(pos.y) + mix(north, south, t);
-    (at.y - above <= height).then_some(FluidSurface { state, height })
+    (at.y - above <= height).then_some(FluidSurface {
+        state,
+        height,
+        open,
+    })
 }
 
 #[cfg(test)]

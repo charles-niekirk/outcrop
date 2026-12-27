@@ -28,7 +28,7 @@ use std::{
 use glam::DVec3;
 use outcrop_content::{Content, Tint};
 use outcrop_mesh::{FaceLinks, Quad, SectionMesh, layout, model_layout};
-use outcrop_types::{Axis, BlockPos, Result, SectionPos};
+use outcrop_types::{Axis, BlockPos, Direction, Result, SectionPos};
 use wgpu::util::{DeviceExt as _, DrawIndexedIndirectArgs, StagingBelt};
 
 use crate::{
@@ -836,6 +836,7 @@ fn model_layout_wgsl() -> String {
     ) {
         source += &format!("const {name}: u32 = {value}u;\n");
     }
+    source += &format!("const UP: u32 = {}u;\n", Direction::Up as u32);
     let [r, g, b] = FLUID_DEEP.to_array();
     source += &format!("const FLUID_DENSITY: f32 = {FLUID_DENSITY:?};\n");
     source += &format!("const FLUID_DEEP = vec3<f32>({r:?}, {g:?}, {b:?});\n");

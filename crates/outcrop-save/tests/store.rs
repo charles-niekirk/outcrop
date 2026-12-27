@@ -256,6 +256,33 @@ fn a_property_that_no_pack_has_is_kept() {
     assert_eq!(back.get(BlockPos::new(2, 100, 3)), state("stone"));
 }
 
+/// Worlds from before water had levels hold plain `water`, which is a source.
+#[test]
+fn water_from_before_it_had_levels_is_a_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let content = content();
+    let state = |name: &str| content.blocks.state(name).unwrap();
+    let pos = ColumnPos::new(0, 0);
+    let at = BlockPos::new(1, 100, 3);
+    let mut store = open(dir.path());
+    let mut column = Column::empty(pos);
+    column.stage = ColumnStage::Features;
+    column.sections[2] = Arc::new(Section::uniform(state("water[level=0]")));
+    column.set(at, state("water[level=0]"));
+    store.save_columns(&[Arc::new(column.clone())]).unwrap();
+    drop(store);
+
+    rename(dir.path(), "water[level=0]", "water");
+    // Also when it has been saved again since.
+    for _ in 0..2 {
+        let mut store = open(dir.path());
+        let back = store.load_column(pos).unwrap().unwrap();
+        assert_eq!(back.get(at), state("water[level=0]"));
+        assert_saved(&back, &with_heights(&content, column.clone()));
+        store.save_columns(&[Arc::new(back)]).unwrap();
+    }
+}
+
 /// Changes a table of a world behind the store's back.
 fn tamper<K: redb::Key + 'static>(
     dir: &Path,

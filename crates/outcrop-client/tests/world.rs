@@ -263,6 +263,84 @@ fn waiting_gives_the_meshes_in_the_order_they_were_asked_for() {
 }
 
 /// The pool may be busy with something else for long.
+/// The sea with its top block at 60, one stone in it, a ledge and a cave that goes far into rock,
+/// both in water. Nothing jumps when the eye comes under them: neither how much water it sees above
+/// itself, nor how bright that is.
+#[test]
+fn a_roof_over_the_eye_is_not_the_surface() {
+    let content = &*CONTENT;
+    let is_fluid = |state: &BlockState| content.blocks.props(*state).shape == Shape::Fluid;
+    let mut states = (0..content.blocks.len()).map(|i| BlockState(i as u16));
+    let water = states.find(is_fluid).expect("in the base pack");
+    let stone = solid(content);
+    let mut world = ClientWorld::new(Arc::clone(content), Arc::clone(&JOBS));
+    for x in 0..2 {
+        let mut column = Column::empty(ColumnPos::new(x, 0));
+        for (bx, z, y) in (0..32 * 32 * 32).map(|i| (i % 32, i / 32 % 32, 32 + i / 1024)) {
+            let pos = BlockPos::new(32 * x + bx, y, z);
+            let is_rock = match (pos.x, y, z) {
+                (5, 52, 16) => true,
+                (12..=14, 53, _) => true,
+                // The cave, 3 high and wide.
+                (30.., 50..=52, 15..=17) => false,
+                (30.., ..=63, _) => true,
+                _ => false,
+            };
+            if is_rock {
+                column.set(pos, stone);
+            } else if y <= 60 {
+                column.set(pos, water);
+            }
+        }
+        // As dark as can be below, so that nothing hides what the search gets wrong.
+        for section in 0..column.light.len() {
+            let is_above = ColumnPos::new(x, 0).section(section).y >= 2;
+            let light = if is_above {
+                Light::FULL_SKY
+            } else {
+                Light::DARK
+            };
+            column.light[section] = Arc::new(LightSection::uniform(light));
+        }
+        world.load(Arc::new(column));
+    }
+    // How much of a point far above is hidden, and the light.
+    let mut at = |x: f64, y: f64, z: f64| {
+        let view = world.fluid_around(&camera(DVec3::new(x, y, z)));
+        let view = view.expect("in the sea");
+        let way = view.surface - y;
+        (view.surface, 1.0 - (-0.11 * way).exp(), f64::from(view.sky))
+    };
+    for (y, z) in [(51.5, 16.5), (51.1, 15.2), (50.3, 17.8), (52.7, 16.4)] {
+        let xs = (0..).map(|i| 1.0 + 0.03 * f64::from(i));
+        let mut before = None;
+        for x in xs.take_while(|x| *x < 60.0) {
+            if y > 52.0 && (4.9..6.1).contains(&x) {
+                // In the stone.
+                before = None;
+                continue;
+            }
+            let (surface, hidden, light) = at(x, y, z);
+            if x < 33.0 {
+                assert_eq!(surface, 60.875, "at {x} {y} {z}");
+            }
+            if let Some((h, l)) = before {
+                let jump = f64::max((hidden - h) as f64, h - hidden)
+                    .max((light - l) as f64)
+                    .max(l - light);
+                assert!(
+                    jump < 0.03,
+                    "at {x} {y} {z}: {h} {l}, then {hidden} {light}"
+                );
+            }
+            before = Some((hidden, light));
+        }
+        // Far inside no light is left, and all fades away.
+        let (_, hidden, light) = at(59.0, y, z);
+        assert!(hidden > 0.9 && light == 0.0, "{hidden} {light}");
+    }
+}
+
 /// The surface of the sea lies in the lowest layer of a section, and its colour comes from how deep
 /// it is, which the sections below decide. No light changes here that would hide a mistake.
 #[test]
@@ -317,7 +395,7 @@ fn the_fluid_around_the_eye_ends_at_its_surface_and_is_as_bright_as_there() {
         column.light = std::array::from_fn(|_| Arc::new(LightSection::uniform(Light::new(sky, 3))));
         world.load(Arc::new(column));
     }
-    let at = |x: f64, y: f64| world.fluid_around(&camera(DVec3::new(x, y, 16.0)));
+    let mut at = |x: f64, y: f64| world.fluid_around(&camera(DVec3::new(x, y, 16.0)));
 
     let top = at(16.0, 60.5).expect("in the lake");
     assert_eq!(top.surface, 60.875);

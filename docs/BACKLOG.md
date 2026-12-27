@@ -35,3 +35,5 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - `RedbStore::open` reads and checks the whole file on the main thread, before the window shows anything (PR-207, for PR-306).
 - Heights are worked out again for a loaded column only if block numbers have moved. A block that changes whether it stops sky light under the same name keeps the old heights (PR-207).
 - Biomes are saved as raw ids (`outcrop-save/src/format.rs`), unlike blocks. PR-301 needs a name table for them once packs can reorder biomes.
+- The fog of water ends at its surface but at no side of it: from inside a waterfall one block thick, or through the glass of an aquarium, the dry world outside is fogged as if it were under water (`fluid_fog` in `outcrop-render/src/shaders/frame.wgsl`, PR-205). It needs the way through the water per pixel, such as from the depth of its nearest side.
+- PR-206: under a wide ceiling water ends two sixteenths below the rock, as in open air, so the roof of a flooded cave shows a surface instead of stone (`height_of` in `outcrop-mesh/src/models/fluid.rs`, PR-205). Water that other water stands higher than could fill its block.

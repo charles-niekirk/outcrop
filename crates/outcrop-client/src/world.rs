@@ -15,6 +15,7 @@ use outcrop_world::{Column, LightSection};
 use rustc_hash::FxHashMap;
 
 use crate::MeshSink;
+use crate::fluid::{Blocks, Openings};
 use crate::meshing::{Answer, Mesher};
 
 /// How much further away a section seems that the camera does not see, as a factor of the squared
@@ -40,6 +41,9 @@ pub struct ClientWorld {
     /// Reused by [`Self::finish_meshes`].
     answers: Vec<Answer>,
     failed: usize,
+    openings: Openings,
+    /// Counts the changes of blocks and light.
+    version: u64,
 }
 
 struct Slot {
@@ -105,6 +109,8 @@ impl ClientWorld {
             links: Vec::new(),
             answers: Vec::new(),
             failed: 0,
+            openings: Openings::default(),
+            version: 0,
         }
     }
 
@@ -162,7 +168,7 @@ impl ClientWorld {
     }
 
     /// The fluid that the camera is in, or so close above that its near edge dips in.
-    pub fn fluid_around(&self, camera: &Camera) -> Option<FluidView> {
+    pub fn fluid_around(&mut self, camera: &Camera) -> Option<FluidView> {
         let eye = camera.position;
         let blocks = &self.content.blocks;
         let surface = fluid_surface(blocks, eye, near_reach(camera), |pos| self.block(pos))?;
@@ -190,12 +196,24 @@ impl ClientWorld {
         let level = |sum: f64| if total > 0.0 { sum / total / 15.0 } else { 0.0 };
         // Light for blocks ends 15 of them below the surface. The fluid itself still glows with
         // what comes in from above, or the open sea would be black.
-        let over = BlockPos::containing(DVec3::new(eye.x, surface.height + 0.5, eye.z));
-        let above = self.column(over.column()).filter(|_| over.y < MAX_Y);
-        let above = above.map_or(0.0, |column| f64::from(column.light(over).sky()) / 15.0);
-        let down = (surface.height - eye.y).max(0.0);
+        let kind = blocks.props(surface.state).block;
+        let mut openings = std::mem::take(&mut self.openings);
+        let opening = openings.around(blocks, self, self.version, kind, (corner, part.to_array()));
+        self.openings = openings;
+        // The surface over the eye, or under a roof that of the nearest place without one.
+        let (mut height, mut lift) = (surface.height, 0.0);
+        if let Some(opening) = opening.filter(|_| !surface.open && eye.y < surface.height) {
+            let middle = |top: BlockPos| top.min_corner() + DVec3::new(0.5, 0.0, 0.5);
+            let get = |pos| self.block(pos);
+            let there = opening.top.map(middle);
+            let there = there.and_then(|top| fluid_surface(blocks, top, 0.0, get));
+            height = there.map_or(eye.y, |there| there.height);
+            lift = opening.lift();
+        }
+        let down = (height - eye.y).max(0.0);
+        let above = opening.map_or(0.0, |opening| opening.light);
         Some(FluidView {
-            surface: surface.height,
+            surface: height + lift,
             tint: blocks.props(surface.state).tint,
             sky: level(sky).max(above / (1.0 + SKY_LOST * down)) as f32,
             block: level(block) as f32,
@@ -204,6 +222,7 @@ impl ClientWorld {
 
     /// Takes in a column, also in place of an older one.
     pub fn load(&mut self, column: Arc<Column>) {
+        self.version += 1;
         let pos = column.pos;
         let sections = |pos: ColumnPos| (0..SECTIONS_PER_COLUMN).map(move |i| pos.section(i));
         if let Some(slot) = self.columns.get_mut(&pos) {
@@ -244,6 +263,7 @@ impl ClientWorld {
         let Some(slot) = self.columns.remove(&pos) else {
             return;
         };
+        self.version += 1;
         for (i, section) in slot.sections.into_iter().enumerate() {
             if let MeshState::Meshing { job, .. } = section.mesh {
                 self.mesher.cancel(job);
@@ -264,6 +284,7 @@ impl ClientWorld {
         let Some(slot) = self.columns.get_mut(&section.column()) else {
             return;
         };
+        self.version += 1;
         let column = Arc::make_mut(&mut slot.column);
         // One bit for each of the 27 sections that see a change.
         let mut touched = 0_u32;
@@ -298,6 +319,7 @@ impl ClientWorld {
         let slot = self.columns.get_mut(&section.column());
         if let (Some(slot), Some(i)) = (slot, section.index_in_column()) {
             Arc::make_mut(&mut slot.column).light[i] = light;
+            self.version += 1;
             // Faces take their light from the voxels in front of them, also across borders.
             self.touch(section, (1 << 27) - 1);
         }
@@ -484,6 +506,17 @@ impl Drop for ClientWorld {
                 self.mesher.cancel(job);
             }
         }
+    }
+}
+
+impl Blocks for ClientWorld {
+    fn block(&self, pos: BlockPos) -> Option<BlockState> {
+        self.block(pos)
+    }
+
+    fn sky_light(&self, pos: BlockPos) -> u8 {
+        self.column(pos.column())
+            .map_or(0, |column| column.light(pos).sky())
     }
 }
 

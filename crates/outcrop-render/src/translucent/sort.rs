@@ -2,25 +2,27 @@
 //! hide them.
 //!
 //! Every face lies in a box, mostly a flat one. If a plane along the grid separates two of them,
-//! the one on the eye's side cannot be hidden by the other. That depends only on which side of
-//! each such plane the eye is, so an order stays right until the eye crosses one.
+//! the one on the eye's side cannot be hidden by the other. So a plane that no face crosses splits
+//! them all: first those beyond it, then those in it, of which none hides another, then those on
+//! the eye's side. What is left where there is no such plane is compared in pairs.
+//!
+//! All that depends only on which side of the planes the eye is, so an order stays right until the
+//! eye crosses one.
+
+use std::{cmp::Reverse, collections::BinaryHeap, ops::Range};
 
 /// The lowest and the highest corner of a face, in sixteenths of a block from the section's.
 pub(super) type Bounds = [[u16; 3]; 2];
 
-/// Up to this many faces every pair is looked at. With more, those further away go first, which
-/// is wrong for some that differ much in size.
-const EXACT: usize = 256;
-const WORDS: usize = EXACT / 64;
-
-/// For the budget of a frame: about how long sorting takes, in pairs of faces.
-pub(super) fn work(faces: usize) -> usize {
-    if faces <= EXACT {
-        faces * faces / 2
-    } else {
-        16 * faces
-    }
-}
+/// Up to this many are compared at once, as looking for a plane takes longer.
+const FEW: usize = 8;
+/// The most pairs to compare for one section. Beyond that, those further away go first, which is
+/// wrong for some that differ much in size.
+const MOST_PAIRS: usize = 1 << 14;
+/// How long it takes to look at a face for a plane, in pairs.
+const LOOK: usize = 8;
+/// One more than the highest coordinate in a section.
+const ENDS: usize = 32 * 16 + 1;
 
 /// Where the eye may go without a new order: strictly inside, or exactly where it was.
 #[derive(Clone, Copy, Debug, Default)]
@@ -42,132 +44,343 @@ impl Valid {
             (low < eye[i] && eye[i] < high) || eye[i] == self.eye[i]
         })
     }
+
+    /// Only on this side of a plane.
+    fn end_at(&mut self, axis: usize, plane: f64) {
+        let [low, high] = &mut self.around[axis];
+        if plane <= self.eye[axis] {
+            *low = low.max(plane);
+        }
+        if plane >= self.eye[axis] {
+            *high = high.min(plane);
+        }
+    }
 }
 
 /// Whether all faces lie in one plane along the grid. None hides another then.
 pub(super) fn is_flat(faces: &[Bounds]) -> bool {
-    let Some(first) = faces.first() else {
+    lie_in_a_plane(faces.iter())
+}
+
+fn lie_in_a_plane<'a>(mut faces: impl Iterator<Item = &'a Bounds>) -> bool {
+    let Some(first) = faces.next() else {
         return true;
     };
-    (0..3).any(|i| {
-        let mut ends = faces.iter().flat_map(|[low, high]| [low[i], high[i]]);
-        ends.all(|end| end == first[0][i])
-    })
+    let mut flat = [0, 1, 2].map(|i| first[0][i] == first[1][i]);
+    for [low, high] in faces {
+        for i in 0..3 {
+            flat[i] &= low[i] == first[0][i] && high[i] == first[0][i];
+        }
+        if flat == [false; 3] {
+            return false;
+        }
+    }
+    flat != [false; 3]
 }
 
 /// Working memory for [`sort`].
 #[derive(Debug, Default)]
 pub(super) struct Scratch {
+    /// What still has to be sorted.
+    ranges: Vec<Range<usize>>,
+    parted: Vec<u32>,
     /// Distance and index, furthest first.
     far: Vec<(f32, u32)>,
+    sides: Vec<Side>,
+    /// Faces in the plane that most of them are in, by axis and height.
+    planes: Vec<u16>,
+    /// Those that are in it, and those that are not.
+    flat: Vec<u32>,
+    others: Vec<u32>,
+    /// Pairs of which the first has to go before the second.
+    pairs: Vec<[u32; 2]>,
+    /// The second ones, and where those of each first one end.
+    after: Vec<u32>,
+    ends: Vec<u32>,
+    /// How many undrawn ones have to go before each. Also marks those that are done.
+    before: Vec<u32>,
+    ready: BinaryHeap<Reverse<u32>>,
 }
 
+const DONE: u32 = u32::MAX;
+
 /// Fills `order` with the indices of `faces` in the order to draw them for an `eye` in the same
-/// units. Returns how long that is right.
+/// units. Returns how long that is right, and about how much work it was, in pairs of faces.
 pub(super) fn sort(
     faces: &[Bounds],
     eye: [f64; 3],
     scratch: &mut Scratch,
     order: &mut Vec<u32>,
-) -> Valid {
+) -> (Valid, usize) {
+    order.clear();
+    order.extend(0..faces.len() as u32);
+    let mut valid = Valid {
+        eye,
+        ..Valid::ALWAYS
+    };
+    let (mut work, mut pairs) = (0, 0);
+    scratch.ranges.clear();
+    scratch.ranges.push(0..faces.len());
+    while let Some(range) = scratch.ranges.pop() {
+        let part = &mut order[range.clone()];
+        work += LOOK * part.len();
+        if lie_in_a_plane(part.iter().map(|&i| &faces[i as usize])) {
+            continue;
+        }
+        let plane = (part.len() > FEW)
+            .then(|| find_plane(faces, part))
+            .flatten();
+        let Some((axis, plane)) = plane else {
+            pairs += compare(faces, part, scratch, &mut valid, MOST_PAIRS - pairs);
+            continue;
+        };
+        // Those beyond it, seen from the eye, then those in it.
+        let is_above = eye[axis] > f64::from(plane);
+        // An eye between the two sides sees none of one through the other, so nothing changes
+        // before it reaches the first face of the other side.
+        let ends = part.iter().map(|&i| faces[i as usize].map(|end| end[axis]));
+        let next = if is_above {
+            ends.map(|[_, high]| high)
+                .filter(|&high| high <= plane)
+                .max()
+        } else {
+            ends.map(|[low, _]| low).filter(|&low| low >= plane).min()
+        };
+        valid.end_at(axis, next.unwrap_or(plane).into());
+        let place = |&i: &u32| {
+            let [low, high] = faces[i as usize].map(|end| end[axis]);
+            match (low < plane, high > plane) {
+                (false, false) => 1,
+                (is_below, _) if is_below == is_above => 0,
+                _ => 2,
+            }
+        };
+        scratch.parted.clear();
+        let mut ends = [0; 3];
+        for (k, end) in ends.iter_mut().enumerate() {
+            let those = part.iter().filter(|i| place(i) == k);
+            scratch.parted.extend(those);
+            *end = range.start + scratch.parted.len();
+        }
+        part.copy_from_slice(&scratch.parted);
+        scratch.ranges.push(range.start..ends[0]);
+        scratch.ranges.push(ends[1]..ends[2]);
+    }
+    (valid, work + pairs)
+}
+
+/// A plane that no face crosses and that has some on both sides, or in it and on one side. The one
+/// that is the most in the middle.
+fn find_plane(faces: &[Bounds], part: &[u32]) -> Option<(usize, u16)> {
+    const WORDS: usize = ENDS.div_ceil(64);
+    // A bit for each plane that a face crosses.
+    let mut crossed = [[0_u64; WORDS]; 3];
+    let (mut least, mut most) = ([u16::MAX; 3], [0; 3]);
+    for &i in part {
+        let [low, high] = faces[i as usize];
+        for axis in 0..3 {
+            least[axis] = least[axis].min(low[axis]);
+            most[axis] = most[axis].max(high[axis]);
+            let (from, to) = (usize::from(low[axis]) + 1, usize::from(high[axis]));
+            if from >= to {
+                continue;
+            }
+            // From `from` up to, but without `to`.
+            for (word, bits) in crossed[axis].iter_mut().enumerate().take((to - 1) / 64 + 1) {
+                let start = 64 * word;
+                if start + 64 > from {
+                    let first = u64::MAX << from.saturating_sub(start);
+                    let last = u64::MAX >> (start + 64).saturating_sub(to);
+                    *bits |= first & last;
+                }
+            }
+        }
+    }
+    let mut best: Option<(u16, usize, u16)> = None;
+    for axis in 0..3 {
+        let (low, high) = (least[axis], most[axis]);
+        let free = |&at: &u16| crossed[axis][usize::from(at) / 64] >> (at % 64) & 1 == 0;
+        let middle = low + (high - low) / 2;
+        let below = (low + 1..=middle).rev().find(free);
+        let above = (middle + 1..high).find(free);
+        for at in below.into_iter().chain(above) {
+            let share = (at - low).min(high - at);
+            if best.is_none_or(|(most, ..)| share > most) {
+                best = Some((share, axis, at));
+            }
+        }
+    }
+    let best = best.map(|(_, axis, at)| (axis, at));
+    best.or_else(|| {
+        // At the very end, if there are faces in the plane.
+        let ends = (0..3).flat_map(|axis| [(axis, least[axis]), (axis, most[axis])]);
+        let mut ends = ends.filter(|&(axis, at)| {
+            (part.iter()).any(|&i| faces[i as usize].iter().all(|end| end[axis] == at))
+        });
+        ends.next()
+    })
+}
+
+/// Sorts by comparing each with each, except those in the plane that most of them are in. Returns
+/// how many pairs that were, at most `limit`: with more, the order goes by distance alone.
+fn compare(
+    faces: &[Bounds],
+    part: &mut [u32],
+    scratch: &mut Scratch,
+    valid: &mut Valid,
+    limit: usize,
+) -> usize {
+    let eye = valid.eye;
     let far = &mut scratch.far;
     far.clear();
-    far.extend(faces.iter().zip(0..).map(|([low, high], i)| {
+    far.extend(part.iter().map(|&i| {
+        let [low, high] = &faces[i as usize];
         let along = |k: usize| f64::from(low[k] + high[k]) / 2.0 - eye[k];
         let distance: f64 = [0, 1, 2].map(along).iter().map(|d| d * d).sum();
         (distance as f32, i)
     }));
     // The index makes the order the same everywhere.
     far.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-    order.clear();
-    if faces.len() > EXACT {
-        order.extend(far.iter().map(|&(_, i)| i));
-        let nearest = far.last().map_or(0.0, |&(distance, _)| f64::from(distance));
-        // A block, and more from further away.
-        let step = 16.0_f64.max(nearest.sqrt() / 8.0);
-        return Valid {
-            eye,
-            around: eye.map(|at| [at - step, at + step]),
-        };
+    for (at, &(_, i)) in part.iter_mut().zip(&*far) {
+        *at = i;
     }
 
     // From here on, faces are numbered as in `far`.
-    let sides: [Side; EXACT] = std::array::from_fn(|i| {
-        far.get(i).map_or(Side::default(), |&(_, face)| {
-            Side::new(&faces[face as usize], eye)
-        })
-    });
-    let sides = &sides[..faces.len()];
-    // How many undrawn ones must go before each, and which must go after it.
-    let mut before = [0_u16; EXACT];
-    let mut after = [[0_u64; WORDS]; EXACT];
-    for (i, a) in sides.iter().enumerate() {
-        for (j, b) in sides.iter().enumerate().skip(i + 1) {
-            let (first, second) = match (a.can_hide(b), b.can_hide(a)) {
-                (true, false) => (j, i),
-                (false, true) => (i, j),
+    let common = if part.len() > FEW {
+        fullest_plane(faces, part, &mut scratch.planes)
+    } else {
+        None
+    };
+    let (flat, others) = (&mut scratch.flat, &mut scratch.others);
+    flat.clear();
+    others.clear();
+    for (i, &face) in (0..).zip(&*part) {
+        let in_plane = |(axis, at)| {
+            faces[face as usize]
+                .iter()
+                .all(|end: &[u16; 3]| end[axis] == at)
+        };
+        if common.is_some_and(in_plane) {
+            flat.push(i);
+        } else {
+            others.push(i);
+        }
+    }
+    let count = others.len() * flat.len() + others.len() * others.len() / 2;
+    if count > limit {
+        let nearest = far.last().map_or(0.0, |&(distance, _)| f64::from(distance));
+        // A block, and more from further away.
+        let step = 16.0_f64.max(nearest.sqrt() / 8.0);
+        for (axis, at) in eye.into_iter().enumerate() {
+            valid.end_at(axis, at - step);
+            valid.end_at(axis, at + step);
+        }
+        return 0;
+    }
+
+    let sides = &mut scratch.sides;
+    sides.clear();
+    sides.extend(part.iter().map(|&i| Side::new(&faces[i as usize], eye)));
+    let pairs = &mut scratch.pairs;
+    pairs.clear();
+    for (n, &i) in others.iter().enumerate() {
+        let one = &sides[i as usize];
+        for &j in others[n + 1..].iter().chain(&*flat) {
+            let other = &sides[j as usize];
+            match (one.can_hide(other), other.can_hide(one)) {
+                (true, false) => pairs.push([j, i]),
+                (false, true) => pairs.push([i, j]),
                 // Neither hides the other, or their boxes overlap. Then the further one goes first
                 // by itself.
-                _ => continue,
-            };
-            before[second] += 1;
-            after[first][second / 64] |= 1 << (second % 64);
-        }
-    }
-    let mut left = [0_u64; WORDS];
-    for i in 0..sides.len() {
-        left[i / 64] |= 1 << (i % 64);
-    }
-    let mut ready = [0_u64; WORDS];
-    for i in bits(left) {
-        if before[i] == 0 {
-            ready[i / 64] |= 1 << (i % 64);
-        }
-    }
-    // The furthest that nothing holds up. If they hold up each other in a circle, the furthest.
-    while let Some(i) = bits(ready).next().or_else(|| bits(left).next()) {
-        order.push(far[i].1);
-        ready[i / 64] &= !(1 << (i % 64));
-        left[i / 64] &= !(1 << (i % 64));
-        for j in bits(after[i]) {
-            before[j] -= 1;
-            if before[j] == 0 {
-                ready[j / 64] |= left[j / 64] & 1 << (j % 64);
+                _ => {}
             }
         }
     }
 
-    let mut valid = Valid {
-        eye,
-        ..Valid::ALWAYS
-    };
-    for end in faces.iter().flatten() {
-        for i in 0..3 {
-            let at = f64::from(end[i]);
-            let [low, high] = &mut valid.around[i];
-            if at <= eye[i] {
-                *low = low.max(at);
-            }
-            if at >= eye[i] {
-                *high = high.min(at);
+    // The pairs by their first ones.
+    let (before, ends, after) = (&mut scratch.before, &mut scratch.ends, &mut scratch.after);
+    before.clear();
+    before.resize(sides.len(), 0);
+    ends.clear();
+    ends.resize(sides.len() + 1, 0);
+    for &[first, second] in &*pairs {
+        before[second as usize] += 1;
+        ends[first as usize + 1] += 1;
+    }
+    for i in 1..ends.len() {
+        ends[i] += ends[i - 1];
+    }
+    after.clear();
+    after.resize(pairs.len(), 0);
+    for &[first, second] in &*pairs {
+        let at = &mut ends[first as usize];
+        after[*at as usize] = second;
+        *at += 1;
+    }
+
+    let ready = &mut scratch.ready;
+    ready.clear();
+    ready.extend(
+        (0..)
+            .zip(&*before)
+            .filter(|(_, n)| **n == 0)
+            .map(|(i, _)| Reverse(i)),
+    );
+    let mut furthest = 0;
+    for at in part.iter_mut() {
+        // The furthest that nothing holds up. If they hold up each other in a circle, the furthest.
+        let i = ready.pop().map_or_else(
+            || {
+                while before[furthest] == DONE {
+                    furthest += 1;
+                }
+                furthest
+            },
+            |Reverse(i)| i as usize,
+        );
+        *at = far[i].1;
+        before[i] = DONE;
+        // Filling them has moved each end to the place of the next.
+        let start = if i == 0 { 0 } else { ends[i - 1] };
+        for &j in &after[start as usize..ends[i] as usize] {
+            let left = &mut before[j as usize];
+            if *left != DONE {
+                *left -= 1;
+                if *left == 0 {
+                    ready.push(Reverse(j));
+                }
             }
         }
     }
-    valid
+
+    for i in &*part {
+        for end in faces[*i as usize] {
+            (0..3).for_each(|axis| valid.end_at(axis, end[axis].into()));
+        }
+    }
+    count
 }
 
-fn bits(words: [u64; WORDS]) -> impl Iterator<Item = usize> {
-    (0..).zip(words).flat_map(|(w, mut word)| {
-        std::iter::from_fn(move || {
-            let i = word.trailing_zeros() as usize;
-            word &= word.wrapping_sub(1);
-            (i < 64).then_some(64 * w + i)
-        })
-    })
+/// The plane that has the most faces in it, if any has.
+fn fullest_plane(faces: &[Bounds], part: &[u32], planes: &mut Vec<u16>) -> Option<(usize, u16)> {
+    planes.clear();
+    planes.resize(3 * ENDS, 0);
+    let mut best = (0, None);
+    for &i in part {
+        let [low, high] = faces[i as usize];
+        for axis in (0..3).filter(|&axis| low[axis] == high[axis]) {
+            let count = &mut planes[axis * ENDS + usize::from(low[axis])];
+            *count = count.saturating_add(1);
+            if *count > best.0 {
+                best = (*count, Some((axis, low[axis])));
+            }
+        }
+    }
+    best.1
 }
 
 /// A face, and on which axes the eye is at or beyond its ends.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 struct Side {
     low: [u16; 3],
     high: [u16; 3],
@@ -260,7 +473,7 @@ mod tests {
             targets in prop::collection::vec(prop::array::uniform3(0.0..130.0_f64), 60),
         ) {
             let mut order = vec![];
-            let valid = sort(&faces, eye, &mut Scratch::default(), &mut order);
+            let (valid, _) = sort(&faces, eye, &mut Scratch::default(), &mut order);
             let mut all = order.clone();
             all.sort_unstable();
             prop_assert_eq!(all, (0..faces.len() as u32).collect::<Vec<_>>());
@@ -300,7 +513,7 @@ mod tests {
     fn an_order_holds_until_a_plane_is_crossed() {
         let faces = [[[0, 0, 0], [16, 16, 0]], [[0, 0, 32], [16, 16, 32]]];
         let mut order = vec![];
-        let valid = sort(
+        let (valid, _) = sort(
             &faces,
             [8.0, 8.0, 40.0],
             &mut Scratch::default(),
@@ -309,7 +522,7 @@ mod tests {
         assert_eq!(order, [0, 1]);
         assert!(valid.holds([15.0, 1.0, 33.0]) && valid.holds([8.0, 8.0, 1e6]));
         assert!(!valid.holds([8.0, 8.0, 31.0]) && !valid.holds([17.0, 8.0, 40.0]));
-        let valid = sort(
+        let (valid, _) = sort(
             &faces,
             [8.0, 8.0, -1.0],
             &mut Scratch::default(),
@@ -318,7 +531,7 @@ mod tests {
         assert_eq!(order, [1, 0]);
         assert!(valid.holds([8.0, 8.0, -1.0]) && !valid.holds([8.0, 8.0, 1.0]));
         // On a plane it holds only there.
-        let valid = sort(
+        let (valid, _) = sort(
             &faces,
             [8.0, 8.0, 32.0],
             &mut Scratch::default(),
@@ -327,18 +540,69 @@ mod tests {
         assert!(valid.holds([8.0, 8.0, 32.0]) && !valid.holds([8.0, 8.0, 32.5]));
     }
 
+    /// Boxes that all overlap, which no order can be right for.
     #[test]
-    fn many_faces_go_by_their_distance() {
-        let face = |i: u16| [[0, i, 0], [16, i, 16]];
-        let faces: Vec<_> = (0..EXACT as u16 + 9).map(face).collect();
+    fn what_takes_too_long_goes_by_distance() {
+        let face = |i: u16| [[0, i, 0], [16, 480, 16]];
+        let faces: Vec<_> = (0..400).map(face).collect();
         let mut order = vec![];
-        let valid = sort(
-            &faces,
-            [8.0, 1000.0, 8.0],
-            &mut Scratch::default(),
-            &mut order,
-        );
-        assert!(order.is_sorted());
+        let eye = [8.0, 1000.0, 8.0];
+        let (valid, work) = sort(&faces, eye, &mut Scratch::default(), &mut order);
+        assert!(order.is_sorted() && work < MOST_PAIRS);
         assert!(valid.holds([8.0, 1010.0, 8.0]) && !valid.holds([8.0, 1500.0, 8.0]));
+    }
+
+    /// A pool whose surface is one plane in many pieces, with panes standing in it in such a way
+    /// that no plane parts the pieces.
+    fn coast(pieces: &[u16], panes: &[[u16; 3]]) -> Vec<Bounds> {
+        let mut faces = vec![];
+        for (z, &length) in (0..32).zip(pieces.iter().cycle()) {
+            let mut x = z % length;
+            while x < 32 {
+                let end = (x + length).min(32);
+                faces.push([[16 * x, 14, 16 * z], [16 * end, 14, 16 * z + 16]]);
+                x = end;
+            }
+        }
+        for &[x, z, height] in panes {
+            let [x, z, top] = [16 * x, 16 * z, 16 * height];
+            faces.push([[x, 0, z], [x, top, z + 16]]);
+            faces.push([[x + 16, 0, z], [x + 16, top, z + 16]]);
+            faces.push([[x, 0, z], [x + 16, top, z]]);
+            faces.push([[x, 0, z + 16], [x + 16, top, z + 16]]);
+        }
+        faces
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(24))]
+
+        /// With several hundred faces, as shallow water has.
+        #[test]
+        fn coasts_are_sorted_as_well_as_a_few_faces(
+            pieces in prop::collection::vec(1_u16..5, 1..7),
+            panes in prop::collection::vec([0_u16..32, 0_u16..32, 1_u16..5], 1..12),
+            eye in [-100.0..600.0_f64, -40.0..200.0_f64, -100.0..600.0_f64],
+        ) {
+            let faces = coast(&pieces, &panes);
+            let (order, work) = {
+                let mut order = vec![];
+                let (_, work) = sort(&faces, eye, &mut Scratch::default(), &mut order);
+                (order, work)
+            };
+            prop_assert!(faces.len() > 250 && work < 160_000, "{} faces, {work}", faces.len());
+            let mut all = order.clone();
+            all.sort_unstable();
+            prop_assert_eq!(all, (0..faces.len() as u32).collect::<Vec<_>>());
+            let sides: Vec<_> = order.iter().map(|&i| Side::new(&faces[i as usize], eye)).collect();
+            for (n, early) in sides.iter().enumerate() {
+                for late in &sides[n + 1..] {
+                    prop_assert!(
+                        !early.can_hide(late) || late.can_hide(early),
+                        "{early:?} is drawn before {late:?}"
+                    );
+                }
+            }
+        }
     }
 }

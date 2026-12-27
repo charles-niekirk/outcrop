@@ -19,9 +19,9 @@ use sort::{Bounds, Scratch, Valid};
 
 const VEIL_WGSL: &str = include_str!("../shaders/translucent.wgsl");
 
-/// The most sorting in a frame, in pairs of faces: some 0.1 ms. The rest waits with the order it
-/// has, nearest sections first, but one goes in any case.
-const SORT_BUDGET: usize = 160_000;
+/// The most sorting in a frame, in the units of [`sort::sort`]: some 0.2 ms. The rest waits with
+/// the order it has. One section goes in any case.
+const SORT_BUDGET: usize = 80_000;
 /// Indices of a face, and their bytes.
 const INDICES: u32 = layout::INDICES.len() as u32;
 const FACE_BYTES: u64 = INDICES as u64 * size_of::<u32>() as u64;
@@ -55,6 +55,9 @@ struct Section {
     written: bool,
     /// How long they are in the right order. None were ever, without this.
     valid: Option<Valid>,
+    /// In which frame they were sorted, and how much work it was. 0 if never.
+    sorted: u64,
+    work: usize,
 }
 
 /// A section to draw.
@@ -82,6 +85,7 @@ impl Shared {
         section.faces.clear();
         section.faces.extend(quads.iter().map(ModelQuad::bounds));
         section.written = false;
+        (section.sorted, section.work) = (0, 0);
         section.valid = sort::is_flat(&section.faces).then_some(Valid::ALWAYS);
         if old != new {
             // Copies and draws go to the GPU in order, so a place may be used again at once.
@@ -130,6 +134,10 @@ struct Sorter {
     scratch: Scratch,
     order: Vec<u32>,
     words: Vec<u32>,
+    frame: u64,
+    /// Sections in view that need a new order: when they had the last one, and their place in the
+    /// list of those in view.
+    waiting: Vec<(u64, usize)>,
     stats: TranslucentStats,
 }
 
@@ -208,38 +216,64 @@ impl Sorter {
     /// Finds an order for the sections in view that need one, as far as the budget allows, and
     /// hands it to `write` with the place it belongs in.
     fn run(&mut self, shared: &mut Shared, eye: glam::DVec3, mut write: impl FnMut(u32, &[u32])) {
-        let mut budget = SORT_BUDGET;
-        for visible in &shared.visible {
+        self.frame += 1;
+        self.waiting.clear();
+        for (i, visible) in shared.visible.iter().enumerate() {
             let section = &mut shared.sections[visible.slot as usize];
-            let count = section.faces.len();
-            self.stats.faces += count;
-            let eye = ((eye - visible.pos.origin().min_corner()) * 16.0).to_array();
-            let right = section.valid.is_some_and(|valid| valid.holds(eye));
-            if right && section.written {
-                continue;
+            self.stats.faces += section.faces.len();
+            if !section
+                .valid
+                .is_some_and(|v| v.holds(from_section(eye, visible)))
+            {
+                self.waiting.push((section.sorted, i));
+            } else if !section.written {
+                self.order.clear();
+                self.order.extend(0..section.faces.len() as u32);
+                write(section.place, indices(&self.order, &mut self.words));
+                section.written = true;
             }
-            self.order.clear();
-            if right {
-                self.order.extend(0..count as u32);
-            } else if self.stats.sorted == 0 || sort::work(count) <= budget {
-                budget = budget.saturating_sub(sort::work(count));
-                self.stats.sorted += 1;
-                let valid = sort::sort(&section.faces, eye, &mut self.scratch, &mut self.order);
+        }
+
+        // Whoever has waited the longest goes first, or some that need it in every frame would
+        // never leave any time for the others. Of those the nearest.
+        self.waiting.sort_unstable();
+        let mut budget = SORT_BUDGET;
+        for &(_, i) in &self.waiting {
+            let visible = &shared.visible[i];
+            let section = &mut shared.sections[visible.slot as usize];
+            if self.stats.sorted == 0 || section.work.max(section.faces.len()) <= budget {
+                let eye = from_section(eye, visible);
+                let (scratch, order) = (&mut self.scratch, &mut self.order);
+                let (valid, work) = sort::sort(&section.faces, eye, scratch, order);
                 section.valid = Some(valid);
+                (section.sorted, section.work) = (self.frame, work);
+                budget = budget.saturating_sub(work);
+                self.stats.sorted += 1;
             } else {
                 self.stats.waiting += 1;
                 if section.written {
                     continue;
                 }
-                self.order.extend(0..count as u32);
+                self.order.clear();
+                self.order.extend(0..section.faces.len() as u32);
             }
             section.written = true;
-            self.words.clear();
-            let corners = |&face: &u32| layout::INDICES.map(|corner| 4 * face + corner);
-            self.words.extend(self.order.iter().flat_map(corners));
-            write(section.place, &self.words);
+            write(section.place, indices(&self.order, &mut self.words));
         }
     }
+}
+
+/// The eye in the units of [`Bounds`].
+fn from_section(eye: glam::DVec3, visible: &Visible) -> [f64; 3] {
+    ((eye - visible.pos.origin().min_corner()) * 16.0).to_array()
+}
+
+/// The indices of the corners of faces.
+fn indices<'a>(faces: &[u32], words: &'a mut Vec<u32>) -> &'a [u32] {
+    words.clear();
+    let corners = |&face: &u32| layout::INDICES.map(|corner| 4 * face + corner);
+    words.extend(faces.iter().flat_map(corners));
+    words
 }
 
 impl Pass for Translucent {
@@ -441,5 +475,64 @@ mod tests {
         shared.set(4, &many[1..5000]);
         assert_eq!(shared.sections[4].place, place);
         assert!(!shared.sections[4].written);
+    }
+
+    /// Panes in three directions, a block apart, which have to be sorted again wherever the eye
+    /// goes.
+    fn lattice(size: u16) -> Section {
+        let cell = |i: u16| [i % size, i / size % size, i / size / size].map(|c| 16 * c);
+        let faces = (0..size.pow(3)).flat_map(|i| {
+            let low = cell(i);
+            (0..3).map(move |axis| {
+                let mut high = low.map(|c| c + 16);
+                high[axis] = low[axis];
+                [low, high]
+            })
+        });
+        Section {
+            faces: faces.collect(),
+            ..Section::default()
+        }
+    }
+
+    /// One takes more than the budget of a frame, and more others need sorting than fit in it.
+    #[test]
+    fn no_section_waits_for_ever() {
+        let mut shared = Shared::new(false);
+        for (slot, size) in [18, 7, 7, 7, 14, 7, 7, 7, 7, 7].into_iter().enumerate() {
+            shared.sections.push(lattice(size));
+            shared.push_visible(Visible {
+                pos: SectionPos::new(slot as i32, 0, 0),
+                slot: slot as u32,
+                page: 0,
+                first: 0,
+            });
+        }
+        let mut sorter = Sorter::default();
+        let mut waited = [0; 10];
+        for frame in 0..60 {
+            sorter.stats = TranslucentStats::default();
+            // Flies through all of them.
+            let eye = glam::DVec3::new(
+                -3.0 + 1.1 * f64::from(frame),
+                5.5,
+                0.5 + 0.3 * f64::from(frame),
+            );
+            // All need it: some because their planes are crossed, the rest are made to.
+            shared
+                .sections
+                .iter_mut()
+                .for_each(|section| section.valid = None);
+            sorter.run(&mut shared, eye, |_, _| {});
+            assert!(sorter.stats.sorted > 0);
+            for (section, waited) in shared.sections.iter().zip(&mut waited) {
+                *waited = if section.sorted == sorter.frame {
+                    0
+                } else {
+                    *waited + 1
+                };
+                assert!(*waited <= 10, "frame {frame}: {waited}");
+            }
+        }
     }
 }
