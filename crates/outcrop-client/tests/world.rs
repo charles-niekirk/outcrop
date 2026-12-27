@@ -12,8 +12,10 @@ use glam::DVec3;
 use outcrop_client::ClientWorld;
 use outcrop_content::Content;
 use outcrop_jobs::{JobCounts, JobPool};
+use outcrop_mesh::{FaceLinks, connectivity};
 use outcrop_types::{
-    BlockPos, BlockState, ColumnPos, LocalPos, MIN_Y, SECTIONS_PER_COLUMN, SectionPos,
+    BlockPos, BlockState, ColumnPos, LocalPos, MIN_Y, SECTION_VOLUME, SECTIONS_PER_COLUMN,
+    SectionPos,
 };
 use outcrop_world::{Column, Light, LightSection, Section};
 use proptest::prelude::*;
@@ -24,8 +26,8 @@ fn sections(pos: ColumnPos) -> impl Iterator<Item = SectionPos> {
     (0..SECTIONS_PER_COLUMN).map(move |i| pos.section(i))
 }
 
-/// Every section with all its neighbours looks as it should, and nothing is left of columns that
-/// are gone.
+/// Every section with all its neighbours looks as it should and is linked through as it should
+/// be, and nothing is left of columns that are gone.
 fn check(world: &ClientWorld, content: &Content, screen: &Screen) {
     for pos in screen.meshes.keys() {
         assert!(world.column(pos.column()).is_some(), "{pos:?} is a ghost");
@@ -35,6 +37,9 @@ fn check(world: &ClientWorld, content: &Content, screen: &Screen) {
             let mesh = expected(world, content, section);
             let shown = screen.meshes.get(&section);
             assert!(shown == (!mesh.is_empty()).then_some(&mesh), "{section:?}");
+            let blocks = &world.column(pos).expect("surrounded").sections;
+            let links = connectivity(&blocks[section.index_in_column().unwrap()], &content.blocks);
+            assert_eq!(screen.links(section), links, "{section:?}");
         }
     }
 }
@@ -180,6 +185,57 @@ fn a_section_that_gets_buried_loses_its_faces() {
     world.load(full(hole));
     settle(&mut world, &camera(EYE), &mut screen);
     assert!(!screen.meshes.contains_key(&wall));
+    check(&world, &content, &screen);
+}
+
+/// Culling goes by them: links that stay closed after a change hide what has come into view.
+#[test]
+fn links_follow_edits_and_columns_that_come_and_go() {
+    let content = content();
+    let jobs = Arc::new(JobPool::new(2).unwrap());
+    let mut world = ClientWorld::new(Arc::clone(&content), jobs);
+    let mut screen = Screen::default();
+    let stone = solid(&content);
+    let rock = |pos: ColumnPos| {
+        let mut column = Column::empty(pos);
+        for section in &mut column.sections {
+            *section = Arc::new(Section::uniform(stone));
+        }
+        Arc::new(column)
+    };
+    let all = |state: BlockState| -> Vec<_> {
+        (0..SECTION_VOLUME)
+            .map(|i| (LocalPos::from_index(i).expect("inside"), state))
+            .collect()
+    };
+    square(2).for_each(|pos| world.load(rock(pos)));
+    settle(&mut world, &camera(EYE), &mut screen);
+    let dug = SectionPos::new(0, 2, 0);
+    assert_eq!(screen.links(dug), FaceLinks::NONE);
+
+    // All at once: nothing of it has faces afterwards, so only the links say what changed.
+    world.set_blocks(dug, &all(BlockState::AIR));
+    settle(&mut world, &camera(EYE), &mut screen);
+    assert!(!screen.meshes.contains_key(&dug));
+    assert_eq!(screen.links(dug), FaceLinks::ALL);
+    check(&world, &content, &screen);
+
+    world.set_blocks(dug, &all(stone));
+    settle(&mut world, &camera(EYE), &mut screen);
+    assert_eq!(screen.links(dug), FaceLinks::NONE);
+    check(&world, &content, &screen);
+
+    world.unload(dug.column(), &mut screen);
+    assert_eq!(screen.links(dug), FaceLinks::ALL, "what is gone is open");
+    world.load(rock(dug.column()));
+    settle(&mut world, &camera(EYE), &mut screen);
+    assert_eq!(screen.links(dug), FaceLinks::NONE);
+    check(&world, &content, &screen);
+
+    // A new version of a column that is there.
+    world.load(Arc::new(Column::empty(dug.column())));
+    settle(&mut world, &camera(EYE), &mut screen);
+    assert_eq!(screen.links(dug), FaceLinks::ALL);
     check(&world, &content, &screen);
 }
 

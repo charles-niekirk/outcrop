@@ -16,6 +16,8 @@ pub enum Action {
     CaptureMouse,
     ReleaseMouse,
     ToggleOverlay,
+    /// Goes through the ways of showing what cave culling leaves out, while the overlay is visible.
+    CullingView,
     /// On foot. Shares its button with `Rise`, which is for flying.
     Jump,
     /// Walk slowly without falling off ledges, and dive.
@@ -25,7 +27,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::MoveForward,
         Self::MoveBack,
         Self::MoveLeft,
@@ -36,6 +38,7 @@ impl Action {
         Self::CaptureMouse,
         Self::ReleaseMouse,
         Self::ToggleOverlay,
+        Self::CullingView,
         Self::Jump,
         Self::Sneak,
         Self::ToggleFlying,
@@ -163,6 +166,7 @@ impl Default for Bindings {
             // macOS keeps F3 for itself on many keyboards.
             (K::F3, A::ToggleOverlay),
             (K::KeyO, A::ToggleOverlay),
+            (K::KeyV, A::CullingView),
         ];
         let mut buttons = vec![(Button::Mouse(MouseButton::Left), A::CaptureMouse)];
         buttons.extend(keys.map(|(key, action)| (Button::Key(key), action)));

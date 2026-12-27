@@ -24,6 +24,10 @@ bench = false
 name = "terrain"
 harness = false
 
+[[bench]]
+name = "walk"
+harness = false
+
 [dependencies]
 outcrop-content.workspace = true
 outcrop-mesh.workspace = true
@@ -45,5 +49,6 @@ outcrop-protocol.workspace = true
 outcrop-world.workspace = true
 outcrop-worldgen.workspace = true
 clap.workspace = true
+criterion.workspace = true
 tempfile.workspace = true
 proptest.workspace = true

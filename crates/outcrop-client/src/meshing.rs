@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crossbeam_channel::{Receiver, Sender, bounded};
 use outcrop_content::Content;
 use outcrop_jobs::{JobId, JobKind, JobPool};
-use outcrop_mesh::{Neighbourhood, Scratch, SectionMesh, mesh_section};
+use outcrop_mesh::{FaceLinks, Neighbourhood, Scratch, SectionMesh, mesh_section};
 use outcrop_render::Terrain;
 use outcrop_types::SectionPos;
 
@@ -14,12 +14,20 @@ use outcrop_types::SectionPos;
 pub trait MeshSink {
     /// Shows a section with these quads, instead of those it had. May be called with none.
     fn upload(&mut self, pos: SectionPos, mesh: &SectionMesh);
+    /// Which faces see each other through a section that has nothing to show. One that nothing
+    /// was said of is open.
+    fn set_links(&mut self, pos: SectionPos, links: FaceLinks);
+    /// Forgets the section.
     fn remove(&mut self, pos: SectionPos);
 }
 
 impl MeshSink for Terrain {
     fn upload(&mut self, pos: SectionPos, mesh: &SectionMesh) {
         self.upload(pos, mesh);
+    }
+
+    fn set_links(&mut self, pos: SectionPos, links: FaceLinks) {
+        self.set_links(pos, links);
     }
 
     fn remove(&mut self, pos: SectionPos) {

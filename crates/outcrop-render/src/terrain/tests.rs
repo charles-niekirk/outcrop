@@ -164,6 +164,10 @@ fn a_warm_frame_allocates_nothing() {
         &FrameInput::new(camera),
     );
     let terrain: &mut Terrain = renderer.pass_mut().unwrap();
+    // Rock here and there, for the walk to go round.
+    for pos in positions(300).step_by(7) {
+        terrain.set_links(SectionPos::new(pos.x, pos.y + 4, pos.z), FaceLinks::NONE);
+    }
 
     let mut frame = |i: usize| {
         let before = ALLOCATIONS.get();
@@ -173,6 +177,8 @@ fn a_warm_frame_allocates_nothing() {
         }
         terrain.store.begin_frame();
         let bytes = terrain.store.transfer(u64::MAX, |_| ());
+        // A walk in every frame.
+        terrain.rest = Rest::default();
         terrain.list_draws(camera.position, &camera.frustum());
         assert!(bytes > 0 && terrain.stats.draws > 100);
         ALLOCATIONS.get() - before
@@ -181,6 +187,94 @@ fn a_warm_frame_allocates_nothing() {
     assert!(cold > 0, "or the counter does not work");
     let warm: usize = (200..400).map(&mut frame).sum();
     assert_eq!(warm, 0);
+}
+
+/// A walk that finds little is not repeated for a while, unless the eye moves on.
+#[test]
+fn the_walk_rests_while_it_finds_little() {
+    let Some(gpu) = testing::gpu() else { return };
+    let mut renderer = renderer(&gpu, 1 << 20, ORIGINS);
+    let target = Offscreen::new(&gpu, SIZE.0, SIZE.1);
+    let frame = |renderer: &mut Renderer, camera: Camera| {
+        renderer.render(target.view(), &FrameInput::new(camera));
+        renderer.pass_mut::<Terrain>().unwrap().stats()
+    };
+    let eye = Camera {
+        position: DVec3::new(16.0, 16.0, 100.0),
+        yaw: 0.0,
+        pitch: 0.0,
+        ..camera()
+    };
+    // Two walls of sections across the view, with room for rock between them and the eye.
+    let terrain: &mut Terrain = renderer.pass_mut().unwrap();
+    for x in -3..=3 {
+        for z in [-2, -1] {
+            terrain.upload(SectionPos::new(x, 0, z), &mesh(5, 1));
+        }
+    }
+    // One behind the eye, so that the walk has the whole way from the eye to the walls.
+    terrain.upload(SectionPos::new(0, 0, 5), &mesh(5, 1));
+
+    let open = frame(&mut renderer, eye);
+    assert!(open.walked && open.visible_sections > 4);
+    assert_eq!((open.culled_sections, open.resting), (0, Some(0)));
+    for _ in 0..cull::REST {
+        let stats = frame(&mut renderer, eye);
+        assert!(!stats.walked && stats.resting == Some(0));
+        assert_eq!(stats.draws, open.draws);
+    }
+    assert!(frame(&mut renderer, eye).walked);
+    assert!(!frame(&mut renderer, eye).walked);
+
+    // So does asking for it.
+    renderer.pass_mut::<Terrain>().unwrap().end_rest();
+    assert!(frame(&mut renderer, eye).walked);
+    assert!(!frame(&mut renderer, eye).walked);
+
+    // Another section ends the rest.
+    let moved = Camera {
+        position: eye.position + DVec3::new(0.0, 0.0, 32.0),
+        ..eye
+    };
+    assert!(frame(&mut renderer, moved).walked);
+    assert!(!frame(&mut renderer, moved).walked);
+
+    // Rock in front of everything. The rest runs out first, then every frame walks.
+    let terrain: &mut Terrain = renderer.pass_mut().unwrap();
+    for x in -8..=8 {
+        for y in -8..=8 {
+            terrain.set_links(SectionPos::new(x, y, 1), FaceLinks::NONE);
+        }
+    }
+    for _ in 0..cull::REST - 1 {
+        assert!(!frame(&mut renderer, moved).walked);
+    }
+    for _ in 0..3 {
+        let stats = frame(&mut renderer, moved);
+        assert!(stats.walked && stats.resting.is_none());
+        assert!(stats.culled_sections > 4 && stats.visible_sections == 0);
+    }
+
+    // The debug view walks in every frame, and the usual one walks at once after it.
+    let terrain: &mut Terrain = renderer.pass_mut().unwrap();
+    for x in -8..=8 {
+        for y in -8..=8 {
+            terrain.set_links(SectionPos::new(x, y, 1), FaceLinks::ALL);
+        }
+    }
+    assert!(frame(&mut renderer, moved).walked);
+    assert!(!frame(&mut renderer, moved).walked);
+    for (view, walks) in [(CullingView::ShowCulled, true), (CullingView::Off, false)] {
+        let terrain: &mut Terrain = renderer.pass_mut().unwrap();
+        terrain.set_culling_view(view);
+        for _ in 0..3 {
+            let stats = frame(&mut renderer, moved);
+            assert_eq!((stats.walked, stats.resting), (walks, None));
+        }
+    }
+    let terrain: &mut Terrain = renderer.pass_mut().unwrap();
+    terrain.set_culling_view(CullingView::On);
+    assert!(frame(&mut renderer, moved).walked);
 }
 
 /// Whatever the size of the meshes: a section can have far more quads than most do.

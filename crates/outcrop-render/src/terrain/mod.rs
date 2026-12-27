@@ -22,11 +22,13 @@ use std::{ops::Range, path::PathBuf};
 
 use glam::DVec3;
 use outcrop_content::Content;
-use outcrop_mesh::{Quad, SectionMesh, layout};
-use outcrop_types::{Axis, Result, SectionPos};
+use outcrop_mesh::{FaceLinks, Quad, SectionMesh, layout};
+use outcrop_types::{Axis, BlockPos, Result, SectionPos};
 use wgpu::util::{DeviceExt as _, DrawIndexedIndirectArgs, StagingBelt};
 
 use crate::{Frustum, Pass, PassSetup, Prepare, Stage, depth_test};
+use cull::Rest;
+pub use cull::SectionGraph;
 use store::{LAYERS, Store, Transfer};
 
 const TERRAIN_WGSL: &str = include_str!("../shaders/terrain.wgsl");
@@ -42,6 +44,29 @@ const DEFAULT_UPLOAD_BUDGET: u64 = 8 << 20;
 const ORIGINS: u32 = 1 << 14;
 const ORIGIN_BYTES: u64 = size_of::<[i32; 4]>() as u64;
 const DRAW_BYTES: u64 = size_of::<DrawIndexedIndirectArgs>() as u64;
+
+/// What to do about sections that lie behind rock, see [`SectionGraph`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CullingView {
+    /// Leave them out.
+    #[default]
+    On,
+    /// Draw only them, to see what is left out.
+    ShowCulled,
+    /// Draw them too.
+    Off,
+}
+
+impl CullingView {
+    /// The next one, to go round with one key.
+    pub fn next(self) -> Self {
+        match self {
+            Self::On => Self::ShowCulled,
+            Self::ShowCulled => Self::Off,
+            Self::Off => Self::On,
+        }
+    }
+}
 
 /// sRGB by tint number: none, grass, foliage, water. Fixed until PR-301.
 const TINTS: [[u8; 3]; 4] = [
@@ -73,6 +98,13 @@ pub struct Terrain {
     pages: Vec<Page>,
     belt: StagingBelt,
     upload_budget: u64,
+    /// Which sections are linked through.
+    graph: SectionGraph,
+    view: CullingView,
+    /// Frames that go without a walk.
+    rest: Rest,
+    /// See [`Self::set_eye_in_rock`].
+    eye_in_rock: bool,
     /// The visible sections, see [`cull::visible`].
     order: Vec<u64>,
     /// The arguments of all draws, when they go to the GPU in a buffer.
@@ -107,6 +139,14 @@ pub struct TerrainStats {
     /// Size of the buffers of quads.
     pub buffer_bytes: u64,
     pub visible_sections: usize,
+    /// Sections that the camera looks at, but that were left out because they lie behind rock.
+    pub culled_sections: usize,
+    pub culling: CullingView,
+    /// Whether this frame walked through the sections to find those.
+    pub walked: bool,
+    /// Set while walks are few and far between because the last one found little: what it left
+    /// out. Frames without a walk leave out nothing.
+    pub resting: Option<usize>,
     pub draws: usize,
     /// Quads in those draws.
     pub drawn_quads: u64,
@@ -182,6 +222,10 @@ impl Terrain {
             pages: Vec::new(),
             belt: StagingBelt::new(device.clone(), STAGING_BYTES),
             upload_budget: DEFAULT_UPLOAD_BUDGET,
+            graph: SectionGraph::default(),
+            view: CullingView::default(),
+            rest: Rest::default(),
+            eye_in_rock: false,
             order: Vec::new(),
             indirect: indirect_buffer(device, 1024),
             can_multi_draw,
@@ -191,17 +235,54 @@ impl Terrain {
     }
 
     /// Shows a section with these quads from one of the next frames on. Until then it stays as
-    /// it was. Replaces an earlier mesh, and an empty one is the same as [`Self::remove`].
+    /// it was, and so do its [links](SectionMesh::links). Replaces an earlier mesh. An empty one
+    /// is the same as [`Self::set_links`].
     ///
     /// Sections go in the order in which they came, those that are shown already before new ones.
     /// New ones still get a turn after every few of those.
     pub fn upload(&mut self, pos: SectionPos, mesh: &SectionMesh) {
-        self.store.upload(pos, mesh);
+        if mesh.is_empty() {
+            self.set_links(pos, mesh.links);
+        } else {
+            self.store.upload(pos, mesh);
+        }
     }
 
-    /// Stops showing a section, and forgets a mesh of it that is still waiting.
-    pub fn remove(&mut self, pos: SectionPos) {
+    /// Stops showing a section that has no quads, and takes note of which of its faces see each
+    /// other, which matters for what lies behind it: air is open, rock is not.
+    pub fn set_links(&mut self, pos: SectionPos, links: FaceLinks) {
         self.store.remove(pos);
+        self.graph.set(pos, links);
+    }
+
+    /// Stops showing a section, and forgets a mesh of it that is still waiting. It counts as
+    /// open from then on.
+    pub fn remove(&mut self, pos: SectionPos) {
+        self.set_links(pos, FaceLinks::ALL);
+    }
+
+    /// Sections behind rock are left out, unless said otherwise. See [`CullingView`].
+    ///
+    /// While there is little to leave out, most frames do not look for it and draw everything.
+    pub fn set_culling_view(&mut self, view: CullingView) {
+        self.view = view;
+    }
+
+    pub fn culling_view(&self) -> CullingView {
+        self.view
+    }
+
+    /// Makes the next frame walk, whatever the last walk found. For counts of a single frame,
+    /// which must not depend on where in a rest that frame falls.
+    pub fn end_rest(&mut self) {
+        self.rest = Rest::default();
+    }
+
+    /// Say whether the camera is in or right next to a block that occludes, or anywhere else
+    /// from which the drawn world has holes, such as below it. Nothing is culled then, because
+    /// an eye in rock sees through it to what lies behind.
+    pub fn set_eye_in_rock(&mut self, in_rock: bool) {
+        self.eye_in_rock = in_rock;
     }
 
     /// The most bytes to send to the GPU in one frame, 8 MB unless set. The rest waits, but at
@@ -275,6 +356,7 @@ impl Terrain {
             belt,
             upload_budget,
             stats,
+            graph,
             ..
         } = self;
         let device = &ctx.gpu.device;
@@ -315,7 +397,9 @@ impl Terrain {
                 page_quads,
                 first,
                 quads,
+                links,
             } = transfer;
+            graph.set(pos, links);
             // The store fills its pages in order, so at most one is new.
             if page as usize == pages.len() {
                 let size = u64::from(page_quads) * layout::STRIDE as u64;
@@ -354,7 +438,33 @@ impl Terrain {
     /// Finds out what to draw in this frame, for each page and layer.
     fn list_draws(&mut self, eye: DVec3, frustum: &Frustum) {
         let sections = self.store.positions();
-        cull::visible(sections, eye, frustum, &mut self.order);
+        let eye_section = BlockPos::containing(eye).section();
+        // Only the usual view rests. After anything else it walks at once.
+        let may_rest = self.view == CullingView::On && !self.eye_in_rock;
+        if !may_rest {
+            self.rest = Rest::default();
+        }
+        let walked = self.view != CullingView::Off
+            && !self.eye_in_rock
+            && self.rest.is_over(eye_section)
+            && cull::bounds(sections).is_some_and(|bounds| self.graph.walk(eye, frustum, bounds));
+        let (graph, only_culled) = (&self.graph, self.view == CullingView::ShowCulled);
+        let mut culled_sections = 0;
+        cull::visible(
+            sections,
+            eye,
+            frustum,
+            |pos| {
+                let reached = !walked || graph.reached(pos);
+                culled_sections += usize::from(!reached);
+                reached != only_culled
+            },
+            &mut self.order,
+        );
+        if walked && may_rest {
+            let in_view = self.order.len() + culled_sections;
+            self.rest.walked(eye_section, culled_sections, in_view);
+        }
         for page in &mut self.pages {
             page.draws.iter_mut().for_each(Vec::clear);
         }
@@ -399,6 +509,10 @@ impl Terrain {
             quads: self.store.quads(),
             waiting: self.store.waiting(),
             visible_sections: self.order.len(),
+            culled_sections,
+            culling: self.view,
+            walked,
+            resting: self.rest.found_little(),
             draws: draws.map(Vec::len).sum(),
             drawn_quads,
             ..self.stats

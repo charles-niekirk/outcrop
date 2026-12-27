@@ -10,7 +10,7 @@ use common::{camera, content, solid, square, terrain};
 use glam::DVec3;
 use outcrop_client::{Action, ActionState, Client, ClientWorld, Fly, MeshSink, ViewDistance};
 use outcrop_jobs::JobPool;
-use outcrop_mesh::SectionMesh;
+use outcrop_mesh::{FaceLinks, SectionMesh};
 use outcrop_protocol::{ClientMsg, ClientTransport, PROTOCOL_VERSION, ServerMsg};
 use outcrop_types::{BlockState, GameMode, LocalPos, PlayerId, Result, SectionPos, WorldTime};
 
@@ -63,6 +63,8 @@ impl MeshSink for Counter {
     fn upload(&mut self, _: SectionPos, _: &SectionMesh) {
         self.0 += 1;
     }
+
+    fn set_links(&mut self, _: SectionPos, _: FaceLinks) {}
 
     fn remove(&mut self, _: SectionPos) {}
 }

@@ -104,6 +104,15 @@ impl Overlay {
             "draws     {} for {} sections",
             terrain.draws, terrain.visible_sections
         )?;
+        // Steady while the walk rests, rather than jumping between a count and nothing.
+        match terrain.resting {
+            Some(found) => writeln!(text, "culled    walk resting, it found {found}")?,
+            None => writeln!(
+                text,
+                "culled    {} sections ({:?})",
+                terrain.culled_sections, terrain.culling
+            )?,
+        }
         if let Some(memory) = self.memory {
             writeln!(text, "memory    {} MB resident", memory >> 20)?;
         }
@@ -117,7 +126,7 @@ impl Overlay {
         )?;
         write!(
             text,
-            "\n{}\nF: fly or walk  click: look  Esc: let go  O: hide this",
+            "\n{}\nF: fly or walk  click: look  Esc: let go\nO: hide this  V: culling view",
             if player.is_flying() {
                 "flying: WASD, Space/E up, Ctrl/Q down, Shift fast"
             } else {

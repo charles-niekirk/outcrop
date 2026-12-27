@@ -15,7 +15,8 @@ use outcrop_content::Content;
 use outcrop_jobs::JobPool;
 use outcrop_protocol::ColumnGenerator;
 use outcrop_render::{
-    Camera, Fog, FrameInput, FrameStats, Gpu, OverlayInput, Renderer, Terrain, TerrainStats, wgpu,
+    Camera, CullingView, Fog, FrameInput, FrameStats, Gpu, OverlayInput, Renderer, Terrain,
+    TerrainStats, wgpu,
 };
 use outcrop_sim::{ServerConfig, TransportKind};
 use outcrop_types::TICK_SECONDS;
@@ -154,6 +155,15 @@ impl Game {
         let started = Instant::now();
         if actions.pressed(Action::ToggleOverlay) {
             self.overlay.visible ^= true;
+            if !self.overlay.visible {
+                // A view that hides most of the world must not stay on with nothing to say so.
+                terrain(&mut self.renderer).set_culling_view(CullingView::On);
+            }
+        }
+        // Only while the overlay says what it does, so that one stray press changes nothing.
+        if self.overlay.visible && actions.pressed(Action::CullingView) {
+            let terrain = terrain(&mut self.renderer);
+            terrain.set_culling_view(terrain.culling_view().next());
         }
         self.client.steer(actions, dt);
         self.until_tick -= dt;
@@ -184,6 +194,7 @@ impl Game {
             }
         }
 
+        terrain.set_eye_in_rock(self.client.world.eye_in_rock(&camera));
         let meshed = Instant::now();
         let mut input = FrameInput {
             fog: self.fog,
@@ -210,6 +221,11 @@ impl Game {
 
     pub fn terrain_stats(&mut self) -> TerrainStats {
         terrain(&mut self.renderer).stats()
+    }
+
+    /// See [`Terrain::end_rest`].
+    pub fn end_culling_rest(&mut self) {
+        terrain(&mut self.renderer).end_rest();
     }
 
     pub fn client(&self) -> &Client {
@@ -275,6 +291,27 @@ mod tests {
             }
         }
         panic!("the game goes on without a server");
+    }
+
+    #[test]
+    fn the_culling_view_only_changes_while_the_overlay_says_so() {
+        let Some(gpu) = testing::gpu() else { return };
+        let target = Offscreen::new(&gpu, SIZE.0, SIZE.1);
+        let packs = assets::packs(None).unwrap();
+        let setup = Setup::new(packs, 1, ViewDistance::new(2)).unwrap();
+        let mut game = Game::open(&gpu, Offscreen::FORMAT, SIZE, setup).unwrap();
+        let mut press = |action| {
+            let mut actions = ActionState::default();
+            actions.press(action);
+            game.frame(target.view(), &actions, 0.0, 1.0).unwrap();
+            terrain(&mut game.renderer).culling_view()
+        };
+        assert_eq!(press(Action::CullingView), CullingView::On);
+        assert_eq!(press(Action::ToggleOverlay), CullingView::On);
+        assert_eq!(press(Action::CullingView), CullingView::ShowCulled);
+        assert_eq!(press(Action::CullingView), CullingView::Off);
+        assert_eq!(press(Action::ToggleOverlay), CullingView::On);
+        assert_eq!(press(Action::CullingView), CullingView::On);
     }
 
     #[test]

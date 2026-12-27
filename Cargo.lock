@@ -2239,6 +2239,7 @@ version = "0.0.1"
 dependencies = [
  "bytemuck",
  "clap",
+ "criterion",
  "egui",
  "egui-wgpu",
  "glam 0.34.4",
