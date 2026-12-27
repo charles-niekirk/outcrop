@@ -100,4 +100,6 @@ pub enum ServerMsg {
     Disconnect {
         reason: String,
     },
+    /// Sent after [`Welcome`](Self::Welcome) to a player who was flying when the world was left.
+    SetFlying(bool),
 }

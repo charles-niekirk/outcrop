@@ -19,12 +19,27 @@ use outcrop_world::{Column, ColumnStage, Section};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::names::Names;
+use crate::store::FORMAT;
 
-pub(crate) const META_VERSION: u8 = 1;
-pub(crate) const PLAYER_VERSION: u8 = 1;
-/// Raise this to add what a column holds, such as entities and containers, and go on reading the
-/// old versions.
-pub(crate) const COLUMN_VERSION: u8 = 1;
+/// The version of each kind of value.
+struct Versions {
+    meta: u8,
+    player: u8,
+    column: u8,
+}
+
+/// What each [`FORMAT`] of the file writes. To give a value a new version, such as to add what a
+/// column holds, add a row: that does not build without raising `FORMAT`, and a newer `FORMAT`
+/// is what makes an older game refuse the world as a whole. Old versions must still be read.
+const VERSIONS: [Versions; FORMAT as usize] = [Versions {
+    meta: 1,
+    player: 1,
+    column: 1,
+}];
+const NOW: &Versions = &VERSIONS[VERSIONS.len() - 1];
+pub(crate) const META_VERSION: u8 = NOW.meta;
+pub(crate) const PLAYER_VERSION: u8 = NOW.player;
+pub(crate) const COLUMN_VERSION: u8 = NOW.column;
 
 const COMPRESSION_LEVEL: i32 = 3;
 
@@ -57,6 +72,7 @@ struct PlayerV1 {
     position: [f64; 3],
     yaw: f32,
     pitch: f32,
+    flying: bool,
 }
 
 /// Turns columns into their bytes and back. Reuses its buffers.
@@ -144,29 +160,29 @@ impl Codec {
         column.heights_mut().copy_from_slice(&data.heights);
         let biomes = column.biomes_mut().iter_mut().zip(data.biomes);
         biomes.for_each(|(out, biome)| *out = BiomeId(biome));
+        // Saved heights are those of the content that wrote them.
+        if !names.is_identity() {
+            column.recompute_heights(|state| names.blocks_sky(state));
+        }
         Ok(column)
     }
 
-    /// A column is edited where no pack defines what was there: keeps what `old` holds under each
-    /// placeholder that `new` still has in that place.
-    pub fn keep_unknown(
-        &mut self,
-        new: &mut Stored,
-        old: &Stored,
-        names: &Names,
-        placeholder: BlockState,
-    ) {
-        let placeholder = names.number(placeholder);
+    /// A column is saved over one that the content lacks something of: keeps what `old` holds
+    /// wherever `new` still has its stand-in in that place.
+    pub fn keep_inexact(&mut self, new: &mut Stored, old: &Stored, names: &Names) {
         let mut before = Box::new([BlockState::AIR; SECTION_VOLUME]);
         for (new, old) in new.data.sections.iter_mut().zip(&old.data.sections) {
             old.copy_to(&mut before);
-            if !before.iter().any(|&number| names.is_unknown(number)) {
+            if !before
+                .iter()
+                .any(|&number| names.stand_in(number).is_some())
+            {
                 continue;
             }
             new.copy_to(&mut self.blocks);
             let mut kept = false;
             for (block, &old) in self.blocks.iter_mut().zip(before.iter()) {
-                if *block == placeholder && names.is_unknown(old) {
+                if names.stand_in(old) == Some(*block) {
                     *block = old;
                     kept = true;
                 }
@@ -276,6 +292,7 @@ pub(crate) fn encode_player(player: &PlayerData) -> Result<Vec<u8>> {
             position: player.position.to_array(),
             yaw: player.yaw,
             pitch: player.pitch,
+            flying: player.flying,
         },
     )
 }
@@ -286,7 +303,9 @@ pub(crate) fn decode_player(value: &[u8]) -> Result<PlayerData> {
     if !(position.is_finite() && data.yaw.is_finite() && data.pitch.is_finite()) {
         return Err(corrupt("a player is nowhere"));
     }
-    Ok(PlayerData::new(position, data.yaw, data.pitch))
+    let mut player = PlayerData::new(position, data.yaw, data.pitch);
+    player.flying = data.flying;
+    Ok(player)
 }
 
 fn stage_to_disk(stage: ColumnStage) -> u8 {
@@ -339,4 +358,16 @@ fn deserialize<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T> {
 
 pub(crate) fn corrupt(message: impl Into<String>) -> Error {
     Error::CorruptSave(message.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Worlds of these formats are out there. To change what is written, add a row.
+    #[test]
+    fn a_published_format_does_not_change() {
+        let rows = VERSIONS.map(|v| (v.meta, v.player, v.column));
+        assert_eq!(rows[..1], [(1, 1, 1)]);
+    }
 }

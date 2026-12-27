@@ -6,6 +6,7 @@
 //! when a column is dropped and when the server stops, snapshots go to the I/O thread, which
 //! writes them while the world goes on. [`Unsaved`] keeps track of what the disk has.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
@@ -18,7 +19,7 @@ use outcrop_world::Column;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::chunks::{Chunks, Read};
-use crate::session::{Leaving, Player, Pose};
+use crate::session::{Joining, Leaving, Player, Pose};
 
 /// How often changes are written while the server runs: every 30 seconds.
 const SAVE_TICKS: u32 = 30 * TICKS_PER_SECOND;
@@ -55,6 +56,9 @@ pub(crate) enum Source {
     Disk,
     Generator,
 }
+
+/// How long before what could not be read is asked for again: 5 s.
+pub(crate) const READ_AGAIN_TICKS: u64 = 100;
 
 /// Which changes to write.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -161,8 +165,13 @@ impl Unsaved {
 }
 
 enum Request {
-    SaveMeta(WorldMeta),
-    SavePlayer(String, PlayerData),
+    /// What belongs together: see [`WorldStore::save_together`].
+    Save {
+        meta: WorldMeta,
+        players: Vec<(String, PlayerData)>,
+        columns: Vec<Arc<Column>>,
+    },
+    /// Columns that were dropped, ahead of the next save.
     SaveColumns(Vec<Arc<Column>>),
     /// Boxed, as it has a column in it.
     LoadColumn(Box<Read>),
@@ -171,8 +180,14 @@ enum Request {
 
 /// What the I/O thread has to say, apart from columns, which go to [`Chunks`] directly.
 enum Answer {
-    Written(Vec<Arc<Column>>, bool),
+    Written {
+        columns: Vec<Arc<Column>>,
+        players: Vec<(String, PlayerData)>,
+        ok: bool,
+    },
     Player(Entity, Option<PlayerData>),
+    /// A player cannot be read now.
+    Unreadable(Entity, String),
 }
 
 /// What the store held when it was opened.
@@ -191,6 +206,12 @@ pub(crate) struct Storage {
     wanted: Vec<(Entity, String)>,
     /// Players that were looked up, for [`Self::take_player`].
     players: FxHashMap<Entity, Option<PlayerData>>,
+    /// Those who have left and may not be on disk yet. Part of every save until they are.
+    left: FxHashMap<String, PlayerData>,
+    /// Players that could not be read, and the [`Self::clock`] at which to try again.
+    again: VecDeque<(u64, Entity, String)>,
+    /// Ticks since the start.
+    clock: u64,
     /// Ticks since everything was last saved.
     ticks: u32,
 }
@@ -262,17 +283,34 @@ impl Storage {
     }
 
     pub fn save_meta(&self, meta: &WorldMeta) {
-        self.send(Request::SaveMeta(meta.clone()));
+        self.send(Request::Save {
+            meta: meta.clone(),
+            players: Vec::new(),
+            columns: Vec::new(),
+        });
     }
 
-    fn save_player(&self, name: &str, pose: &Pose) {
-        let data = PlayerData::new(pose.position, pose.yaw, pose.pitch);
-        self.send(Request::SavePlayer(name.to_owned(), data));
+    /// Keeps a player who is about to be gone, for the saves to come.
+    fn player_left(&mut self, name: &str, pose: &Pose) {
+        if self.keeps() {
+            self.left.insert(name.to_owned(), player_data(pose));
+        }
+    }
+
+    /// A player of this name is here again, and is saved with those who are.
+    pub fn joined(&mut self, name: &str) {
+        self.left.remove(name);
     }
 
     /// Asks for what was saved of a player. The answer comes in a later tick.
     pub fn load_player(&mut self, entity: Entity, name: &str) {
-        self.wanted.push((entity, name.to_owned()));
+        match self.left.get(name) {
+            // The disk may not have this yet.
+            Some(&data) => {
+                self.players.insert(entity, Some(data));
+            }
+            None => self.wanted.push((entity, name.to_owned())),
+        }
     }
 
     /// The answer to [`load_player`](Self::load_player), once. `Some(None)` for a new player.
@@ -311,21 +349,33 @@ impl Storage {
         {
             io.closing.store(true, Ordering::Release);
         }
-        self.save_meta(meta);
-        for (player, pose) in players {
-            self.save_player(&player.name, pose);
+        let mut saved: Vec<(String, PlayerData)> = players
+            .into_iter()
+            .map(|(player, pose)| (player.name.clone(), player_data(pose)))
+            .collect();
+        let here = saved.len();
+        for (name, &data) in &self.left {
+            if !saved[..here].iter().any(|(other, _)| other == name) {
+                saved.push((name.clone(), data));
+            }
         }
-        self.save_columns(chunks, due);
+        self.send(Request::Save {
+            meta: meta.clone(),
+            players: saved,
+            columns: chunks.batch(due),
+        });
     }
 
-    fn save_columns(&self, chunks: &mut Chunks, due: Due) {
-        let batch = chunks.batch(due);
+    fn save_left(&self, chunks: &mut Chunks) {
+        let batch = chunks.batch(Due::Left);
         if !batch.is_empty() {
             self.send(Request::SaveColumns(batch));
         }
     }
 
-    /// Waits until everything is written. Returns the first error of the whole session.
+    /// Waits until everything is written. Returns an error if the last write failed: after
+    /// [`Self::save_all`] with [`Due::Everything`] that is the write of all that was not on disk,
+    /// whatever failed before it.
     pub fn close(mut self) -> Result<()> {
         self.join()
     }
@@ -354,8 +404,8 @@ impl Drop for Storage {
     }
 }
 
-/// The I/O thread. Goes on after an error, since later requests may still work, and reports the
-/// first failed write at the end.
+/// The I/O thread. Goes on after an error, since later requests may still work, and returns the
+/// outcome of the last write.
 fn serve(
     store: &mut dyn WorldStore,
     requests: &Receiver<Request>,
@@ -363,45 +413,74 @@ fn serve(
     open: &AtomicUsize,
     closing: &AtomicBool,
 ) -> Result<()> {
-    let mut result = Ok(());
+    let mut last = Ok(());
     for request in requests {
-        let written = match request {
-            Request::SaveMeta(meta) => store.save_meta(&meta),
-            Request::SavePlayer(name, data) => store.save_player(&name, &data),
-            Request::SaveColumns(batch) => {
-                let written = store.save_columns(&batch);
-                // The server may be gone already.
-                let _ = answers.send(Answer::Written(batch, written.is_ok()));
-                written
+        // Answers to a server that is gone already go nowhere.
+        match request {
+            Request::Save {
+                meta,
+                players,
+                columns,
+            } => {
+                last = store.save_together(&meta, &players, &columns);
+                report(&last);
+                let _ = answers.send(Answer::Written {
+                    columns,
+                    players,
+                    ok: last.is_ok(),
+                });
+            }
+            Request::SaveColumns(columns) => {
+                last = store.save_columns(&columns);
+                report(&last);
+                let _ = answers.send(Answer::Written {
+                    columns,
+                    players: Vec::new(),
+                    ok: last.is_ok(),
+                });
             }
             Request::LoadColumn(read) => {
                 if !closing.load(Ordering::Acquire) {
                     let pos = read.pos;
-                    let column = store.load_column(pos).unwrap_or_else(|error| {
+                    let found = store.load_column(pos);
+                    if let Err(error) = &found {
                         tracing::error!(?pos, "a column cannot be read: {error}");
-                        None
-                    });
-                    read.answer(column);
+                    }
+                    read.answer(found);
                 }
-                Ok(())
             }
             Request::LoadPlayer(entity, name) => {
-                let player = store.load_player(&name).unwrap_or_else(|error| {
-                    tracing::error!(name, "a player cannot be read: {error}");
-                    None
-                });
-                let _ = answers.send(Answer::Player(entity, player));
-                Ok(())
+                let answer = match store.load_player(&name) {
+                    Ok(player) => Answer::Player(entity, player),
+                    Err(error) => {
+                        tracing::error!(name, "a player cannot be read: {error}");
+                        match error {
+                            // Nothing that can be used is there, so they start afresh. The store
+                            // keeps what it could not read.
+                            Error::CorruptSave(_) => Answer::Player(entity, None),
+                            _ => Answer::Unreadable(entity, name),
+                        }
+                    }
+                };
+                let _ = answers.send(answer);
             }
-        };
-        if let Err(error) = written {
-            tracing::error!("saving failed: {error}");
-            result = result.and(Err(error));
         }
         // Only now, so that whoever sees nothing open finds all answers.
         open.fetch_sub(1, Ordering::AcqRel);
     }
-    result
+    last
+}
+
+fn report(written: &Result<()>) {
+    if let Err(error) = written {
+        tracing::error!("saving failed: {error}");
+    }
+}
+
+fn player_data(pose: &Pose) -> PlayerData {
+    let mut data = PlayerData::new(pose.position, pose.yaw, pose.pitch);
+    data.flying = pose.flying;
+    data
 }
 
 /// Takes in what the I/O thread has done. Runs first in a tick.
@@ -410,9 +489,26 @@ pub(crate) fn receive(mut storage: ResMut<Storage>, mut chunks: ResMut<Chunks>) 
     let Some(io) = &storage.io else { return };
     for answer in io.answers.try_iter() {
         match answer {
-            Answer::Written(batch, ok) => chunks.unsaved.written(&batch, ok),
+            Answer::Written {
+                columns,
+                players,
+                ok,
+            } => {
+                chunks.unsaved.written(&columns, ok);
+                if ok {
+                    for (name, data) in players {
+                        if storage.left.get(&name) == Some(&data) {
+                            storage.left.remove(&name);
+                        }
+                    }
+                }
+            }
             Answer::Player(entity, player) => {
                 storage.players.insert(entity, player);
+            }
+            Answer::Unreadable(entity, name) => {
+                let at = storage.clock + READ_AGAIN_TICKS;
+                storage.again.push_back((at, entity, name));
             }
         }
     }
@@ -426,25 +522,38 @@ pub(crate) fn save(
     mut chunks: ResMut<Chunks>,
     info: Res<WorldInfo>,
     players: Query<(Entity, &Player, &Pose, Has<Leaving>)>,
+    joining: Query<(), With<Joining>>,
 ) {
+    let mut left = false;
     for (entity, player, pose, leaving) in &players {
         if leaving {
-            storage.save_player(&player.name, pose);
+            storage.player_left(&player.name, pose);
             commands.entity(entity).despawn();
+            left = true;
         }
     }
     storage.ticks += 1;
-    if storage.ticks >= SAVE_TICKS {
+    storage.clock += 1;
+    // Someone who leaves is saved with all the blocks, so that what is kept of them is never
+    // newer than the world around them.
+    if storage.ticks >= SAVE_TICKS || (left && storage.keeps()) {
         let players = players.iter().filter(|(.., leaving)| !leaving);
         let players = players.map(|(_, player, pose, _)| (player, pose));
         storage.save_all(Due::Changed, &info.0, players, &mut chunks);
     } else if !storage.keeps() {
         chunks.unsaved.forget();
     } else if chunks.unsaved.has_left() {
-        storage.save_columns(&mut chunks, Due::Left);
+        storage.save_left(&mut chunks);
     }
     for read in chunks.reads() {
         storage.send(Request::LoadColumn(Box::new(read)));
+    }
+    let now = storage.clock;
+    while let Some((_, entity, name)) = storage.again.pop_front_if(|(at, ..)| *at <= now) {
+        // They may have given up.
+        if joining.contains(entity) {
+            storage.load_player(entity, &name);
+        }
     }
     let mut wanted = std::mem::take(&mut storage.wanted);
     for (entity, name) in wanted.drain(..) {
@@ -462,6 +571,7 @@ mod tests {
     use super::*;
     use std::collections::{BTreeMap, HashMap, VecDeque};
     use std::path::Path;
+    use std::sync::atomic::AtomicBool;
     use std::sync::{Mutex, OnceLock, mpsc};
     use std::time::{Duration, Instant};
 
@@ -472,6 +582,7 @@ mod tests {
         ClientMsg, ClientTransport, ColumnGenerator, MoveInput, PROTOCOL_VERSION, ServerMsg,
     };
     use outcrop_save::RedbStore;
+    use outcrop_save::testing::{self, Faults};
     use outcrop_types::{BlockPos, BlockState, WorldTime};
     use outcrop_world::{ColumnStage, Section};
     use proptest::prelude::*;
@@ -670,6 +781,8 @@ mod tests {
         transport: Box<dyn ClientTransport>,
         /// Where the server put the player, and the time it said.
         welcome: Option<(DVec3, f32, WorldTime)>,
+        /// Whether the server said to take off again.
+        flying: bool,
         columns: BTreeMap<(i32, i32), Arc<Column>>,
         seq: u32,
     }
@@ -687,6 +800,7 @@ mod tests {
             Self {
                 transport,
                 welcome: None,
+                flying: false,
                 columns: BTreeMap::new(),
                 seq: 0,
             }
@@ -716,6 +830,7 @@ mod tests {
                         time,
                         ..
                     } => self.welcome = Some((position, yaw, time)),
+                    ServerMsg::SetFlying(flying) => self.flying = flying,
                     ServerMsg::ColumnLoaded(column) => {
                         self.columns.insert((column.pos.x, column.pos.z), column);
                     }
@@ -788,6 +903,8 @@ mod tests {
             let mut player = Player::join(&mut second);
             settle(&mut second, &mut player);
             assert_eq!(player.welcome, Some((position, 1.5, WorldTime(12_345))));
+            // The last move was one in the air.
+            assert!(player.flying);
             assert_eq!(player.block(HERE), Some(state("planks")));
             assert_eq!(player.block(THERE), Some(state("log[axis=x]")));
             assert_eq!(
@@ -936,15 +1053,216 @@ mod tests {
         settle(&mut sim, &mut player);
         assert_eq!(player.block(HERE), Some(state("ice")));
         go_on.send(true).unwrap();
-        assert_eq!(
-            sim.stop().unwrap_err().to_string(),
-            "storage error: the disk is full"
-        );
+        // All is on the disk in the end.
+        sim.stop().unwrap();
         let loaded = open(dir.path())
             .load_column(HERE.column())
             .unwrap()
             .unwrap();
         assert_eq!(loaded.get(HERE), state("ice"));
+    }
+
+    /// The real store, on a disk that fails when told to.
+    fn faulty(dir: &Path) -> (RedbStore, Faults) {
+        let faults = Faults::default();
+        let store = testing::open(dir, &content(), &faults).unwrap();
+        (store, faults)
+    }
+
+    /// Saves everything, and waits until the disk has answered.
+    fn save_now(sim: &mut Sim, player: &mut Player) {
+        save_next_tick(sim);
+        sim.tick();
+        tick_until(sim, player, |sim, _| !sim.is_busy());
+    }
+
+    fn unsaved(sim: &mut Sim) -> usize {
+        sim.world_mut().resource::<Chunks>().unsaved.columns.len()
+    }
+
+    #[test]
+    fn a_disk_that_fails_for_a_while_loses_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, faults) = faulty(dir.path());
+        let mut sim = sim(TransportKind::Local, store);
+        let mut player = Player::join(&mut sim);
+        settle(&mut sim, &mut player);
+        set_block(&mut sim, HERE, state("ice"));
+        faults.fail_writes(true);
+        for _ in 0..3 {
+            save_now(&mut sim, &mut player);
+            assert_eq!(unsaved(&mut sim), 1);
+        }
+        faults.fail_writes(false);
+        save_now(&mut sim, &mut player);
+        assert_eq!(unsaved(&mut sim), 0);
+        set_block(&mut sim, THERE, state("sand"));
+        sim.stop().unwrap();
+
+        let mut store = open(dir.path());
+        let mut block = |at: BlockPos| store.load_column(at.column()).unwrap().unwrap().get(at);
+        assert_eq!(block(HERE), state("ice"));
+        assert_eq!(block(THERE), state("sand"));
+    }
+
+    #[test]
+    fn stopping_says_so_if_the_last_save_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, faults) = faulty(dir.path());
+        let mut sim = sim(TransportKind::Local, store);
+        let mut player = Player::join(&mut sim);
+        settle(&mut sim, &mut player);
+        set_block(&mut sim, HERE, state("ice"));
+        faults.fail_writes(true);
+        let message = sim.stop().unwrap_err().to_string();
+        assert!(message.contains("made this write fail"), "{message}");
+    }
+
+    #[test]
+    fn a_player_who_leaves_while_saving_fails_is_not_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, faults) = faulty(dir.path());
+        let mut sim = sim(TransportKind::Local, store);
+        let mut player = Player::join(&mut sim);
+        settle(&mut sim, &mut player);
+        let position = DVec3::new(6.5, 90.0, 7.5);
+        faults.fail_writes(true);
+        player.move_to(position, 0.5);
+        player.transport.send(ClientMsg::Goodbye).unwrap();
+        for _ in 0..2 {
+            sim.tick();
+        }
+        tick_until(&mut sim, &mut player, |sim, _| !sim.is_busy());
+
+        // Back at once, and the disk has nothing of them.
+        let mut again = Player::join(&mut sim);
+        settle(&mut sim, &mut again);
+        assert_eq!(again.welcome.map(|w| (w.0, w.1)), Some((position, 0.5)));
+        again.transport.send(ClientMsg::Goodbye).unwrap();
+        for _ in 0..2 {
+            sim.tick();
+        }
+        tick_until(&mut sim, &mut again, |sim, _| !sim.is_busy());
+        faults.fail_writes(false);
+        // The next save takes them along, though they are gone.
+        save_now(&mut sim, &mut again);
+        assert!(sim.world_mut().resource::<Storage>().left.is_empty());
+        sim.stop().unwrap();
+        let saved = open(dir.path()).load_player("tester").unwrap().unwrap();
+        assert_eq!((saved.position, saved.yaw), (position, 0.5));
+        assert!(saved.flying);
+    }
+
+    /// The real store, which cannot get at what it has while `broken`.
+    struct Unreadable {
+        store: RedbStore,
+        broken: Arc<AtomicBool>,
+        /// What was saved meanwhile.
+        written: Arc<Mutex<(Vec<ColumnPos>, usize)>>,
+    }
+
+    impl WorldStore for Unreadable {
+        fn load_meta(&mut self) -> Result<Option<WorldMeta>> {
+            self.store.load_meta()
+        }
+
+        fn save_meta(&mut self, meta: &WorldMeta) -> Result<()> {
+            self.store.save_meta(meta)
+        }
+
+        fn load_column(&mut self, pos: ColumnPos) -> Result<Option<Column>> {
+            if self.broken.load(Ordering::SeqCst) {
+                // What the server must not take for a column that it may replace.
+                return Err(Error::SaveTooNew {
+                    found: 2,
+                    supported: 1,
+                });
+            }
+            self.store.load_column(pos)
+        }
+
+        fn save_columns(&mut self, columns: &[Arc<Column>]) -> Result<()> {
+            if self.broken.load(Ordering::SeqCst) {
+                let written = &mut self.written.lock().unwrap().0;
+                written.extend(columns.iter().map(|c| c.pos));
+            }
+            self.store.save_columns(columns)
+        }
+
+        fn saved_columns(&mut self) -> Result<Vec<ColumnPos>> {
+            self.store.saved_columns()
+        }
+
+        fn load_player(&mut self, name: &str) -> Result<Option<PlayerData>> {
+            if self.broken.load(Ordering::SeqCst) {
+                return Err(Error::Storage("the disk does not answer".into()));
+            }
+            self.store.load_player(name)
+        }
+
+        fn save_player(&mut self, name: &str, player: &PlayerData) -> Result<()> {
+            if self.broken.load(Ordering::SeqCst) {
+                self.written.lock().unwrap().1 += 1;
+            }
+            self.store.save_player(name, player)
+        }
+    }
+
+    #[test]
+    fn what_cannot_be_read_now_is_waited_for_and_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let position = DVec3::new(6.5, 90.0, 7.5);
+        let mut first = sim(TransportKind::Local, open(dir.path()));
+        let mut player = Player::join(&mut first);
+        settle(&mut first, &mut player);
+        set_block(&mut first, HERE, state("planks"));
+        player.move_to(position, 0.5);
+        first.stop().unwrap();
+
+        let broken = Arc::new(AtomicBool::new(true));
+        let written = Arc::<Mutex<(Vec<ColumnPos>, usize)>>::default();
+        let store = Unreadable {
+            store: open(dir.path()),
+            broken: Arc::clone(&broken),
+            written: Arc::clone(&written),
+        };
+        let mut sim = sim(TransportKind::Local, store);
+        let mut player = Player::join(&mut sim);
+        // Long enough for both to be asked for again, and again.
+        for _ in 0..3 * READ_AGAIN_TICKS {
+            sim.tick();
+            player.read();
+        }
+        assert_eq!(player.welcome, None);
+        save_now(&mut sim, &mut player);
+        assert_eq!(*written.lock().unwrap(), (Vec::new(), 0));
+        broken.store(false, Ordering::SeqCst);
+        settle(&mut sim, &mut player);
+        assert_eq!(player.welcome.map(|w| (w.0, w.1)), Some((position, 0.5)));
+        assert_eq!(player.block(HERE), Some(state("planks")));
+
+        // And a column while the player is there: the rest of the world goes on around it.
+        let away = DVec3::new(2000.0, 90.0, 0.0);
+        player.move_to(away, 0.0);
+        tick_until(&mut sim, &mut player, |sim, player| {
+            !sim.is_busy() && player.block(HERE).is_none()
+        });
+        broken.store(true, Ordering::SeqCst);
+        player.move_to(position, 0.0);
+        tick_until(&mut sim, &mut player, |sim, player| {
+            !sim.is_busy() && player.block(THERE).is_some()
+        });
+        assert_eq!(player.block(HERE), None);
+        let mut chunks = sim.world_mut().resource_mut::<Chunks>();
+        assert!(chunks.set_block(HERE, state("sand")).is_none());
+        save_now(&mut sim, &mut player);
+        assert_eq!(written.lock().unwrap().0, []);
+        broken.store(false, Ordering::SeqCst);
+        tick_until(&mut sim, &mut player, |_, player| {
+            player.block(HERE).is_some()
+        });
+        assert_eq!(player.block(HERE), Some(state("planks")));
+        sim.stop().unwrap();
     }
 
     #[test]

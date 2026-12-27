@@ -23,6 +23,8 @@ use common::{base_pack, column, content};
 const COLUMNS: TableDefinition<(i32, i32), &[u8]> = TableDefinition::new("columns");
 const DAMAGED: TableDefinition<(i32, i32), &[u8]> = TableDefinition::new("damaged");
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
+const PLAYERS: TableDefinition<&str, &[u8]> = TableDefinition::new("players");
+const DAMAGED_PLAYERS: TableDefinition<&str, &[u8]> = TableDefinition::new("damaged_players");
 
 fn open(dir: &Path) -> RedbStore {
     RedbStore::open(dir, &content()).unwrap()
@@ -52,6 +54,13 @@ fn assert_saved(a: &Column, b: &Column) {
         assert_eq!(a.height(x, z), b.height(x, z));
         assert_eq!(a.biome(x, z), b.biome(x, z));
     }
+}
+
+/// `column` with the heights that its blocks give it, as they are worked out again for a world
+/// whose numbers have moved.
+fn with_heights(content: &Content, mut column: Column) -> Column {
+    column.recompute_heights(|state| content.blocks.props(state).light_filter > 0);
+    column
 }
 
 #[test]
@@ -154,6 +163,8 @@ fn blocks_keep_their_names_when_content_changes() {
     let mut saved = store.load_column(pos).unwrap().unwrap();
     assert_ne!(state(&base, "stone"), state(&more, "stone"));
     assert_eq!(saved.get(at(0)), state(&more, "stone"));
+    // What was saved says that nothing is there.
+    assert_eq!(saved.height(0, 3), 101);
     for (x, name) in [
         (1, "mystery"),
         (2, "mystery"),
@@ -196,7 +207,53 @@ fn blocks_keep_their_names_when_content_changes() {
     assert_eq!(back.sections[0].as_uniform(), Some(state(&more, "mystery")));
     let mut expected = saved;
     expected.set(at(2), state(&more, "sand"));
-    assert_saved(&back, &expected);
+    assert_saved(&back, &with_heights(&more, expected));
+}
+
+/// Gives a name of the world's table another, as if the pack had said so.
+fn rename(dir: &Path, from: &str, to: &str) {
+    const BLOCKS: TableDefinition<u16, &str> = TableDefinition::new("blocks");
+    let db = Database::open(dir.join(FILE_NAME)).unwrap();
+    let transaction = db.begin_write().unwrap();
+    let mut table = transaction.open_table(BLOCKS).unwrap();
+    let number = (redb::ReadableTable::iter(&table).unwrap())
+        .map(|entry| entry.unwrap())
+        .find(|(_, name)| name.value() == from)
+        .map(|(number, _)| number.value())
+        .unwrap();
+    table.insert(number, to).unwrap();
+    drop(table);
+    transaction.commit().unwrap();
+}
+
+#[test]
+fn a_property_that_no_pack_has_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let content = content();
+    let state = |name: &str| content.blocks.state(name).unwrap();
+    let pos = ColumnPos::new(0, 0);
+    let at = BlockPos::new(1, 100, 3);
+    let mut store = open(dir.path());
+    let mut column = Column::empty(pos);
+    column.stage = ColumnStage::Features;
+    column.set(at, state("log[axis=x]"));
+    store.save_columns(&[Arc::new(column)]).unwrap();
+    drop(store);
+
+    // As a world of a pack in which logs could also be wet.
+    rename(dir.path(), "log[axis=x]", "log[axis=x,wet=yes]");
+    let mut store = open(dir.path());
+    let mut without = store.load_column(pos).unwrap().unwrap();
+    assert_eq!(without.get(at), state("log"));
+    without.set(BlockPos::new(2, 100, 3), state("stone"));
+    store.save_columns(&[Arc::new(without)]).unwrap();
+    drop(store);
+
+    // With that pack again, it is what it was.
+    rename(dir.path(), "log[axis=x,wet=yes]", "log[axis=x]");
+    let back = open(dir.path()).load_column(pos).unwrap().unwrap();
+    assert_eq!(back.get(at), state("log[axis=x]"));
+    assert_eq!(back.get(BlockPos::new(2, 100, 3)), state("stone"));
 }
 
 /// Changes a table of a world behind the store's back.
@@ -307,6 +364,26 @@ fn damaged_values_are_refused_and_kept_aside() {
     let table = read.open_table(DAMAGED).unwrap();
     let kept = redb::ReadableTable::get(&table, (0, 0)).unwrap().unwrap();
     assert_eq!(kept.value(), bad[bad.len() - 1]);
+}
+
+#[test]
+fn a_damaged_player_is_kept_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(open(dir.path()));
+    let bad: &[u8] = &[1, 0xFF];
+    tamper(dir.path(), PLAYERS, "Player", bad);
+    let mut store = open(dir.path());
+    assert!(corrupt(store.load_player("Player")));
+    let mut player = PlayerData::new(DVec3::new(1.0, 70.0, 2.0), 0.5, 0.25);
+    player.flying = true;
+    store.save_player("Player", &player).unwrap();
+    assert_eq!(store.load_player("Player").unwrap(), Some(player));
+    drop(store);
+    let db = Database::open(dir.path().join(FILE_NAME)).unwrap();
+    let read = redb::ReadableDatabase::begin_read(&db).unwrap();
+    let table = read.open_table(DAMAGED_PLAYERS).unwrap();
+    let kept = redb::ReadableTable::get(&table, "Player").unwrap().unwrap();
+    assert_eq!(kept.value(), bad);
 }
 
 /// Whatever happens to the file: it opens with what was saved, or it says that it is damaged.
@@ -448,7 +525,9 @@ fn the_first_format_still_reads() {
     }
     tamper(dir.path(), COLUMNS, (0, 0), VERSION_1);
     let loaded = open(dir.path()).load_column(ColumnPos::new(0, 0)).unwrap();
-    assert_saved(&loaded.unwrap(), &version_1_column());
+    // The table lacks most of the names, so the heights of the file are not taken.
+    let expected = with_heights(&content(), version_1_column());
+    assert_saved(&loaded.unwrap(), &expected);
 }
 
 /// Any blocks, stored in any of the three ways.

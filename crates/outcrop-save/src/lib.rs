@@ -14,6 +14,9 @@
 //! | `columns` | `(x, z)` | a version byte, then a zstd frame |
 //! | `players` | name | where the player was |
 //! | `damaged` | `(x, z)` | the bytes of a column that could not be read, before it was replaced |
+//! | `damaged_players` | name | the same of a player |
+//!
+//! Next to it is `world.lock`, which whoever has the world open holds locked.
 //!
 //! Only columns that were changed are saved: the others are made again from the seed.
 
@@ -21,6 +24,7 @@ mod format;
 mod names;
 mod paths;
 mod store;
+pub mod testing;
 
 pub use format::MAX_COLUMN_BYTES;
 pub use paths::{default_world_dir, worlds_dir};

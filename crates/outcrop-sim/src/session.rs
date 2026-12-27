@@ -3,7 +3,7 @@
 use bevy_ecs::prelude::*;
 use glam::DVec3;
 use outcrop_protocol::{ClientMsg, PROTOCOL_VERSION, ServerMsg};
-use outcrop_types::{Error, PlayerId, Result};
+use outcrop_types::{Error, GameMode, PlayerId, Result};
 
 use crate::persistence::{Storage, WorldInfo};
 use crate::player_move;
@@ -47,6 +47,7 @@ pub(crate) struct Pose {
     pub position: DVec3,
     pub yaw: f32,
     pub pitch: f32,
+    pub flying: bool,
 }
 
 /// Number of the last player. Never reused.
@@ -158,11 +159,13 @@ pub(crate) fn receive(
                 position: saved.position,
                 yaw: saved.yaw,
                 pitch: saved.pitch,
+                flying: saved.flying,
             },
             None => Pose {
                 position: info.0.spawn,
                 yaw: 0.0,
                 pitch: 0.0,
+                flying: false,
             },
         };
         let welcome = ServerMsg::Welcome {
@@ -176,6 +179,10 @@ pub(crate) fn receive(
         };
         // Nothing was sent before, so there is room.
         let _ = client.send(welcome);
+        if pose.flying && info.0.game_mode == GameMode::Creative {
+            let _ = client.send(ServerMsg::SetFlying(true));
+        }
+        storage.joined(&name);
         let player = Player { id, name };
         tracing::info!(?player, "client joined");
         commands

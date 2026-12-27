@@ -49,19 +49,28 @@ pub struct PlayerData {
     /// Radians, as in [`MoveInput`](crate::MoveInput).
     pub yaw: f32,
     pub pitch: f32,
+    /// Whether they were flying.
+    pub flying: bool,
 }
 
 impl PlayerData {
+    /// Of a player on foot.
     pub fn new(position: DVec3, yaw: f32, pitch: f32) -> Self {
         Self {
             position,
             yaw,
             pitch,
+            flying: false,
         }
     }
 }
 
 /// Where a world is kept. Used only from the I/O thread, so calls may block.
+///
+/// A load that fails with [`Error::CorruptSave`](outcrop_types::Error::CorruptSave) says that
+/// the bytes are there and make no sense: the server may make the thing anew and save over it,
+/// and the store keeps the bytes aside. Any other error says that it cannot be read now: the
+/// server tries again, and never saves over it.
 pub trait WorldStore: Send {
     /// `None` for a new world.
     fn load_meta(&mut self) -> Result<Option<WorldMeta>>;
@@ -81,6 +90,23 @@ pub trait WorldStore: Send {
     }
     fn save_player(&mut self, _name: &str, _player: &PlayerData) -> Result<()> {
         Ok(())
+    }
+    /// Saves what belongs together: the players stand where the blocks are as these columns
+    /// say, at the time in `meta`. A store that can writes all of it or none.
+    fn save_together(
+        &mut self,
+        meta: &WorldMeta,
+        players: &[(String, PlayerData)],
+        columns: &[Arc<Column>],
+    ) -> Result<()> {
+        self.save_meta(meta)?;
+        for (name, player) in players {
+            self.save_player(name, player)?;
+        }
+        if columns.is_empty() {
+            return Ok(());
+        }
+        self.save_columns(columns)
     }
 }
 

@@ -34,5 +34,8 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - PR-406: the server judges each move of a walker by itself (`is_possible_move`), so a dishonest client can fly on foot. It has to know the velocity, or the time since the ground, before survival.
 - PR-406: a player whose flight is forbidden while inside a block stays stuck in it. The server has to put them somewhere free.
 - Saved worlds only grow: redb keeps freed pages for reuse, and nothing calls `Database::compact` (PR-207).
-- A player comes back where they were, but the protocol's `Welcome` does not say whether they were flying, so the client's default applies (PR-207, with PR-202).
+- Dropping a `Sim` without `stop` saves nothing, so a panic in a tick loses up to 30 s of edits (PR-207).
+- While saves fail the player is told nothing, and an error on opening a world goes to stderr only, where someone who starts the game from an icon never sees it (PR-207, for PR-306).
+- `RedbStore::open` reads and checks the whole file on the main thread, before the window shows anything (PR-207, for PR-306).
+- Heights are worked out again for a loaded column only if block numbers have moved. A block that changes whether it stops sky light under the same name keeps the old heights (PR-207).
 - Biomes are saved as raw ids (`outcrop-save/src/format.rs`), unlike blocks. PR-301 needs a name table for them once packs can reorder biomes.
