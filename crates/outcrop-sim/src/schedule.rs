@@ -3,7 +3,7 @@
 use bevy_ecs::prelude::*;
 use bevy_ecs::schedule::{ScheduleLabel, SingleThreadedExecutor};
 
-use crate::{chunks, light, player_move, session, view};
+use crate::{chunks, light, persistence, player_move, session, view};
 
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 struct Tick;
@@ -14,10 +14,17 @@ struct Tick;
 pub(crate) fn build() -> Schedule {
     let mut schedule = Schedule::new(Tick);
     schedule.set_executor(SingleThreadedExecutor::new());
-    let receive = (session::receive, player_move::apply, view::follow).chain();
+    let receive = (
+        persistence::receive,
+        session::receive,
+        player_move::apply,
+        view::follow,
+    )
+        .chain();
     // Whatever changes blocks goes before `light::update`.
     let simulate = (chunks::update_tickets, chunks::collect, light::update).chain();
-    let send = (light::send, view::stream_columns).chain();
+    // Saving comes last, to see all of a tick.
+    let send = (light::send, view::stream_columns, persistence::save).chain();
     schedule.add_systems((receive, simulate, send).chain());
     schedule
 }

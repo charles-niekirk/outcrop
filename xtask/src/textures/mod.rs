@@ -25,6 +25,7 @@ mod leaves;
 mod noise;
 mod ore;
 mod palette;
+mod placeholder;
 mod rock;
 mod sand;
 mod sheet;
@@ -68,6 +69,7 @@ const PAINTERS: &[(&str, Painter)] = &[
     ("block/sandstone", sand::sandstone),
     ("block/snow_block", frozen::snow),
     ("block/stone", rock::stone),
+    ("block/unknown", placeholder::unknown),
     ("block/water", water::water),
 ];
 

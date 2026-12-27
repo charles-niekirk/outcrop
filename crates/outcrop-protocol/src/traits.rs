@@ -39,6 +39,28 @@ pub struct WorldMeta {
     pub generator_version: u32,
 }
 
+/// Where a player was when last seen. Kept by name, as a [`PlayerId`](outcrop_types::PlayerId)
+/// only lasts as long as the server.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PlayerData {
+    /// Centre of the feet.
+    pub position: DVec3,
+    /// Radians, as in [`MoveInput`](crate::MoveInput).
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+impl PlayerData {
+    pub fn new(position: DVec3, yaw: f32, pitch: f32) -> Self {
+        Self {
+            position,
+            yaw,
+            pitch,
+        }
+    }
+}
+
 /// Where a world is kept. Used only from the I/O thread, so calls may block.
 pub trait WorldStore: Send {
     /// `None` for a new world.
@@ -48,6 +70,18 @@ pub trait WorldStore: Send {
     fn load_column(&mut self, pos: ColumnPos) -> Result<Option<Column>>;
     /// All or nothing: after a crash either every column of the batch is there or none is.
     fn save_columns(&mut self, columns: &[Arc<Column>]) -> Result<()>;
+    /// The positions that [`load_column`](Self::load_column) has a column for. The server asks
+    /// once, when it opens the world, and only loads these.
+    fn saved_columns(&mut self) -> Result<Vec<ColumnPos>> {
+        Ok(Vec::new())
+    }
+    /// `None` if a player of this name was never saved.
+    fn load_player(&mut self, _name: &str) -> Result<Option<PlayerData>> {
+        Ok(None)
+    }
+    fn save_player(&mut self, _name: &str, _player: &PlayerData) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Makes terrain. The result depends only on the seed and the position, never on call order,

@@ -6,10 +6,11 @@ use bevy_ecs::prelude::*;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use outcrop_jobs::{JobCounts, JobId, JobKind, JobPool};
 use outcrop_protocol::ColumnGenerator;
-use outcrop_types::{BlockPos, BlockState, ColumnPos};
+use outcrop_types::{BlockPos, BlockState, ColumnPos, MIN_SECTION_Y};
 use outcrop_world::Column;
 use rustc_hash::FxHashMap;
 
+use crate::persistence::{Due, Source, Unsaved};
 use crate::rings::Ticket;
 use crate::view::{UNLOAD_MARGIN, View};
 
@@ -24,6 +25,10 @@ pub(crate) struct Chunks {
     pub left: Vec<ColumnPos>,
     /// Blocks that changed since light was last brought up to date. See [`Self::set_block`].
     pub changes: Vec<BlockChange>,
+    /// What the disk does not have yet.
+    pub unsaved: Unsaved,
+    /// A bit for each section that was edited, from the bottom up. See [`Self::compact_edited`].
+    edited: FxHashMap<ColumnPos, u16>,
     tickets: Vec<Ticket>,
     /// Whether the tickets, and with them the [ranks](Self::rank), are new since light was last
     /// brought up to date.
@@ -44,7 +49,8 @@ pub(crate) struct BlockChange {
 
 enum Slot {
     Loading {
-        job: JobId,
+        /// `None` while it is read from disk.
+        job: Option<JobId>,
         request: u64,
     },
     Loaded(Arc<Column>),
@@ -63,16 +69,35 @@ struct Loader {
     requests: u64,
     /// Unbounded so that no worker waits, but never holds more than one answer per request.
     answers: (Sender<Answer>, Receiver<Answer>),
+    /// Columns to read from disk, for the I/O thread.
+    reads: Vec<Read>,
 }
 
-/// Sent exactly once per request: `column` stays `None` if the job is cancelled or panics.
+/// Sent exactly once per request: `column` stays `None` if the job is cancelled or panics, or the
+/// column cannot be read.
 struct Answer {
     pos: ColumnPos,
     request: u64,
     column: Option<Column>,
+    /// Whether it was to be read from disk.
+    read: bool,
 }
 
-/// Owned by a job. Answers when dropped, whatever happened to the job.
+/// A column that the I/O thread is to read.
+pub(crate) struct Read {
+    pub pos: ColumnPos,
+    reply: Reply,
+}
+
+impl Read {
+    pub fn answer(mut self, column: Option<Column>) {
+        if let Some(answer) = &mut self.reply.answer {
+            answer.column = column;
+        }
+    }
+}
+
+/// Owned by a job, or by the I/O thread. Answers when dropped, whatever happened to them.
 struct Reply {
     answer: Option<Answer>,
     sender: Sender<Answer>,
@@ -93,17 +118,29 @@ pub(crate) fn generate_kind(jobs: &JobPool) -> JobKind {
 }
 
 impl Loader {
-    fn request(&mut self, pos: ColumnPos, rank: i64) -> Slot {
+    fn reply(&mut self, pos: ColumnPos, read: bool) -> (Reply, u64) {
         self.requests += 1;
         let request = self.requests;
-        let mut reply = Reply {
+        let reply = Reply {
             answer: Some(Answer {
                 pos,
                 request,
                 column: None,
+                read,
             }),
             sender: self.answers.0.clone(),
         };
+        (reply, request)
+    }
+
+    fn read(&mut self, pos: ColumnPos) -> Slot {
+        let (reply, request) = self.reply(pos, true);
+        self.reads.push(Read { pos, reply });
+        Slot::Loading { job: None, request }
+    }
+
+    fn request(&mut self, pos: ColumnPos, rank: i64) -> Slot {
+        let (mut reply, request) = self.reply(pos, false);
         let generator = Arc::clone(&self.generator);
         let job = self.jobs.spawn(self.kind, rank, move |token| {
             if !token.is_cancelled() {
@@ -113,17 +150,20 @@ impl Loader {
                 }
             }
         });
+        let job = Some(job);
         Slot::Loading { job, request }
     }
 }
 
 impl Chunks {
-    pub fn new(jobs: Arc<JobPool>, generator: Arc<dyn ColumnGenerator>) -> Self {
+    pub fn new(jobs: Arc<JobPool>, generator: Arc<dyn ColumnGenerator>, unsaved: Unsaved) -> Self {
         Self {
             columns: FxHashMap::default(),
             arrived: Vec::new(),
             left: Vec::new(),
             changes: Vec::new(),
+            unsaved,
+            edited: FxHashMap::default(),
             tickets: Vec::new(),
             moved: false,
             loader: Loader {
@@ -132,6 +172,7 @@ impl Chunks {
                 generator,
                 requests: 0,
                 answers: unbounded(),
+                reads: Vec::new(),
             },
             new_tickets: Vec::new(),
             ranks: Vec::new(),
@@ -175,8 +216,41 @@ impl Chunks {
         if old != new {
             Arc::make_mut(column).set(pos, new);
             self.changes.push(BlockChange { pos, old, new });
+            self.unsaved.edited(pos.column());
+            let section = pos.section().y - MIN_SECTION_Y;
+            *self.edited.entry(pos.column()).or_default() |= 1 << section;
         }
         Some(old)
+    }
+
+    /// Editing widens the storage of a section and never narrows it again, which this does for
+    /// all sections that were edited since the last call.
+    pub fn compact_edited(&mut self) {
+        for (pos, sections) in self.edited.drain() {
+            let Some(Slot::Loaded(column)) = self.columns.get_mut(&pos) else {
+                continue;
+            };
+            let column = Arc::make_mut(column);
+            for (i, section) in column.sections.iter_mut().enumerate() {
+                if sections & (1 << i) != 0 {
+                    Arc::make_mut(section).compact();
+                }
+            }
+        }
+    }
+
+    /// The snapshots to save now. See [`Unsaved::batch`].
+    pub fn batch(&mut self, due: Due) -> Vec<Arc<Column>> {
+        let columns = &self.columns;
+        self.unsaved.batch(due, |pos| match columns.get(&pos)? {
+            Slot::Loaded(column) => Some(column),
+            Slot::Loading { .. } | Slot::Failed => None,
+        })
+    }
+
+    /// The columns that are to be read from disk, each once.
+    pub fn reads(&mut self) -> impl Iterator<Item = Read> {
+        self.loader.reads.drain(..)
     }
 
     /// See [`rank`].
@@ -203,7 +277,7 @@ impl Drop for Chunks {
     /// The pool goes on without this server, so it must not keep its jobs.
     fn drop(&mut self) {
         for slot in self.columns.values() {
-            if let Slot::Loading { job, .. } = slot {
+            if let Slot::Loading { job: Some(job), .. } = slot {
                 self.loader.jobs.cancel(*job);
             }
         }
@@ -227,6 +301,8 @@ pub(crate) fn update_tickets(mut chunks: ResMut<Chunks>, views: Query<&View>) {
         ranks,
         left,
         moved,
+        arrived,
+        unsaved,
         ..
     } = &mut *chunks;
     new_tickets.clear();
@@ -243,12 +319,17 @@ pub(crate) fn update_tickets(mut chunks: ResMut<Chunks>, views: Query<&View>) {
     columns.retain(|&pos, slot| {
         let keep = tickets.iter().any(|t| t.needs(pos, UNLOAD_MARGIN));
         match slot {
-            Slot::Loading { job, .. } if keep => ranks.push((*job, rank(tickets, pos))),
-            Slot::Loading { job, .. } => {
+            Slot::Loading { job: Some(job), .. } if keep => {
+                ranks.push((*job, rank(tickets, pos)));
+            }
+            Slot::Loading { job: Some(job), .. } => {
                 loader.jobs.cancel(*job);
             }
-            Slot::Loaded(_) if !keep => left.push(pos),
-            Slot::Loaded(_) | Slot::Failed => {}
+            Slot::Loaded(column) if !keep => {
+                unsaved.unload(column);
+                left.push(pos);
+            }
+            Slot::Loading { job: None, .. } | Slot::Loaded(_) | Slot::Failed => {}
         }
         keep
     });
@@ -257,7 +338,14 @@ pub(crate) fn update_tickets(mut chunks: ResMut<Chunks>, views: Query<&View>) {
     for ticket in tickets.iter() {
         for pos in ticket.needed() {
             let slot = columns.entry(pos);
-            slot.or_insert_with(|| loader.request(pos, rank(tickets, pos)));
+            slot.or_insert_with(|| match unsaved.source(pos) {
+                Source::Memory(column) => {
+                    arrived.push(pos);
+                    Slot::Loaded(column)
+                }
+                Source::Disk => loader.read(pos),
+                Source::Generator => loader.request(pos, rank(tickets, pos)),
+            });
         }
     }
 }
@@ -265,7 +353,7 @@ pub(crate) fn update_tickets(mut chunks: ResMut<Chunks>, views: Query<&View>) {
 /// Takes in what the workers have finished.
 pub(crate) fn collect(mut chunks: ResMut<Chunks>) {
     let chunks = &mut *chunks;
-    for answer in chunks.loader.answers.1.try_iter() {
+    while let Ok(answer) = chunks.loader.answers.1.try_recv() {
         // Only the answer to the latest request counts. A cancelled one has no slot, or one
         // with a new number.
         let slot = chunks.columns.get_mut(&answer.pos);
@@ -274,13 +362,20 @@ pub(crate) fn collect(mut chunks: ResMut<Chunks>) {
         ) else {
             continue;
         };
-        chunks.arrived.push(answer.pos);
         *slot = match answer.column {
             Some(column) => Slot::Loaded(Arc::new(column)),
+            // Make the terrain again, so that there is no hole in the world. The store keeps
+            // what it could not read.
+            None if answer.read => {
+                let rank = rank(&chunks.tickets, answer.pos);
+                *slot = chunks.loader.request(answer.pos, rank);
+                continue;
+            }
             None => {
                 tracing::error!(pos = ?answer.pos, "a column could not be generated");
                 Slot::Failed
             }
         };
+        chunks.arrived.push(answer.pos);
     }
 }

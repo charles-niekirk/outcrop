@@ -4,20 +4,21 @@
 //! same thing. The game never asks what time it is: the caller says how much has passed.
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use anyhow::{Error, Result};
+use anyhow::{Context as _, Error, Result, ensure};
 use outcrop_client::{Action, ActionState, Client, Player, ViewDistance};
 use outcrop_content::Content;
 use outcrop_jobs::JobPool;
-use outcrop_protocol::ColumnGenerator;
+use outcrop_protocol::{ColumnGenerator, WorldStore};
 use outcrop_render::{
     Camera, CullingView, Fog, FrameInput, FrameStats, Gpu, OverlayInput, Renderer, Terrain,
     TerrainStats, wgpu,
 };
+use outcrop_save::RedbStore;
 use outcrop_sim::{ServerConfig, TransportKind};
 use outcrop_types::TICK_SECONDS;
 use outcrop_worldgen::TerrainGenerator;
@@ -47,10 +48,12 @@ pub struct Setup {
     pub view: ViewDistance,
     pub transport: TransportKind,
     pub timing: Timing,
+    /// `None` keeps nothing. See [`Setup::keep_in`].
+    pub store: Option<Box<dyn WorldStore>>,
 }
 
 impl Setup {
-    /// A live game with the local transport.
+    /// A live game with the local transport, in a world that is not kept.
     pub fn new(packs: Vec<PathBuf>, seed: u64, view: ViewDistance) -> Result<Self> {
         let content = Content::load(&packs)?;
         Ok(Self {
@@ -61,7 +64,36 @@ impl Setup {
             view,
             transport: TransportKind::Local,
             timing: Timing::Live,
+            store: None,
         })
+    }
+
+    /// Keeps the world in the folder `dir`. A world that is there already is taken up again,
+    /// with its own seed, which `asked` has to agree with if a seed was asked for. A new one is
+    /// made with `asked`, or with the seed of this setup.
+    pub fn keep_in(&mut self, dir: &Path, asked: Option<u64>) -> Result<()> {
+        let cannot = || format!("cannot open the world in {}", dir.display());
+        let mut store = RedbStore::open(dir, &self.content).with_context(cannot)?;
+        let stored = store
+            .load_meta()
+            .with_context(cannot)?
+            .map(|meta| meta.seed);
+        if let (Some(stored), Some(asked)) = (stored, asked) {
+            ensure!(
+                stored == asked,
+                "the world in {} has seed {stored}: leave out --seed, or give another folder \
+                 with --world",
+                dir.display()
+            );
+        }
+        let seed = stored.or(asked).unwrap_or(self.seed);
+        if seed != self.seed {
+            self.seed = seed;
+            self.generator = Arc::new(TerrainGenerator::new(seed, Arc::clone(&self.content))?);
+        }
+        tracing::info!(folder = %dir.display(), "the world is kept");
+        self.store = Some(Box::new(store));
+        Ok(())
     }
 }
 
@@ -110,6 +142,7 @@ impl Game {
             view,
             transport,
             timing,
+            store,
         } = setup;
         let mut renderer = Renderer::new(gpu, format, size);
         let mut terrain = Terrain::new(&renderer.setup(), &content, &packs)?;
@@ -119,6 +152,7 @@ impl Game {
         let jobs = Arc::new(JobPool::new(JobPool::default_threads())?);
         let config = ServerConfig {
             transport,
+            store,
             ..ServerConfig::new(seed, Arc::clone(&content), generator, Arc::clone(&jobs))
         };
         let mut host = Host::start(config, timing)?;

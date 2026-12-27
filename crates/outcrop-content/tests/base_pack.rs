@@ -11,7 +11,7 @@ fn base() -> Arc<Content> {
     Content::load(&[pack]).expect("the base pack loads")
 }
 
-const BLOCKS: [&str; 20] = [
+const BLOCKS: [&str; 21] = [
     "air",
     "stone",
     "cobble",
@@ -32,6 +32,7 @@ const BLOCKS: [&str; 20] = [
     "water",
     "coal_ore",
     "iron_ore",
+    "unknown",
 ];
 
 fn textures_of<'a>(content: &'a Content, state: &str) -> [&'a str; 6] {
@@ -49,8 +50,8 @@ fn holds_the_first_blocks() {
     for name in BLOCKS {
         assert!(content.blocks.state(name).is_some(), "{name}");
     }
-    // 19 blocks of one state and the log of three.
-    assert_eq!(content.blocks.len(), 22);
+    // 20 blocks of one state and the log of three.
+    assert_eq!(content.blocks.len(), 23);
     assert_eq!(content.blocks.state("air"), Some(BlockState::AIR));
 }
 
@@ -206,6 +207,7 @@ fn textures() {
             "sandstone",
             "snow_block",
             "stone",
+            "unknown",
             "water",
         ]
         .map(|name| format!("block/{name}"))
@@ -251,7 +253,8 @@ fn items_place_their_blocks() {
     let content = base();
     for name in BLOCKS {
         let item = content.items.id(name);
-        if name == "air" || name == "water" {
+        // Nobody is to hold what stands for blocks that no pack defines.
+        if name == "air" || name == "water" || name == "unknown" {
             assert_eq!(item, None, "{name}");
             continue;
         }

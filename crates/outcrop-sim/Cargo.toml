@@ -36,4 +36,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
+outcrop-save.workspace = true
 outcrop-worldgen.workspace = true
+proptest.workspace = true
+tempfile.workspace = true

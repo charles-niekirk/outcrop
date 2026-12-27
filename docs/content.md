@@ -49,6 +49,7 @@ entry. `Some(...)` may be left out around optional values.
 | `replaceable` | `true`, `false` | `false` | Placing a block here replaces this one |
 | `hardness` | 0 or more, or `inf` | `1.0` | How hard it is to break, relative to other blocks. `inf` cannot be broken; a number too large to hold is an error, not `inf` |
 | `material` | `None`, `Stone`, `Dirt`, `Grass`, `Sand`, `Gravel`, `Wood`, `Leaves`, `Glass`, `Snow`, `Water` | `Stone` | Which sounds it makes. `None` is silent |
+| `placeholder` | `true`, `false` | `false` | This block stands in for blocks that a save names and no pack defines any more. At most one block in all packs |
 
 A block **occludes** (hides its neighbours' faces) when its shape is `Cube` and its render layer
 is `Opaque`. This is derived, not written.

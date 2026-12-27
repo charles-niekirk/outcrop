@@ -13,9 +13,9 @@ use outcrop_types::{BlockPos, Error, GameMode, Result, SEA_LEVEL, WorldTime};
 use crate::chunks::{Chunks, generate_kind};
 use crate::clock::{TickStats, TickTimes};
 use crate::light::Lighting;
-use crate::persistence::{Storage, WorldInfo};
+use crate::persistence::{Due, Storage, Unsaved, WorldInfo};
 use crate::server::ServerConfig;
-use crate::session::{Client, LastPlayer, Player};
+use crate::session::{Client, LastPlayer, Player, Pose};
 use crate::transport::{ServerEnd, TransportKind, pair};
 use crate::{player_move, schedule};
 
@@ -23,7 +23,6 @@ use crate::{player_move, schedule};
 pub struct Sim {
     world: World,
     schedule: Schedule,
-    storage: Storage,
     transport: TransportKind,
     times: TickTimes,
 }
@@ -48,8 +47,8 @@ impl Sim {
             jobs,
             transport,
         } = config;
-        let (storage, stored) = Storage::open(store)?;
-        let meta = match stored {
+        let (storage, found) = Storage::open(store)?;
+        let meta = match found.meta {
             Some(meta) if meta.seed != seed => {
                 return Err(Error::Storage(format!(
                     "the world has seed {}, but its terrain would be made with seed {seed}",
@@ -95,12 +94,13 @@ impl Sim {
         world.insert_resource(LastPlayer::default());
         world.insert_resource(player_move::Blocks(Arc::clone(&content)));
         world.insert_resource(player_move::Lost::default());
-        world.insert_resource(Chunks::new(Arc::clone(&jobs), generator));
+        world.insert_resource(storage);
+        let unsaved = Unsaved::new(found.columns);
+        world.insert_resource(Chunks::new(Arc::clone(&jobs), generator, unsaved));
         world.insert_resource(Lighting::new(jobs, content));
         Ok(Some(Self {
             world,
             schedule: schedule::build(),
-            storage,
             transport,
             times: TickTimes::new(),
         }))
@@ -156,7 +156,9 @@ impl Sim {
     /// in everything that was asked for up to the last one. For those who drive a `Sim` by hand
     /// and need every run to be the same: any new kind of job of the server belongs in here.
     pub fn is_busy(&self) -> bool {
-        self.world.resource::<Chunks>().is_busy() || self.world.resource::<Lighting>().is_busy()
+        self.world.resource::<Chunks>().is_busy()
+            || self.world.resource::<Lighting>().is_busy()
+            || self.world.resource::<Storage>().is_busy()
     }
 
     #[cfg(test)]
@@ -164,17 +166,25 @@ impl Sim {
         &mut self.world
     }
 
-    /// Says goodbye to the clients, saves, and waits until everything is written.
+    /// Takes in what the clients have said, says goodbye to them, saves, and waits until
+    /// everything is written.
     pub fn stop(mut self) -> Result<()> {
+        // Their last moves and edits.
+        self.tick();
         let mut clients = self.world.query::<&mut Client>();
         for mut client in clients.iter_mut(&mut self.world) {
             client.dismiss(STOPPED);
         }
-        self.storage
-            .save_meta(&self.world.resource::<WorldInfo>().0);
-        // Cancels what is still being made, before waiting for the disk.
+        let mut players = self.world.query::<(&Player, &Pose)>();
+        let mut storage = self.world.remove_resource::<Storage>().unwrap_or_default();
+        if let Some(mut chunks) = self.world.remove_resource::<Chunks>() {
+            let meta = &self.world.resource::<WorldInfo>().0;
+            let players = players.iter(&self.world);
+            storage.save_all(Due::Everything, meta, players, &mut chunks);
+        }
+        // `chunks` and this cancel what is still being made, before waiting for the disk.
         drop(self.world);
-        self.storage.close()
+        storage.close()
     }
 }
 
