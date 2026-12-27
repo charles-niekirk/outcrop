@@ -313,7 +313,7 @@ fn a_roof_over_the_eye_is_not_the_surface() {
     };
     for (y, z) in [(51.5, 16.5), (51.1, 15.2), (50.3, 17.8), (52.7, 16.4)] {
         let xs = (0..).map(|i| 1.0 + 0.03 * f64::from(i));
-        let mut before = None;
+        let mut before: Option<(f64, f64)> = None;
         for x in xs.take_while(|x| *x < 60.0) {
             if y > 52.0 && (4.9..6.1).contains(&x) {
                 // In the stone.
@@ -325,9 +325,7 @@ fn a_roof_over_the_eye_is_not_the_surface() {
                 assert_eq!(surface, 60.875, "at {x} {y} {z}");
             }
             if let Some((h, l)) = before {
-                let jump = f64::max((hidden - h) as f64, h - hidden)
-                    .max((light - l) as f64)
-                    .max(l - light);
+                let jump = f64::max((hidden - h).abs(), (light - l).abs());
                 assert!(
                     jump < 0.03,
                     "at {x} {y} {z}: {h} {l}, then {hidden} {light}"

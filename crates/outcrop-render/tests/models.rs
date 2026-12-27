@@ -280,7 +280,7 @@ fn glass_on_a_coast_matches_golden() {
 #[test]
 fn water_does_not_cover_the_sides_of_a_slab_in_it() {
     let Some(gpu) = testing::gpu() else { return };
-    let mut look = |name: &str| {
+    let look = |name: &str| {
         let voxel = |blocks: &BlockRegistry, pos: BlockPos| {
             lit(match (pos.x, pos.y, pos.z) {
                 (_, ..=0, _) => state(blocks, "sand"),
