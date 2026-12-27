@@ -221,7 +221,7 @@ impl Renderer {
                 }),
                 stencil_ops: None,
             };
-            let fog = frame.fog.colour.as_dvec3();
+            let fog = glam::Vec3::from(uniform.fog_colour).as_dvec3();
             let background = wgpu::Color {
                 r: fog.x,
                 g: fog.y,

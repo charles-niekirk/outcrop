@@ -9,9 +9,9 @@ use outcrop_jobs::JobPool;
 use outcrop_physics::Voxels;
 use outcrop_protocol::{ClientMsg, ClientTransport, PROTOCOL_VERSION, ServerMsg};
 use outcrop_render::Camera;
-use outcrop_types::{BlockPos, Error, GameMode, Result};
+use outcrop_types::{BlockPos, Error, GameMode, Result, WorldTime};
 
-use crate::{ActionState, ClientWorld, MeshSink, Player, ViewDistance};
+use crate::{ActionState, ClientWorld, MeshSink, Player, ViewDistance, clock::Clock};
 
 /// The player, the world around them, and the connection to the server that both come from.
 pub struct Client {
@@ -25,6 +25,9 @@ pub struct Client {
     joined: bool,
     corrections: u32,
     farewell: Option<String>,
+    clock: Clock,
+    /// Whether [`Self::set_time`] waits for its answer.
+    setting_time: bool,
 }
 
 impl Client {
@@ -50,6 +53,8 @@ impl Client {
             joined: false,
             corrections: 0,
             farewell: None,
+            clock: Clock::default(),
+            setting_time: false,
         })
     }
 
@@ -95,6 +100,7 @@ impl Client {
                 yaw,
                 pitch,
                 game_mode,
+                time,
                 ..
             } => {
                 if protocol != PROTOCOL_VERSION {
@@ -105,7 +111,13 @@ impl Client {
                 numbers(position.is_finite() && yaw.is_finite() && pitch.is_finite())?;
                 self.player.join(position, yaw, pitch);
                 self.player.allow_flying(game_mode == GameMode::Creative);
+                self.clock.set(time);
                 self.joined = true;
+            }
+            ServerMsg::Time(time) => self.clock.hear(time),
+            ServerMsg::TimeSet(time) => {
+                self.clock.set(time);
+                self.setting_time = false;
             }
             ServerMsg::SetFlying(flying) => self.player.set_flying(flying),
             ServerMsg::GameModeChanged(mode) => {
@@ -170,6 +182,36 @@ impl Client {
             }
         }
         Ok(())
+    }
+
+    /// Lets `dt` seconds of the world's day pass. Call once per frame.
+    pub fn advance_time(&mut self, dt: f64) {
+        self.clock.advance(dt);
+    }
+
+    /// The world's time, which means nothing before [`Self::has_joined`].
+    pub fn time(&self) -> WorldTime {
+        self.clock.time()
+    }
+
+    /// The fraction of the day, as [`WorldTime::day_fraction`], but running between ticks.
+    pub fn day_fraction(&self) -> f32 {
+        self.clock.day_fraction()
+    }
+
+    /// Asks the server to jump to `time`, for debugging and scripts. It allows that in creative
+    /// mode; the clock follows when [`Self::is_setting_time`] is `false` again.
+    ///
+    /// # Errors
+    /// If the message cannot be sent.
+    pub fn set_time(&mut self, time: WorldTime) -> Result<()> {
+        self.transport.send(ClientMsg::SetTime(time))?;
+        self.setting_time = true;
+        Ok(())
+    }
+
+    pub fn is_setting_time(&self) -> bool {
+        self.setting_time
     }
 
     /// Takes in finished meshes and starts new ones, for a view from `camera`.

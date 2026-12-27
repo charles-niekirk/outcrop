@@ -52,6 +52,7 @@ fn client_messages() {
         state: BlockState(300),
     });
     round_trip(ClientMsg::Goodbye);
+    round_trip(ClientMsg::SetTime(WorldTime(18_000)));
 }
 
 #[test]
@@ -79,6 +80,8 @@ fn server_messages() {
         accepted: false,
     });
     round_trip(ServerMsg::SetFlying(true));
+    round_trip(ServerMsg::Time(WorldTime(42)));
+    round_trip(ServerMsg::TimeSet(WorldTime(u64::MAX)));
 }
 
 #[test]

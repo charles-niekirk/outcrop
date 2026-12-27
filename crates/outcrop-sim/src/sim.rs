@@ -46,6 +46,7 @@ impl Sim {
             store,
             jobs,
             transport,
+            new_world_time,
         } = config;
         let (storage, found) = Storage::open(store)?;
         let meta = match found.meta {
@@ -78,7 +79,7 @@ impl Sim {
                 let meta = WorldMeta {
                     name: "New World".into(),
                     seed,
-                    time: WorldTime::default(),
+                    time: new_world_time,
                     spawn,
                     // There is nothing to survive on before Phase 4.
                     game_mode: GameMode::Creative,
@@ -128,6 +129,11 @@ impl Sim {
     /// for that, but the players did not, and the next tick believes what they did meanwhile.
     pub fn lose_ticks(&mut self, ticks: u64) {
         self.world.resource_mut::<player_move::Lost>().0 += ticks;
+    }
+
+    /// The world's time.
+    pub fn time(&self) -> WorldTime {
+        self.world.resource::<WorldInfo>().0.time
     }
 
     pub fn stats(&mut self) -> TickStats {

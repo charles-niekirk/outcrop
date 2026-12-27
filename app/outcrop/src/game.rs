@@ -10,17 +10,18 @@ use std::{
 };
 
 use anyhow::{Context as _, Error, Result, ensure};
+use glam::Vec3;
 use outcrop_client::{Action, ActionState, Client, Player, ViewDistance};
 use outcrop_content::Content;
 use outcrop_jobs::JobPool;
 use outcrop_protocol::{ColumnGenerator, WorldStore};
 use outcrop_render::{
-    Camera, CullingView, Fog, FrameInput, FrameStats, Gpu, OverlayInput, Renderer, Terrain,
-    TerrainStats, wgpu,
+    Camera, CullingView, Fog, FrameInput, FrameStats, Gpu, OverlayInput, Renderer, Sky, SkyInput,
+    Terrain, TerrainStats, wgpu,
 };
 use outcrop_save::RedbStore;
 use outcrop_sim::{ServerConfig, TransportKind};
-use outcrop_types::TICK_SECONDS;
+use outcrop_types::{DAY_TICKS, TICK_SECONDS, WorldTime};
 use outcrop_worldgen::TerrainGenerator;
 
 use crate::{
@@ -38,6 +39,9 @@ const MESSAGE_BUDGET: Duration = Duration::from_micros(500);
 /// 16 had to upload, so it only ever limits a burst.
 const UPLOAD_BUDGET: u64 = 1 << 20;
 
+/// What the screen shows until the server has said what time it is: a dark grey, in linear RGB.
+const UNKNOWN_SKY: Vec3 = Vec3::splat(0.012);
+
 /// What to play.
 pub struct Setup {
     pub packs: Vec<PathBuf>,
@@ -48,6 +52,8 @@ pub struct Setup {
     pub view: ViewDistance,
     pub transport: TransportKind,
     pub timing: Timing,
+    /// What time a new world starts at. `None` for sunrise.
+    pub start_time: Option<WorldTime>,
     /// `None` keeps nothing. See [`Setup::keep_in`].
     pub store: Option<Box<dyn WorldStore>>,
 }
@@ -64,6 +70,7 @@ impl Setup {
             view,
             transport: TransportKind::Local,
             timing: Timing::Live,
+            start_time: None,
             store: None,
         })
     }
@@ -142,17 +149,20 @@ impl Game {
             view,
             transport,
             timing,
+            start_time,
             store,
         } = setup;
         let mut renderer = Renderer::new(gpu, format, size);
         let mut terrain = Terrain::new(&renderer.setup(), &content, &packs)?;
         terrain.set_upload_budget(UPLOAD_BUDGET);
         renderer.add(terrain);
+        renderer.add(Sky::new(&renderer.setup()));
 
         let jobs = Arc::new(JobPool::new(JobPool::default_threads())?);
         let config = ServerConfig {
             transport,
             store,
+            new_world_time: start_time.unwrap_or_default(),
             ..ServerConfig::new(seed, Arc::clone(&content), generator, Arc::clone(&jobs))
         };
         let mut host = Host::start(config, timing)?;
@@ -199,7 +209,11 @@ impl Game {
             let terrain = terrain(&mut self.renderer);
             terrain.set_culling_view(terrain.culling_view().next());
         }
+        if self.overlay.visible && actions.pressed(Action::NextTimeOfDay) {
+            self.skip_to_next_quarter_of_the_day();
+        }
         self.client.steer(actions, dt);
+        self.client.advance_time(dt);
         self.until_tick -= dt;
         // Not zero, because three frames of a sixtieth do not quite add up to a twentieth.
         while self.until_tick < 1.0e-6 {
@@ -234,6 +248,9 @@ impl Game {
             fog: self.fog,
             ..FrameInput::new(camera)
         };
+        let time =
+            (self.client.has_joined()).then(|| (self.client.day_fraction(), self.client.time()));
+        show_time(&mut input, time);
         if self.overlay.visible {
             let terrain = terrain.stats();
             let text = (self.overlay).describe(&self.client, &terrain, self.host.stats(), dt);
@@ -246,6 +263,15 @@ impl Game {
             meshing: meshed - received,
             render,
         })
+    }
+
+    /// To the next of sunrise, noon, sunset and midnight. For looking at them.
+    fn skip_to_next_quarter_of_the_day(&mut self) {
+        let quarter = DAY_TICKS / 4;
+        let next = WorldTime((self.client.time().0 / quarter + 1).saturating_mul(quarter));
+        if let Err(error) = self.client.set_time(next) {
+            tracing::warn!("the time cannot be set: {error}");
+        }
     }
 
     /// Whether everything within the view distance was on the screen in the last frame.
@@ -292,6 +318,19 @@ impl Game {
     }
 }
 
+/// Puts the sky of this moment into `input`: the fraction of the day and the world's time, as the
+/// client has them. Before the server has said, the screen is a neutral dark instead, so that a
+/// world that was left at night does not open with a bright blue one.
+fn show_time(input: &mut FrameInput<'_>, time: Option<(f32, WorldTime)>) {
+    match time {
+        Some((fraction, time)) => {
+            input.time_of_day = fraction;
+            input.sky = Some(SkyInput::at(time));
+        }
+        None => input.fog.colour = UNKNOWN_SKY,
+    }
+}
+
 fn camera(player: &Player, aspect: f32) -> Camera {
     Camera {
         position: player.eye(),
@@ -309,11 +348,25 @@ fn terrain(renderer: &mut Renderer) -> &mut Terrain {
 #[cfg(test)]
 mod tests {
     use outcrop_render::{Offscreen, testing};
+    use outcrop_types::TICKS_PER_SECOND;
 
     use super::*;
     use crate::assets;
 
     const SIZE: (u32, u32) = (64, 64);
+
+    #[test]
+    fn the_screen_is_dark_until_the_time_is_known() {
+        let camera = camera(&Player::default(), 1.0);
+        let mut unknown = FrameInput::new(camera);
+        show_time(&mut unknown, None);
+        assert!(unknown.sky.is_none());
+        assert_eq!(unknown.fog.colour, UNKNOWN_SKY);
+        let mut known = FrameInput::new(camera);
+        show_time(&mut known, Some((0.75, WorldTime(18_000))));
+        assert_eq!(known.time_of_day, 0.75);
+        assert_eq!(known.sky, Some(SkyInput::at(WorldTime(18_000))));
+    }
 
     /// Frames until one fails.
     fn error(game: &mut Game, target: &Offscreen) -> String {
@@ -346,6 +399,91 @@ mod tests {
         assert_eq!(press(Action::CullingView), CullingView::Off);
         assert_eq!(press(Action::ToggleOverlay), CullingView::On);
         assert_eq!(press(Action::CullingView), CullingView::On);
+    }
+
+    /// A stepped game in which everything in view is there.
+    fn loaded(gpu: &Gpu, target: &Offscreen, transport: TransportKind) -> Game {
+        let packs = assets::packs(None).unwrap();
+        let mut setup = Setup::new(packs, 1, ViewDistance::new(2)).unwrap();
+        setup.timing = Timing::Stepped;
+        setup.transport = transport;
+        let mut game = Game::open(gpu, Offscreen::FORMAT, SIZE, setup).unwrap();
+        while !game.is_loaded() {
+            game.frame(target.view(), &ActionState::default(), TICK_SECONDS, 1.0)
+                .unwrap();
+        }
+        game
+    }
+
+    /// A whole day, a second of it a frame: the sun goes round, and nothing is meshed or sent to
+    /// the GPU again.
+    #[test]
+    fn a_day_passes_without_a_single_new_mesh() {
+        let Some(gpu) = testing::gpu() else { return };
+        let target = Offscreen::new(&gpu, SIZE.0, SIZE.1);
+        let ticks = u64::from(TICKS_PER_SECOND);
+        for transport in [TransportKind::Local, TransportKind::Serialized] {
+            let mut game = loaded(&gpu, &target, transport);
+            let meshed = game.client.world.stats().meshed;
+            let quads = game.terrain_stats().quads;
+            assert!(meshed > 0 && quads > 0);
+            // The server says the time once a second, so frames of a second have to end where its
+            // seconds do. Otherwise the client's clock is behind by however far into one the
+            // loading happened to end, which goes by the machine.
+            while !game.client.time().0.is_multiple_of(ticks) {
+                game.frame(target.view(), &ActionState::default(), TICK_SECONDS, 1.0)
+                    .unwrap();
+            }
+            let start = game.client.time().0;
+            for frame in 0..DAY_TICKS / ticks {
+                game.frame(target.view(), &ActionState::default(), 1.0, 1.0)
+                    .unwrap();
+                // As a window or a script would: frames nothing waits for pile up in memory
+                // where the GPU is slower than the loop, until there is none left.
+                gpu.device
+                    .poll(wgpu::PollType::wait_indefinitely())
+                    .unwrap();
+                let terrain = game.terrain_stats();
+                let now = game.client.world.stats().meshed;
+                let state = (now, terrain.uploaded, terrain.quads);
+                assert_eq!(state, (meshed, 0, quads), "{transport:?}, frame {frame}");
+            }
+            // The client's clock kept up with the server's.
+            let passed = game.client.time().0 - start;
+            assert!(passed.abs_diff(DAY_TICKS) < 5, "{passed}");
+            game.close().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_key_skips_through_the_day_while_the_overlay_shows() {
+        let Some(gpu) = testing::gpu() else { return };
+        let target = Offscreen::new(&gpu, SIZE.0, SIZE.1);
+        let mut game = loaded(&gpu, &target, TransportKind::Local);
+        let mut press = |actions: &[Action]| {
+            let mut state = ActionState::default();
+            for action in actions {
+                state.press(*action);
+            }
+            game.frame(target.view(), &state, 0.0, 1.0).unwrap();
+            // The answer comes within a tick.
+            for _ in 0..3 {
+                game.frame(target.view(), &ActionState::default(), TICK_SECONDS, 1.0)
+                    .unwrap();
+            }
+            game.client.time().tick_of_day()
+        };
+        // Not without the overlay: only a few ticks have passed since sunrise.
+        assert!(press(&[Action::NextTimeOfDay]) < 1000);
+        press(&[Action::ToggleOverlay]);
+        for quarter in [6_000, 12_000, 18_000, 0, 6_000] {
+            let now = press(&[Action::NextTimeOfDay]);
+            assert!(
+                now.abs_diff(quarter) < 10,
+                "{now} instead of just after {quarter}"
+            );
+        }
+        game.close().unwrap();
     }
 
     #[test]

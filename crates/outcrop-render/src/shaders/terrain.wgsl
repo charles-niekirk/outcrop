@@ -23,7 +23,6 @@ const FACE_SHADE = array<f32, 6>(0.45, 1.0, 0.78, 0.78, 0.62, 0.62);
 const OPENNESS = array<f32, 4>(0.32, 0.54, 0.77, 1.0);
 // So that caves are not pitch black.
 const DARKEST: f32 = 0.015;
-const NIGHT: f32 = 0.2;
 
 struct Varyings {
     @builtin(position) position: vec4<f32>,
@@ -120,16 +119,15 @@ fn block_texture(in: Varyings) -> vec4<f32> {
     return textureSample(textures, texture_sampler, inside / TEXTURE_SIZE, in.surface.x);
 }
 
-// 1 by day and `NIGHT` at night, until PR-204 brings a sky.
-fn daylight() -> f32 {
-    let sun = sin(frame.time_of_day * 6.2831853);
-    return mix(NIGHT, 1.0, smoothstep(-0.2, 0.3, sun));
+// Falls quickly at first and then slowly, as light seems to.
+fn seen(level: f32) -> f32 {
+    return level / (4.0 - 3.0 * level);
 }
 
+// Sky light goes by the time of day and takes its colour from the sky; block light does not.
 fn shaded(colour: vec3<f32>, in: Varyings) -> vec3<f32> {
-    let level = max(in.light.z, in.light.y * daylight());
-    // Falls quickly at first and then slowly, as light seems to.
-    let brightness = max(level / (4.0 - 3.0 * level), DARKEST);
+    let from_sky = seen(in.light.y * frame.daylight) * frame.sky_light;
+    let brightness = max(max(from_sky, vec3<f32>(seen(in.light.z))), vec3<f32>(DARKEST));
     return apply_fog(colour * in.light.x * brightness, in.relative);
 }
 
@@ -151,9 +149,11 @@ fn fs_cutout(in: Varyings) -> @location(0) vec4<f32> {
     return vec4<f32>(shaded(texel.rgb * tints[in.surface.y].rgb, in), 1.0);
 }
 
-// Alpha says how much of what is behind a pixel hides.
+// Alpha says how much of what is behind a pixel hides. Fog lies in front of that too, so all fog
+// hides all of it: there may be nothing behind but the background, which is not the sky.
 @fragment
 fn fs_translucent(in: Varyings) -> @location(0) vec4<f32> {
     let texel = block_texture(in);
-    return vec4<f32>(shaded(texel.rgb * tints[in.surface.y].rgb, in), texel.a);
+    let alpha = mix(texel.a, 1.0, fog_amount(in.relative));
+    return vec4<f32>(shaded(texel.rgb * tints[in.surface.y].rgb, in), alpha);
 }

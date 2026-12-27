@@ -212,6 +212,8 @@ impl TestClient {
                     let old = self.columns.remove(&pos);
                     assert!(old.is_some(), "{pos:?} was not loaded");
                 }
+                // Comes every second, however many ticks a test takes. `time.rs` checks it.
+                Ok(Some(ServerMsg::Time(_))) => {}
                 Ok(Some(msg)) => {
                     self.welcomed |= matches!(msg, ServerMsg::Welcome { .. });
                     self.other.push(msg);

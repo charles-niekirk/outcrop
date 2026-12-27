@@ -39,3 +39,6 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - `RedbStore::open` reads and checks the whole file on the main thread, before the window shows anything (PR-207, for PR-306).
 - Heights are worked out again for a loaded column only if block numbers have moved. A block that changes whether it stops sky light under the same name keeps the old heights (PR-207).
 - Biomes are saved as raw ids (`outcrop-save/src/format.rs`), unlike blocks. PR-301 needs a name table for them once packs can reorder biomes.
+- PR-205: translucent quads are drawn before the sky (in the terrain pass, writing depth), so water with nothing behind it blends with the horizon colour, without the sun's glow. Drawing them in `Stage::Translucent` would put the real sky behind them (PR-204).
+- PR-205: where a look into the sea leaves the loaded world before it reaches the bottom, the water there shows as a pale shape at the rim. It did before there was a sky; at dawn and dusk the shape is mauve instead of blue (PR-204, `demos/sky.ron`, `sunset`).
+- The glow around a low sun shows faint bands in an 8-bit target, seen from high up. Dithering in `sky_colour` would hide them, for the sky and the fog at once (PR-204).
