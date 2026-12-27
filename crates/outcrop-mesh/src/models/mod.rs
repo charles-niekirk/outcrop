@@ -18,7 +18,7 @@ use crate::neighbourhood::Place;
 use crate::{Neighbourhood, SectionMesh};
 
 pub(crate) use fluid::FluidScratch;
-pub use fluid::{FluidSurface, fluid_surface};
+pub use fluid::{FLUID_REACH, FluidSurface, fluid_surface};
 pub use quad::{ModelCorner, ModelFields, ModelQuad, model_layout};
 
 /// In [`Shading::sides`]: the light of such a block is not that of the air in it.

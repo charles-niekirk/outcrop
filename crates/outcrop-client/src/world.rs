@@ -5,7 +5,7 @@ use std::sync::Arc;
 use glam::DVec3;
 use outcrop_content::{Content, Shape};
 use outcrop_jobs::{JobId, JobPool};
-use outcrop_mesh::{FaceLinks, Neighbourhood, connectivity, fluid_surface};
+use outcrop_mesh::{FLUID_REACH, FaceLinks, Neighbourhood, connectivity, fluid_surface};
 use outcrop_render::{Camera, FluidView};
 use outcrop_types::{
     BlockPos, BlockState, ColumnPos, Direction, LocalPos, MAX_Y, MIN_Y, SECTION_SIZE,
@@ -268,14 +268,20 @@ impl ClientWorld {
         // One bit for each of the 27 sections that see a change.
         let mut touched = 0_u32;
         for &(local, state) in blocks {
-            column.set(section.block(local), state);
+            let old = column.set(section.block(local), state);
             let reach = |at: u32| {
                 [
                     -i32::from(at == 0),
                     i32::from(at == SECTION_SIZE as u32 - 1),
                 ]
             };
-            let [x, y, z] = [local.x(), local.y(), local.z()].map(reach);
+            let [x, mut y, z] = [local.x(), local.y(), local.z()].map(reach);
+            // The surface of a fluid shows how deep it is, so it sees further down than the rest.
+            let is_fluid = |state| self.content.blocks.props(state).shape == Shape::Fluid;
+            if local.y() + FLUID_REACH >= SECTION_SIZE as u32 && (is_fluid(old) || is_fluid(state))
+            {
+                y[1] = 1;
+            }
             for dy in y[0]..=y[1] {
                 for dz in z[0]..=z[1] {
                     for dx in x[0]..=x[1] {

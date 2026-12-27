@@ -14,7 +14,9 @@ mod quad;
 mod visibility;
 
 pub use mesher::{Scratch, SectionMesh, mesh_section};
-pub use models::{FluidSurface, ModelCorner, ModelFields, ModelQuad, fluid_surface, model_layout};
+pub use models::{
+    FLUID_REACH, FluidSurface, ModelCorner, ModelFields, ModelQuad, fluid_surface, model_layout,
+};
 pub use neighbourhood::Neighbourhood;
 pub use quad::{Quad, QuadFields, layout};
 pub use visibility::{FaceLinks, connectivity};

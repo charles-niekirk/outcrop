@@ -263,6 +263,42 @@ fn waiting_gives_the_meshes_in_the_order_they_were_asked_for() {
 }
 
 /// The pool may be busy with something else for long.
+/// The surface of the sea lies in the lowest layer of a section, and its colour comes from how deep
+/// it is, which the sections below decide. No light changes here that would hide a mistake.
+#[test]
+fn water_gets_its_new_depth_when_the_bottom_changes_in_the_section_below() {
+    let content = &*CONTENT;
+    let states = (0..content.blocks.len()).map(|i| BlockState(i as u16));
+    let mut fluids = states.filter(|s| content.blocks.props(*s).shape == Shape::Fluid);
+    let water = fluids.next().expect("in the base pack");
+    let mut world = ClientWorld::new(Arc::clone(content), Arc::clone(&JOBS));
+    let mut screen = Screen::default();
+    for pos in square(2) {
+        let mut column = Column::empty(pos);
+        let origin = pos.section(0).origin();
+        for (x, z) in (0..32).flat_map(|x| (0..32).map(move |z| (x, z))) {
+            for y in 40..=64 {
+                column.set(BlockPos::new(origin.x + x, y, origin.z + z), water);
+            }
+        }
+        world.load(Arc::new(column));
+    }
+    settle(&mut world, &camera(EYE), &mut screen);
+    let stone = solid(content);
+    // As far down as counts, and once at a corner where four columns meet.
+    for (at, state) in [
+        (BlockPos::new(9, 60, 9), stone),
+        (BlockPos::new(0, 55, 0), stone),
+        (BlockPos::new(20, 50, 31), stone),
+        (BlockPos::new(9, 60, 9), water),
+        (BlockPos::new(5, 52, 5), BlockState::AIR),
+    ] {
+        world.set_blocks(at.section(), &[(at.local(), state)]);
+        settle(&mut world, &camera(EYE), &mut screen);
+        check(&world, content, &screen);
+    }
+}
+
 /// A lake under the open sky, and one under a roof, both 20 deep with their top block at 60.
 #[test]
 fn the_fluid_around_the_eye_ends_at_its_surface_and_is_as_bright_as_there() {

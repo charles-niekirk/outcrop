@@ -21,6 +21,10 @@ const CORNERS_ALONG: usize = SIZE + 1;
 const UNKNOWN: u8 = u8::MAX;
 /// A fluid with more of it above fills its block.
 const FULL: u8 = 16;
+/// How many blocks below the surface of a fluid can change what it looks like. All other faces see
+/// one block far.
+pub const FLUID_REACH: u32 = DEEPEST as u32 / 16 - 1;
+
 /// The depth given to the sides of a fluid, where it cannot be told: two blocks.
 const SIDE_DEPTH: u16 = 32;
 
