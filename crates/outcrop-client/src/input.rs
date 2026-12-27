@@ -18,10 +18,16 @@ pub enum Action {
     ToggleOverlay,
     /// Goes through the ways of showing what cave culling leaves out, while the overlay is visible.
     CullingView,
+    /// On foot. Shares its button with `Rise`, which is for flying.
+    Jump,
+    /// Walk slowly without falling off ledges, and dive.
+    Sneak,
+    /// Between flying and walking.
+    ToggleFlying,
 }
 
 impl Action {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 14] = [
         Self::MoveForward,
         Self::MoveBack,
         Self::MoveLeft,
@@ -33,6 +39,9 @@ impl Action {
         Self::ReleaseMouse,
         Self::ToggleOverlay,
         Self::CullingView,
+        Self::Jump,
+        Self::Sneak,
+        Self::ToggleFlying,
     ];
 }
 
@@ -146,8 +155,11 @@ impl Default for Bindings {
             (K::ArrowRight, A::MoveRight),
             (K::Space, A::Rise),
             (K::KeyE, A::Rise),
+            (K::Space, A::Jump),
             (K::ControlLeft, A::Sink),
             (K::KeyQ, A::Sink),
+            (K::ControlLeft, A::Sneak),
+            (K::KeyF, A::ToggleFlying),
             (K::ShiftLeft, A::Sprint),
             (K::ShiftRight, A::Sprint),
             (K::Escape, A::ReleaseMouse),

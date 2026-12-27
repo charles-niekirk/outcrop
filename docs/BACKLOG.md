@@ -30,3 +30,7 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - PR-208 (for PR-601): a visibility walk costs about 0.3 ms of main-thread CPU on the flythrough. It rests while it finds little, so open ground pays it in 1 frame of 20. Measure again after PR-302, when caves make it walk in every frame.
 - Single pixels show through hairline seams between quads of the terrain, with cave culling off too; with it on, such a pixel can show sky where it showed rock behind the seam (review of PR-208: 4 or 5 in 29,000 random poses).
 - An edit that opens or closes a very large space lights it on the sim thread: up to 3.9 ms for a void of 31×31 over the full height, the largest there can be (`LightUpdater`, PR-201). A flood over some number of voxels could go to a job and arrive a tick later.
+- PR-205: stairs collide as if they all rose towards the north (`boxes_of` in `outcrop-physics/src/world.rs`): take the facing from the state, and give the content pack a way to say a block's boxes if more shapes come.
+- PR-406: the client ignores `GameModeChanged` for anything but flying, and nothing sends it yet.
+- PR-406: the server judges each move of a walker by itself (`is_possible_move`), so a dishonest client can fly on foot. It has to know the velocity, or the time since the ground, before survival.
+- PR-406: a player whose flight is forbidden while inside a block stays stuck in it. The server has to put them somewhere free.

@@ -8,10 +8,11 @@ use std::sync::Arc;
 
 use common::{camera, content, solid, square, terrain};
 use glam::DVec3;
-use outcrop_client::{Action, ActionState, ClientWorld, Fly, MeshSink};
+use outcrop_client::{Action, ActionState, Client, ClientWorld, Fly, MeshSink, ViewDistance};
 use outcrop_jobs::JobPool;
 use outcrop_mesh::{FaceLinks, SectionMesh};
-use outcrop_types::{BlockState, LocalPos, SectionPos};
+use outcrop_protocol::{ClientMsg, ClientTransport, PROTOCOL_VERSION, ServerMsg};
+use outcrop_types::{BlockState, GameMode, LocalPos, PlayerId, Result, SectionPos, WorldTime};
 
 thread_local! {
     /// Per thread: this is about the main thread.
@@ -112,4 +113,56 @@ fn frames_without_news_allocate_nothing_and_a_mesh_only_its_job() {
     // The job pool boxes each job and its token.
     assert!(meshes > 1);
     assert!(allocations <= 2 * 8, "{allocations} for {meshes} meshes");
+}
+
+/// A server that says where the player is, and takes whatever is said after that.
+struct Sink(Option<ServerMsg>);
+
+impl ClientTransport for Sink {
+    fn send(&mut self, _: ClientMsg) -> Result<()> {
+        Ok(())
+    }
+
+    fn try_recv(&mut self) -> Result<Option<ServerMsg>> {
+        Ok(self.0.take())
+    }
+}
+
+#[test]
+fn walking_and_telling_the_server_allocate_nothing() {
+    let content = content();
+    let jobs = Arc::new(JobPool::new(1).unwrap());
+    let welcome = ServerMsg::Welcome {
+        protocol: PROTOCOL_VERSION,
+        player: PlayerId(1),
+        position: DVec3::new(16.0, 100.0, 16.0),
+        yaw: 0.0,
+        pitch: 0.0,
+        game_mode: GameMode::Creative,
+        time: WorldTime(0),
+    };
+    let transport = Box::new(Sink(Some(welcome)));
+    let view = ViewDistance::new(2);
+    let mut client = Client::join(transport, Arc::clone(&content), jobs, view).unwrap();
+    client.receive(&mut Counter(0), None).unwrap();
+    let column = terrain(&content);
+    square(2).for_each(|pos| client.world.load(column(pos)));
+    client.player.set_flying(false);
+
+    let mut actions = ActionState::default();
+    actions.press(Action::MoveForward);
+    actions.press(Action::Jump);
+    let mut walk = |frames: u32| {
+        for _ in 0..frames {
+            client.steer(&actions, 1.0 / 60.0);
+            client.send_move().unwrap();
+        }
+        client.player.position
+    };
+    // Falls to the ground, and fills the history.
+    let start = walk(400);
+    let before = ALLOCATIONS.get();
+    let end = walk(300);
+    assert_eq!(ALLOCATIONS.get() - before, 0);
+    assert_ne!(start, end);
 }

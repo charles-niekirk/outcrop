@@ -1,12 +1,11 @@
-//! Flying without a body, until there are physics (PR-202).
+//! Flying: without a body, through everything.
 
 use glam::DVec3;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use crate::{Action, ActionState, Axis};
 
-/// How far the eyes are above the feet, in blocks.
-pub const EYE_HEIGHT: f64 = 1.62;
+pub use outcrop_physics::EYE_HEIGHT;
 
 /// Blocks per second.
 const SPEED: f64 = 24.0;

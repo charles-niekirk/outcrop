@@ -673,6 +673,7 @@ mod tests {
             };
             let names = ["air", "air", "stone", "lantern", "glass", "ember"];
             let mut edits = 0;
+            let mut ticks = 0_u32;
             let mut walk = |sim: &mut Sim, player: &mut Player, x: i32, count: u32| {
                 player.walk_to(f64::from(x));
                 for _ in 0..count {
@@ -682,7 +683,12 @@ mod tests {
                 }
                 sim.tick();
                 player.read();
-                std::thread::sleep(Duration::from_micros(300));
+                // Now and then the workers catch up, so that there are loaded blocks to change
+                // however slow they are. In between, jobs are still at work.
+                ticks += 1;
+                if ticks.is_multiple_of(4) {
+                    finish_jobs(sim);
+                }
             };
             for tick in 0..60 {
                 let x = 6 * tick;
@@ -713,8 +719,7 @@ mod tests {
             let jobs = Arc::new(JobPool::new(1).unwrap());
             let mut sim = sim_with(transport, Arc::clone(&jobs));
             let mut player = Player::join(&mut sim, 2);
-            sim.tick();
-            finish_jobs(&sim);
+            join_and_generate(&mut sim, &jobs);
             // All columns are made. The only worker is held up, so that light has to wait.
             let gate = hold(&jobs);
             sim.tick();
@@ -777,6 +782,15 @@ mod tests {
         });
         running.recv().unwrap();
         open
+    }
+
+    /// Ticks once, in which the player joins and the columns are asked for, and lets them all be
+    /// made. None arrives in that tick, however fast the worker is: it is held up meanwhile.
+    fn join_and_generate(sim: &mut Sim, jobs: &JobPool) {
+        let gate = hold(jobs);
+        sim.tick();
+        drop(gate);
+        finish_jobs(sim);
     }
 
     /// Waits for the jobs, so that the next tick takes in everything.
@@ -897,8 +911,7 @@ mod tests {
         let jobs = Arc::new(JobPool::new(1).unwrap());
         let mut sim = sim_with(TransportKind::Local, Arc::clone(&jobs));
         let mut player = Player::join(&mut sim, 2);
-        sim.tick();
-        finish_jobs(&sim);
+        join_and_generate(&mut sim, &jobs);
         let gate = hold(&jobs);
         sim.tick();
         let pos = ColumnPos::new(0, 0);
@@ -924,8 +937,7 @@ mod tests {
         let jobs = Arc::new(JobPool::new(1).unwrap());
         let mut sim = sim_with(TransportKind::Local, Arc::clone(&jobs));
         let mut player = Player::join(&mut sim, 5);
-        sim.tick();
-        finish_jobs(&sim);
+        join_and_generate(&mut sim, &jobs);
         let gate = hold(&jobs);
         sim.tick();
         player.walk_to(3.0 * 32.0);

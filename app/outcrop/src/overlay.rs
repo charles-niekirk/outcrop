@@ -126,7 +126,12 @@ impl Overlay {
         )?;
         write!(
             text,
-            "\nWASD, Space/E up, Ctrl/Q down, Shift fast\nclick: look  Esc: let go  O: hide this  V: culling view"
+            "\n{}\nF: fly or walk  click: look  Esc: let go\nO: hide this  V: culling view",
+            if player.is_flying() {
+                "flying: WASD, Space/E up, Ctrl/Q down, Shift fast"
+            } else {
+                "on foot: WASD, Space jump, Ctrl sneak, Shift sprint"
+            }
         )
     }
 }

@@ -2163,6 +2163,7 @@ dependencies = [
  "outcrop-content",
  "outcrop-jobs",
  "outcrop-mesh",
+ "outcrop-physics",
  "outcrop-protocol",
  "outcrop-render",
  "outcrop-sim",
@@ -2211,6 +2212,15 @@ dependencies = [
 [[package]]
 name = "outcrop-physics"
 version = "0.0.1"
+dependencies = [
+ "criterion",
+ "glam 0.34.4",
+ "libm",
+ "outcrop-content",
+ "outcrop-types",
+ "proptest",
+ "tempfile",
+]
 
 [[package]]
 name = "outcrop-protocol"
@@ -2264,6 +2274,7 @@ dependencies = [
  "glam 0.34.4",
  "outcrop-content",
  "outcrop-jobs",
+ "outcrop-physics",
  "outcrop-protocol",
  "outcrop-types",
  "outcrop-world",
