@@ -18,6 +18,7 @@ mod frame;
 mod gpu;
 mod image;
 mod offscreen;
+mod outline;
 #[cfg(feature = "debug-ui")]
 mod overlay;
 mod pass;
@@ -34,6 +35,7 @@ pub use frame::{Fog, FrameInput, FrameStats, OverlayInput, PassStats};
 pub use gpu::{Gpu, GpuError};
 pub use image::{Image, ImageError};
 pub use offscreen::Offscreen;
+pub use outline::{Outline, OutlineBox};
 pub use pass::{DEPTH_FORMAT, Pass, PassSetup, Prepare, Stage, depth_test};
 pub use renderer::Renderer;
 pub use surface::WindowSurface;

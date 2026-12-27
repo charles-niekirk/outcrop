@@ -25,8 +25,7 @@
      says: "p99 at most 10 ms", limit: 10.0, unit: "ms", bench: "tick",
      not_yet: Some("there are no mobs before PR-501")),
     (id: "block_edit_frames", measure: "Block edit to visible",
-     says: "at most 2 frames", limit: 2.0, unit: "frames", bench: "flythrough",
-     not_yet: Some("blocks cannot be edited before PR-203")),
+     says: "at most 2 frames", limit: 2.0, unit: "frames", bench: "flythrough"),
     (id: "memory_gb", measure: "Process memory",
      says: "at most 1.5 GB", limit: 1.5, unit: "GB", bench: "flythrough"),
 ]

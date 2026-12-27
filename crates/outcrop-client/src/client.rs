@@ -10,8 +10,10 @@ use outcrop_physics::Voxels;
 use outcrop_protocol::{ClientMsg, ClientTransport, PROTOCOL_VERSION, ServerMsg};
 use outcrop_render::Camera;
 use outcrop_types::{BlockPos, Error, GameMode, Result};
+use outcrop_world::RayHit;
 
-use crate::{ActionState, ClientWorld, MeshSink, Player, ViewDistance};
+use crate::edit::{Edit, Edits, Tool, look_at};
+use crate::{ActionState, ClientWorld, Hand, MeshSink, Player, ViewDistance};
 
 /// The player, the world around them, and the connection to the server that both come from.
 pub struct Client {
@@ -19,7 +21,10 @@ pub struct Client {
     pub world: ClientWorld,
     /// Where the player is. Means nothing before [`Self::has_joined`].
     pub player: Player,
-    /// For the blocks that the player walks on.
+    /// What the player places.
+    pub hand: Hand,
+    /// Those that the server has not answered.
+    edits: Edits,
     content: Arc<Content>,
     view: ViewDistance,
     joined: bool,
@@ -45,6 +50,8 @@ impl Client {
             transport,
             world: ClientWorld::new(Arc::clone(&content), jobs),
             player: Player::default(),
+            hand: Hand::new(&content),
+            edits: Edits::default(),
             content,
             view,
             joined: false,
@@ -64,6 +71,27 @@ impl Client {
     /// How often the server has put the player somewhere else.
     pub fn corrections(&self) -> u32 {
         self.corrections
+    }
+
+    /// How many blocks the player sees differently from the server, until it has answered.
+    pub fn unanswered_edits(&self) -> usize {
+        self.edits.len()
+    }
+
+    /// How many edits the server has refused. Their blocks are back as they were.
+    pub fn refused_edits(&self) -> u32 {
+        self.edits.refused()
+    }
+
+    /// The name of the item in the hand, if there is any.
+    pub fn held(&self) -> Option<&str> {
+        self.content.items.name(self.hand.item()?)
+    }
+
+    /// Takes the item of this name in the hand. Returns false if there is none that is placed.
+    pub fn take(&mut self, name: &str) -> bool {
+        let item = self.content.items.id(name);
+        item.is_some_and(|item| self.hand.take(item))
     }
 
     /// Why the server closed the connection, if it said so before [`Self::receive`] failed.
@@ -111,12 +139,24 @@ impl Client {
             ServerMsg::GameModeChanged(mode) => {
                 self.player.allow_flying(mode == GameMode::Creative);
             }
-            ServerMsg::ColumnLoaded(column) => self.world.load(column),
+            ServerMsg::ColumnLoaded(column) => {
+                self.edits
+                    .load(&mut self.world, &self.content.blocks, column);
+            }
             ServerMsg::ColumnUnloaded(pos) => self.world.unload(pos, sink),
             ServerMsg::BlocksChanged { section, blocks } => {
-                self.world.set_blocks(section, &blocks);
+                self.edits.change_blocks(&mut self.world, section, blocks);
             }
-            ServerMsg::LightChanged { section, light } => self.world.set_light(section, light),
+            ServerMsg::LightChanged { section, light } => {
+                self.edits
+                    .change_light(&mut self.world, &self.content.blocks, section, light);
+            }
+            ServerMsg::EditResult { seq, accepted } => {
+                if !accepted {
+                    tracing::debug!(seq, "the server refused an edit");
+                }
+                self.edits.answer(&mut self.world, seq, accepted);
+            }
             ServerMsg::CorrectPosition {
                 seq,
                 position,
@@ -150,6 +190,64 @@ impl Client {
         if self.joined {
             let world = Voxels::new(&self.content.blocks, |pos| self.world.block(pos));
             self.player.update(actions, dt, &world);
+        }
+    }
+
+    /// The block that the player looks at, if it is within reach, and the side of it.
+    pub fn target(&self) -> Option<RayHit> {
+        let Player { yaw, pitch, .. } = self.player;
+        // Only its direction matters here.
+        let camera = Camera {
+            position: self.player.eye(),
+            yaw,
+            pitch,
+            fov_y: 1.0,
+            aspect: 1.0,
+        };
+        let forward = camera.forward().as_dvec3();
+        look_at(&self.world, &self.content.blocks, camera.position, forward)
+    }
+
+    /// Breaks and places blocks as the actions say, and shows the result at once. Call after
+    /// [`Self::steer`], so that it goes by where the player looks now.
+    pub fn interact(&mut self, actions: &ActionState, dt: f64) -> Result<()> {
+        if !self.joined {
+            return Ok(());
+        }
+        self.hand.choose(actions);
+        for tool in Tool::ALL {
+            if !self.hand.wants(tool, actions, dt) {
+                continue;
+            }
+            let Some(edit) = self.plan(tool) else {
+                continue;
+            };
+            // The server judges the reach by where it believes the player to be.
+            self.send_move()?;
+            match self.transport.send(edit.message(self.edits.next())) {
+                Ok(()) => {
+                    self.edits
+                        .predict(&mut self.world, &self.content.blocks, &edit);
+                    self.hand.acted(tool, actions);
+                }
+                // What the server never hears of is not shown either. See `send_move`.
+                Err(Error::Full | Error::Disconnected) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    /// What a button would do now.
+    fn plan(&self, tool: Tool) -> Option<Edit> {
+        let blocks = &self.content.blocks;
+        let hit = self.target()?;
+        match tool {
+            Tool::Break => Edit::breaking(&self.world, blocks, &hit),
+            Tool::Place => {
+                let body = self.player.bounds();
+                Edit::placing(&self.world, blocks, &hit, self.hand.state()?, &body)
+            }
         }
     }
 

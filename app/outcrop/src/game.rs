@@ -13,10 +13,11 @@ use anyhow::{Context as _, Error, Result, ensure};
 use outcrop_client::{Action, ActionState, Client, Player, ViewDistance};
 use outcrop_content::Content;
 use outcrop_jobs::JobPool;
+use outcrop_physics::outline_of;
 use outcrop_protocol::{ColumnGenerator, WorldStore};
 use outcrop_render::{
-    Camera, CullingView, Fog, FrameInput, FrameStats, Gpu, OverlayInput, Renderer, Terrain,
-    TerrainStats, wgpu,
+    Camera, CullingView, Fog, FrameInput, FrameStats, Gpu, Outline, OutlineBox, OverlayInput,
+    Renderer, Terrain, TerrainStats, wgpu,
 };
 use outcrop_save::RedbStore;
 use outcrop_sim::{ServerConfig, TransportKind};
@@ -110,6 +111,9 @@ pub struct Game {
     until_tick: f64,
     fog: Fog,
     overlay: Overlay,
+    content: Arc<Content>,
+    /// Whether the picture shows what the player points at.
+    aim: bool,
 }
 
 /// What a frame cost.
@@ -119,7 +123,7 @@ pub struct FrameReport {
     pub cpu: Duration,
     /// Of that, reading what the server has sent, and in a [`Timing::Stepped`] game the server.
     pub messages: Duration,
-    /// Taking in finished meshes and starting new ones.
+    /// Taking in finished meshes and starting new ones, and what the player does.
     pub meshing: Duration,
     /// Its `cpu` is the rest, but for a little.
     pub render: FrameStats,
@@ -148,6 +152,8 @@ impl Game {
         let mut terrain = Terrain::new(&renderer.setup(), &content, &packs)?;
         terrain.set_upload_budget(UPLOAD_BUDGET);
         renderer.add(terrain);
+        let outline = Outline::new(&renderer.setup());
+        renderer.add(outline);
 
         let jobs = Arc::new(JobPool::new(JobPool::default_threads())?);
         let config = ServerConfig {
@@ -156,7 +162,12 @@ impl Game {
             ..ServerConfig::new(seed, Arc::clone(&content), generator, Arc::clone(&jobs))
         };
         let mut host = Host::start(config, timing)?;
-        let client = Client::join(host.connect(), content, Arc::clone(&jobs), view)?;
+        let client = Client::join(
+            host.connect(),
+            Arc::clone(&content),
+            Arc::clone(&jobs),
+            view,
+        )?;
         Ok(Self {
             client,
             host,
@@ -166,6 +177,8 @@ impl Game {
             until_tick: 0.0,
             fog: view.fog(),
             overlay: Overlay::new(view),
+            content,
+            aim: false,
         })
     }
 
@@ -200,6 +213,17 @@ impl Game {
             terrain.set_culling_view(terrain.culling_view().next());
         }
         self.client.steer(actions, dt);
+        let aspect = self.renderer.aspect();
+        // Before anything that could make them out of date: an edit of the last frame must not
+        // wait for the light that comes after it.
+        self.client.world.finish_meshes(terrain(&mut self.renderer));
+        self.client.interact(actions, dt)?;
+        if self.timing == Timing::Live && !self.client.world.has_shown_edits() {
+            // Now, so that the workers have the rest of the frame to be done in time for it.
+            let camera = camera(&self.client.player, aspect);
+            self.client.world.start_meshes(&camera);
+        }
+        let acted = Instant::now();
         self.until_tick -= dt;
         // Not zero, because three frames of a sixtieth do not quite add up to a twentieth.
         while self.until_tick < 1.0e-6 {
@@ -208,7 +232,6 @@ impl Game {
             self.host.tick();
         }
 
-        let aspect = self.renderer.aspect();
         let terrain = terrain(&mut self.renderer);
         let budget = (self.timing == Timing::Live).then_some(MESSAGE_BUDGET);
         self.client.receive(terrain, budget).map_err(|error| {
@@ -229,21 +252,25 @@ impl Game {
         }
 
         terrain.set_eye_in_rock(self.client.world.eye_in_rock(&camera));
+        let terrain = terrain.stats();
+        if self.aim {
+            let target = self.target();
+            outline(&mut self.renderer).show(target);
+        }
         let meshed = Instant::now();
         let mut input = FrameInput {
             fog: self.fog,
             ..FrameInput::new(camera)
         };
         if self.overlay.visible {
-            let terrain = terrain.stats();
             let text = (self.overlay).describe(&self.client, &terrain, self.host.stats(), dt);
             input.overlay = Some(OverlayInput { scale, text });
         }
         let render = self.renderer.render(target, &input);
         Ok(FrameReport {
             cpu: started.elapsed(),
-            messages: received - started,
-            meshing: meshed - received,
+            messages: received - acted,
+            meshing: (acted - started) + (meshed - received),
             render,
         })
     }
@@ -253,6 +280,23 @@ impl Game {
         self.terrain_stats().waiting == 0 && self.client.is_loaded()
     }
 
+    /// What the player points at.
+    fn target(&self) -> Option<OutlineBox> {
+        let hit = self.client.target()?;
+        let state = self.client.world.block(hit.pos)?;
+        let part = outline_of(self.content.blocks.props(state));
+        Some(OutlineBox {
+            pos: hit.pos,
+            min: part.min.as_vec3(),
+            size: (part.max - part.min).as_vec3(),
+        })
+    }
+
+    /// Whether everything that the player has changed was on the screen in the last frame.
+    pub fn has_shown_edits(&mut self) -> bool {
+        self.terrain_stats().waiting == 0 && self.client.world.has_shown_edits()
+    }
+
     pub fn terrain_stats(&mut self) -> TerrainStats {
         terrain(&mut self.renderer).stats()
     }
@@ -260,6 +304,10 @@ impl Game {
     /// See [`Terrain::end_rest`].
     pub fn end_culling_rest(&mut self) {
         terrain(&mut self.renderer).end_rest();
+    }
+
+    pub fn content(&self) -> &Content {
+        &self.content
     }
 
     pub fn client(&self) -> &Client {
@@ -277,6 +325,14 @@ impl Game {
 
     pub fn show_overlay(&mut self, on: bool) {
         self.overlay.visible = on;
+    }
+
+    /// Shows what the player points at, and a cross in the middle of the picture.
+    pub fn show_aim(&mut self, on: bool) {
+        self.aim = on;
+        let outline = outline(&mut self.renderer);
+        outline.show(None);
+        outline.show_cross(on);
     }
 
     /// Leaves the world. Waits for the server to save, and for jobs that are running, but not
@@ -302,6 +358,10 @@ fn camera(player: &Player, aspect: f32) -> Camera {
     }
 }
 
+fn outline(renderer: &mut Renderer) -> &mut Outline {
+    renderer.pass_mut().expect("`open` added it")
+}
+
 fn terrain(renderer: &mut Renderer) -> &mut Terrain {
     renderer.pass_mut().expect("`open` added it")
 }
@@ -309,6 +369,7 @@ fn terrain(renderer: &mut Renderer) -> &mut Terrain {
 #[cfg(test)]
 mod tests {
     use outcrop_render::{Offscreen, testing};
+    use outcrop_types::BlockState;
 
     use super::*;
     use crate::assets;
@@ -346,6 +407,62 @@ mod tests {
         assert_eq!(press(Action::CullingView), CullingView::Off);
         assert_eq!(press(Action::ToggleOverlay), CullingView::On);
         assert_eq!(press(Action::CullingView), CullingView::On);
+    }
+
+    /// How different two pictures are in the middle, summed over all channels.
+    fn difference(a: &[u8], b: &[u8]) -> u32 {
+        let middle = (SIZE.1 / 2 * SIZE.0 + SIZE.0 / 2) as usize * 4;
+        let pixels = middle - 8..middle + 8;
+        let pairs = a[pixels.clone()].iter().zip(&b[pixels]);
+        pairs.map(|(a, b)| u32::from(a.abs_diff(*b))).sum()
+    }
+
+    /// When the game says that an edit is on the screen, it is in the picture.
+    #[test]
+    fn an_edit_is_in_the_picture_when_the_game_says_so() {
+        let Some(gpu) = testing::gpu() else { return };
+        for timing in [Timing::Stepped, Timing::Live] {
+            for transport in [TransportKind::Local, TransportKind::Serialized] {
+                let target = Offscreen::new(&gpu, SIZE.0, SIZE.1);
+                let packs = assets::packs(None).unwrap();
+                let mut setup = Setup::new(packs, 1, ViewDistance::new(2)).unwrap();
+                (setup.timing, setup.transport) = (timing, transport);
+                let mut game = Game::open(&gpu, Offscreen::FORMAT, SIZE, setup).unwrap();
+                let frame = |game: &mut Game, actions: &ActionState| {
+                    game.frame(target.view(), actions, 1.0 / 60.0, 1.0).unwrap();
+                };
+                let still = ActionState::default();
+                let started = Instant::now();
+                while !game.is_loaded() {
+                    frame(&mut game, &still);
+                    assert!(started.elapsed() < Duration::from_secs(30));
+                }
+                // Down at the block under the feet, from close enough to see nothing else.
+                game.client_mut().player.set_flying(true);
+                game.client_mut().player.look(0.3, -1.3);
+                for _ in 0..10 {
+                    frame(&mut game, &still);
+                }
+                let before = target.read(&gpu).unwrap();
+                let hit = game.client().target().unwrap();
+                let mut click = ActionState::default();
+                click.press(Action::Break);
+                click.release(Action::Break);
+                frame(&mut game, &click);
+                assert_eq!(game.client().world.block(hit.pos), Some(BlockState::AIR));
+                if timing == Timing::Stepped {
+                    assert!(game.has_shown_edits(), "in the frame of the click");
+                }
+                while !game.has_shown_edits() {
+                    frame(&mut game, &still);
+                    assert!(started.elapsed() < Duration::from_secs(30));
+                }
+                let after = target.read(&gpu).unwrap();
+                let changed = difference(&before.rgba, &after.rgba);
+                assert!(changed > 40, "{timing:?} {transport:?}: {changed}");
+                game.close().unwrap();
+            }
+        }
     }
 
     #[test]

@@ -11,7 +11,7 @@ use outcrop_render::{Gpu, WindowSurface};
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
-    event::{DeviceEvent, DeviceId, ElementState, WindowEvent},
+    event::{DeviceEvent, DeviceId, ElementState, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::PhysicalKey,
     window::{CursorGrabMode, Window, WindowId},
@@ -38,6 +38,28 @@ fn mouse_change(actions: &ActionState, has_focus: bool, captured: bool) -> Optio
         lets_go.then_some(false)
     } else {
         (!lets_go && actions.pressed(Action::CaptureMouse)).then_some(true)
+    }
+}
+
+/// Keeps clicks from breaking and placing blocks unless the mouse was captured `before` them. The
+/// click that captures it does neither, however long the button stays down.
+fn hold_fire(input: &mut Input, before: bool) {
+    if !before {
+        input.cancel(Action::Break);
+        input.cancel(Action::Place);
+    }
+}
+
+/// How far a touchpad scrolls for one notch of a wheel, in logical pixels.
+const NOTCH: f64 = 40.0;
+
+/// Notches of the wheel, positive away from the player.
+fn notches(delta: MouseScrollDelta, scale: f64) -> f64 {
+    match delta {
+        // macOS reports a tenth for a slow notch and many for a fast one.
+        MouseScrollDelta::LineDelta(_, 0.0) => 0.0,
+        MouseScrollDelta::LineDelta(_, lines) => f64::from(lines.signum()),
+        MouseScrollDelta::PixelDelta(by) => by.to_logical::<f64>(scale).y / NOTCH,
     }
 }
 
@@ -98,6 +120,7 @@ fn open(event_loop: &ActiveEventLoop, setup: Setup) -> Result<View> {
     )?;
     let mut game = Game::open(&gpu, surface.format(), surface.size(), setup)?;
     game.show_overlay(true);
+    game.show_aim(true);
     // Whoever plays begins on foot. Scripts and benchmarks begin flying.
     game.client_mut().player.set_flying(false);
     Ok(View {
@@ -138,11 +161,13 @@ impl View {
     /// game waits as well.
     fn frame(&mut self, since_last: Duration) -> Result<bool> {
         let has_focus = self.window.has_focus();
+        let before = self.captured;
         match mouse_change(self.input.actions(), has_focus, self.captured) {
             Some(true) => self.capture_mouse(),
             Some(false) => self.release_mouse(),
             None => {}
         }
+        hold_fire(&mut self.input, before);
         let Some(frame) = self.surface.acquire(&self.gpu) else {
             return Ok(false);
         };
@@ -222,6 +247,10 @@ impl ApplicationHandler for App {
             WindowEvent::MouseInput { state, button, .. } => {
                 let is_down = state == ElementState::Pressed;
                 view.input.button(Button::Mouse(button), is_down);
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let scale = view.window.scale_factor();
+                view.input.wheel(notches(delta, scale));
             }
             // Nobody will say which keys are released from now on.
             WindowEvent::Focused(false) => {
@@ -307,6 +336,37 @@ mod tests {
             // Even if nothing has said that the focus is gone.
             assert_eq!(mouse_change(actions, false, true), Some(false));
         }
+    }
+
+    #[test]
+    fn the_click_that_captures_the_mouse_does_not_dig() {
+        let left = Button::Mouse(winit::event::MouseButton::Left);
+        let mut input = Input::default();
+        let digs = |input: &Input| {
+            input.actions().pressed(Action::Break) || input.actions().held(Action::Break)
+        };
+        input.button(left, true);
+        assert_eq!(mouse_change(input.actions(), true, false), Some(true));
+        hold_fire(&mut input, false);
+        assert!(!digs(&input));
+        // Captured from here on, with the button still down.
+        for _ in 0..3 {
+            input.end_frame();
+            hold_fire(&mut input, true);
+            assert!(!digs(&input));
+        }
+        input.button(left, false);
+        input.button(left, true);
+        hold_fire(&mut input, true);
+        assert!(digs(&input));
+    }
+
+    #[test]
+    fn every_report_of_a_wheel_is_a_notch_and_touchpads_add_up() {
+        let lines = |y| notches(MouseScrollDelta::LineDelta(0.0, y), 2.0);
+        assert_eq!([0.1, -7.0, 0.0].map(lines), [1.0, -1.0, 0.0]);
+        let pixels = MouseScrollDelta::PixelDelta((0.0, -40.0).into());
+        assert_eq!(notches(pixels, 2.0), -0.5);
     }
 
     #[test]

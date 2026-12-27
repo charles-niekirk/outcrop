@@ -10,6 +10,7 @@
 
 mod chunks;
 mod clock;
+mod edit;
 mod light;
 mod persistence;
 mod player_move;

@@ -172,7 +172,7 @@ mod tests {
         let budgets = budgets();
         let (text, failed) = table(&budgets, &at_the_limit());
         assert_eq!(failed, Vec::<String>::new());
-        assert_eq!(text.matches("not measured yet").count(), 2, "{text}");
+        assert_eq!(text.matches("not measured yet").count(), 1, "{text}");
         assert_eq!(
             text.matches("ok, preliminary: without").count(),
             1,

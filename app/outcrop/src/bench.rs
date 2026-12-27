@@ -430,10 +430,124 @@ fn flight_times(packs: &[PathBuf], record: &mut Record) -> Result<()> {
     record_peak_memory(record);
 
     let sections = sample_sections(&run.game);
+    time_edits(&mut run, record)?;
     let content = Content::load(packs)?;
     run.close()?;
     time_meshing(&sections, &content.blocks, record);
     time_columns(content, &path, record)
+}
+
+/// Edits of each kind of [`time_edits`], one after the other.
+const EDITS: usize = 100;
+/// How far the player goes for edits in a world that is still on its way, in blocks: out of view
+/// of everything that is there.
+const AWAY: f64 = 1000.0;
+
+/// Digs and fills up again, first with everything there, then somewhere new while the world
+/// around is still coming in, and counts the frames until each edit is on the screen. The frame
+/// that takes the click is the first.
+fn time_edits(run: &mut Run, record: &mut Record) -> Result<()> {
+    let from = run.game.client().player.position;
+    stand_above_ground(run, from)?;
+    run.wait_loaded()?;
+    let mut still = edit_blocks(run)?;
+    stand_above_ground(run, from + DVec3::new(0.0, 0.0, AWAY))?;
+    let mut loading = edit_blocks(run)?;
+    let unfinished = !run.game.is_loaded();
+    // The answers to the last.
+    for _ in 0..RATE {
+        run.frame()?;
+    }
+    let client = run.game.client();
+    let (refused, open) = (client.refused_edits(), client.unanswered_edits());
+    ensure!(
+        refused == 0 && open == 0,
+        "the server refused {refused} edits and has not answered {open}"
+    );
+    record.info.insert(
+        "block edits".into(),
+        format!(
+            "{EDITS} with everything there and {EDITS} while the world comes in, which it {} at \
+             the last; the frame with the click is the first, and the last is the one that draws \
+             the new meshes",
+            if unfinished {
+                "still did"
+            } else {
+                "no longer did"
+            }
+        ),
+    );
+    let mut all = [&still[..], &loading].concat();
+    for (name, values) in [
+        ("block_edit_frames", &mut all),
+        ("block_edit_frames_still", &mut still),
+        ("block_edit_frames_loading", &mut loading),
+    ] {
+        (record.values).insert(name.into(), percentile(values, 100));
+        (record.values).insert(format!("{name}_p50"), percentile(values, 50));
+    }
+    Ok(())
+}
+
+/// Puts the player just above the highest block at a place, looking down at it, as soon as its
+/// column is there.
+fn stand_above_ground(run: &mut Run, mut at: DVec3) -> Result<()> {
+    at.y = HEIGHT;
+    run.teleport(at, 30.0, -70.0);
+    let started = Instant::now();
+    let ground = loop {
+        run.frame()?;
+        let world = &run.game.client().world;
+        let blocks = &run.game.content().blocks;
+        let top = BlockPos::containing(at);
+        let ground = (0..top.y).map(|down| BlockPos::new(top.x, top.y - down, top.z));
+        let mut ground = ground.filter(|pos| {
+            let props = world.block(*pos).map(|state| blocks.props(state));
+            props.is_some_and(outcrop_physics::is_target)
+        });
+        if let Some(ground) = ground.next() {
+            break ground;
+        }
+        ensure!(started.elapsed() < PATIENCE, "there is no ground at {at}");
+    };
+    at.y = f64::from(ground.y) + 2.0;
+    run.teleport(at, 30.0, -70.0);
+    Ok(())
+}
+
+/// The frames that each edit took.
+fn edit_blocks(run: &mut Run) -> Result<Vec<f64>> {
+    let mut took = Vec::with_capacity(EDITS);
+    for i in 0..EDITS {
+        // Every place between two ticks, which are 6 frames apart, and also the frames in which
+        // light and answers arrive. Slower than the server allows.
+        for _ in 0..5 + i % 7 {
+            run.frame()?;
+        }
+        let action = [Action::Break, Action::Place][i % 2];
+        let hit = run.game.client().target();
+        let hit = hit.context("the player looks at nothing")?;
+        let pos = match action {
+            Action::Break => hit.pos,
+            _ => hit.pos.step(hit.face),
+        };
+        let before = run.game.client().world.block(pos);
+        run.actions.press(action);
+        run.actions.release(action);
+        let mut frames = 0;
+        loop {
+            run.frame()?;
+            frames += 1;
+            if run.game.has_shown_edits() {
+                break;
+            }
+            ensure!(frames < 10 * RATE, "an edit does not appear");
+        }
+        let after = run.game.client().world.block(pos);
+        ensure!(before != after, "the click at {pos:?} did nothing");
+        took.push(f64::from(frames));
+    }
+    Ok(took)
 }
 
 fn summarise(samples: &[Sample], record: &mut Record) {

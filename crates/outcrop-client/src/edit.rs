@@ -1,0 +1,463 @@
+//! Breaking and placing blocks, ahead of the server.
+//!
+//! An edit is on the screen before the server knows of it. For every place with an edit that has
+//! no answer yet, [`Edits`] remembers what the server last said is there, and keeps that up to
+//! date while the player goes on seeing their own version. The answer to the last edit of a place
+//! ends that: the server has said what is there by then, whether it agreed or not, so what it
+//! said is shown. Nothing is ever undone step by step, and so nothing can be undone twice.
+
+use std::sync::Arc;
+
+use glam::DVec3;
+use outcrop_content::{BlockRegistry, Content, Property, StateProps};
+use outcrop_physics::{Aabb, REACH, is_breakable, is_in_the_way, is_target, place_at};
+use outcrop_protocol::ClientMsg;
+use outcrop_types::{Axis, BlockPos, BlockState, Direction, ItemId, LocalPos, SectionPos};
+use outcrop_world::{Column, Light, LightSection, RayHit, raycast};
+
+use crate::{Action, ActionState, ClientWorld};
+
+/// Seconds that a button is held before it acts again, and between any two times after that.
+const FIRST_REPEAT: f64 = 0.25;
+const REPEAT: f64 = 0.2;
+
+/// What the two buttons do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tool {
+    Break,
+    Place,
+}
+
+impl Tool {
+    pub const ALL: [Self; 2] = [Self::Break, Self::Place];
+
+    fn action(self) -> Action {
+        match self {
+            Self::Break => Action::Break,
+            Self::Place => Action::Place,
+        }
+    }
+}
+
+/// Which block the player places, and when their buttons act.
+///
+/// Until there is an inventory, everything that some item places can be placed without end.
+#[derive(Debug)]
+pub struct Hand {
+    /// In the order of the items.
+    palette: Vec<(ItemId, BlockState)>,
+    at: usize,
+    /// Seconds until a button that is held acts again, by [`Tool`].
+    wait: [f64; Tool::ALL.len()],
+}
+
+impl Hand {
+    pub(crate) fn new(content: &Content) -> Self {
+        let items = (0..content.items.len()).map(|i| ItemId(i as u16));
+        let palette = items
+            .filter_map(|item| Some((item, content.items.get(item)?.places?)))
+            // What cannot be broken could never be taken back.
+            .filter(|(_, state)| is_breakable(content.blocks.props(*state)));
+        Self {
+            palette: palette.collect(),
+            at: 0,
+            wait: [0.0; Tool::ALL.len()],
+        }
+    }
+
+    /// The item whose block is placed. `None` if no item places any.
+    pub fn item(&self) -> Option<ItemId> {
+        self.palette.get(self.at).map(|(item, _)| *item)
+    }
+
+    /// The place of [`Self::item`] in the palette, from 1, and how many there are.
+    pub fn place(&self) -> (usize, usize) {
+        let count = self.palette.len();
+        (count.min(self.at + 1), count)
+    }
+
+    /// Takes an item in the hand. Returns false if it is not in the palette.
+    pub fn take(&mut self, item: ItemId) -> bool {
+        let found = self.palette.iter().position(|(other, _)| *other == item);
+        self.at = found.unwrap_or(self.at);
+        found.is_some()
+    }
+
+    pub(crate) fn state(&self) -> Option<BlockState> {
+        self.palette.get(self.at).map(|(_, state)| *state)
+    }
+
+    pub(crate) fn choose(&mut self, actions: &ActionState) {
+        let count = self.palette.len().max(1);
+        if actions.pressed(Action::NextBlock) {
+            self.at = (self.at + 1) % count;
+        }
+        if actions.pressed(Action::PreviousBlock) {
+            self.at = (self.at + count - 1) % count;
+        }
+    }
+
+    /// Whether the player wants this in this frame. If something comes of it, say so with
+    /// [`Self::acted`]; until then a button that is held keeps trying.
+    pub(crate) fn wants(&mut self, tool: Tool, actions: &ActionState, dt: f64) -> bool {
+        let wait = &mut self.wait[tool as usize];
+        if actions.pressed(tool.action()) {
+            *wait = 0.0;
+            return true;
+        }
+        *wait -= dt;
+        actions.held(tool.action()) && *wait <= 0.0
+    }
+
+    pub(crate) fn acted(&mut self, tool: Tool, actions: &ActionState) {
+        self.wait[tool as usize] = if actions.pressed(tool.action()) {
+            FIRST_REPEAT
+        } else {
+            REPEAT
+        };
+    }
+}
+
+/// What the player looks at, if it is within reach.
+pub(crate) fn look_at(
+    world: &ClientWorld,
+    blocks: &BlockRegistry,
+    eye: DVec3,
+    forward: DVec3,
+) -> Option<RayHit> {
+    raycast(eye, forward, REACH, |pos| {
+        (world.block(pos)).is_some_and(|state| is_target(blocks.props(state)))
+    })
+}
+
+/// A change to one block, and how to ask for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Edit {
+    pub pos: BlockPos,
+    pub state: BlockState,
+    ask: Ask,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ask {
+    Break,
+    Place { against: BlockPos, face: Direction },
+}
+
+impl Edit {
+    /// `None` if the server would refuse.
+    pub fn breaking(world: &ClientWorld, blocks: &BlockRegistry, hit: &RayHit) -> Option<Self> {
+        let there = world.block(hit.pos)?;
+        (hit.pos.in_world() && is_breakable(blocks.props(there))).then_some(Self {
+            pos: hit.pos,
+            state: BlockState::AIR,
+            ask: Ask::Break,
+        })
+    }
+
+    /// `None` if the server would refuse, as it does if the block would be inside the player,
+    /// whose box is `body`.
+    pub fn placing(
+        world: &ClientWorld,
+        blocks: &BlockRegistry,
+        hit: &RayHit,
+        block: BlockState,
+        body: &Aabb,
+    ) -> Option<Self> {
+        let pos = place_at(blocks, |pos| world.block(pos), hit.pos, hit.face)?;
+        let state = turned(blocks, block, hit.face);
+        (!is_in_the_way(blocks.props(state), pos, body)).then_some(Self {
+            pos,
+            state,
+            ask: Ask::Place {
+                against: hit.pos,
+                face: hit.face,
+            },
+        })
+    }
+
+    pub fn message(&self, seq: u32) -> ClientMsg {
+        match self.ask {
+            Ask::Break => ClientMsg::BreakBlock { seq, pos: self.pos },
+            Ask::Place { against, face } => ClientMsg::PlaceBlock {
+                seq,
+                against,
+                face,
+                state: self.state,
+            },
+        }
+    }
+}
+
+/// The state that a block is placed in, against the side `face` of another: each of its
+/// properties takes the value that follows from how it was placed, and the others stay as they
+/// are in `block`. A property that depends on where the player looks needs that as well.
+fn turned(blocks: &BlockRegistry, block: BlockState, face: Direction) -> BlockState {
+    let name = blocks.name(block);
+    let Some((name, list)) = (name.strip_suffix(']')).and_then(|name| name.split_once('[')) else {
+        return block;
+    };
+    let values = list.split(',').map(|pair| {
+        let key = pair.split_once('=').map_or(pair, |(key, _)| key);
+        if key == Property::Axis.name() {
+            // It lies along the way it was put there.
+            let axis = match face.axis() {
+                Axis::X => "x",
+                Axis::Y => "y",
+                Axis::Z => "z",
+            };
+            format!("{key}={axis}")
+        } else {
+            pair.to_owned()
+        }
+    });
+    let values: Vec<_> = values.collect();
+    let state = blocks.state(&format!("{name}[{}]", values.join(",")));
+    state.unwrap_or(block)
+}
+
+/// A place where the player sees something that the server has not agreed to yet.
+#[derive(Clone, Copy, Debug)]
+struct Place {
+    pos: BlockPos,
+    /// Number of the last edit there.
+    seq: u32,
+    /// What was there when the first of them began.
+    before: BlockState,
+    /// What the player sees.
+    shown: BlockState,
+    /// What the server last said is there, and the light that goes with it.
+    truth: BlockState,
+    light: Light,
+}
+
+/// The edits that the server has not answered.
+#[derive(Debug, Default)]
+pub(crate) struct Edits {
+    /// Of the last edit.
+    seq: u32,
+    /// Few, so they are searched one by one.
+    places: Vec<Place>,
+    refused: u32,
+}
+
+impl Edits {
+    /// The number that the next edit gets.
+    pub fn next(&self) -> u32 {
+        self.seq + 1
+    }
+
+    /// How many places the server has not agreed to yet.
+    pub fn len(&self) -> usize {
+        self.places.len()
+    }
+
+    /// How many edits the server has refused.
+    pub fn refused(&self) -> u32 {
+        self.refused
+    }
+
+    /// Shows an edit that is on its way to the server under the number [`Self::next`].
+    pub fn predict(&mut self, world: &mut ClientWorld, blocks: &BlockRegistry, edit: &Edit) {
+        self.seq += 1;
+        let (Some(truth), Some(light)) = (world.block(edit.pos), world.light(edit.pos)) else {
+            return;
+        };
+        let i = (self.places.iter())
+            .position(|place| place.pos == edit.pos)
+            .unwrap_or_else(|| {
+                self.places.push(Place {
+                    pos: edit.pos,
+                    seq: self.seq,
+                    before: truth,
+                    shown: truth,
+                    truth,
+                    light,
+                });
+                self.places.len() - 1
+            });
+        let place = &mut self.places[i];
+        (place.seq, place.shown) = (self.seq, edit.state);
+        show(world, blocks, place);
+    }
+
+    /// Blocks are not what they were, says the server.
+    pub fn change_blocks(
+        &mut self,
+        world: &mut ClientWorld,
+        section: SectionPos,
+        mut blocks: Vec<(LocalPos, BlockState)>,
+    ) {
+        if self
+            .places
+            .iter()
+            .any(|place| place.pos.section() == section)
+        {
+            blocks.retain(|&(local, state)| {
+                let pos = section.block(local);
+                let place = self.places.iter_mut().find(|place| place.pos == pos);
+                place.map(|place| place.truth = state).is_none()
+            });
+        }
+        world.set_blocks(section, &blocks);
+    }
+
+    pub fn change_light(
+        &mut self,
+        world: &mut ClientWorld,
+        blocks: &BlockRegistry,
+        section: SectionPos,
+        light: Arc<LightSection>,
+    ) {
+        world.set_light(section, light);
+        for place in &mut self.places {
+            if place.pos.section() == section
+                && let Some(light) = world.light(place.pos)
+            {
+                place.light = light;
+                show(world, blocks, place);
+            }
+        }
+    }
+
+    /// A column has come, perhaps in place of an older one. It holds only what the server knows.
+    pub fn load(&mut self, world: &mut ClientWorld, blocks: &BlockRegistry, column: Arc<Column>) {
+        let pos = column.pos;
+        world.load(column);
+        for place in &mut self.places {
+            if place.pos.column() == pos
+                && let (Some(truth), Some(light)) = (world.block(place.pos), world.light(place.pos))
+            {
+                (place.truth, place.light) = (truth, light);
+                show(world, blocks, place);
+            }
+        }
+    }
+
+    /// The server has dealt with all edits up to number `seq`, and has said before this what is
+    /// there now.
+    pub fn answer(&mut self, world: &mut ClientWorld, seq: u32, accepted: bool) {
+        self.refused += u32::from(!accepted);
+        self.places.retain(|place| {
+            if place.seq > seq {
+                return true;
+            }
+            // Light that belongs to an accepted edit comes after the answer. Until then what was
+            // guessed is better than what was there before.
+            let guessed = place.truth == place.shown && place.truth != place.before;
+            if !guessed {
+                world.set_voxel(place.pos, place.truth, place.light, false);
+            }
+            false
+        });
+    }
+}
+
+/// Shows the player's version of a place, with the light that the server will probably find.
+fn show(world: &mut ClientWorld, blocks: &BlockRegistry, place: &Place) {
+    let light = guess_light(world, blocks, place);
+    world.set_voxel(place.pos, place.shown, light, true);
+}
+
+/// By the rule of the light engine, but only for this one voxel: as bright as the brightest
+/// neighbour, less what entering costs.
+fn guess_light(world: &ClientWorld, blocks: &BlockRegistry, place: &Place) -> Light {
+    let props = blocks.props(place.shown);
+    let was = blocks.props(place.truth);
+    let of = |props: &StateProps| (props.light_filter, props.light_emission);
+    if of(props) == of(was) {
+        return place.light;
+    }
+    let cost = props.light_filter.max(1);
+    let (mut sky, mut block) = (0, props.light_emission);
+    for side in Direction::ALL {
+        let Some(light) = world.light(place.pos.step(side)) else {
+            continue;
+        };
+        // Sky light falls through what is clear without a loss.
+        let falls = side == Direction::Up && props.light_filter == 0;
+        sky = sky.max(light.sky().saturating_sub(if falls { 0 } else { cost }));
+        block = block.max(light.block().saturating_sub(cost));
+    }
+    Light::new(sky, block)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    fn content() -> Arc<Content> {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/base");
+        Content::load(&[pack]).unwrap()
+    }
+
+    #[test]
+    fn what_has_an_axis_lies_along_the_way_it_was_placed() {
+        let content = content();
+        let blocks = &content.blocks;
+        let placed = |name, face| blocks.name(turned(blocks, blocks.state(name).unwrap(), face));
+        for face in Direction::ALL {
+            let axis = ["x", "y", "z"][face.axis() as usize];
+            for before in ["log[axis=x]", "log[axis=y]", "log[axis=z]"] {
+                assert_eq!(placed(before, face), format!("log[axis={axis}]"));
+            }
+            assert_eq!(placed("stone", face), "stone");
+        }
+    }
+
+    fn press(action: Action) -> ActionState {
+        let mut actions = ActionState::default();
+        actions.press(action);
+        actions
+    }
+
+    #[test]
+    fn the_hand_goes_round_all_that_can_be_placed_and_taken_back() {
+        let content = content();
+        let mut hand = Hand::new(&content);
+        let (_, count) = hand.place();
+        assert!(count > 5);
+        let first = hand.item();
+        let mut seen = Vec::new();
+        for _ in 0..count {
+            assert!(is_breakable(content.blocks.props(hand.state().unwrap())));
+            seen.push(hand.item().unwrap());
+            hand.choose(&press(Action::NextBlock));
+        }
+        assert_eq!(hand.item(), first);
+        seen.sort_unstable_by_key(|item| item.0);
+        seen.dedup();
+        assert_eq!(seen.len(), count);
+        hand.choose(&press(Action::PreviousBlock));
+        assert_eq!(hand.place(), (count, count));
+
+        let planks = content.items.id("planks").unwrap();
+        assert!(hand.take(planks) && hand.item() == Some(planks));
+        // It stays as it was if there is no such thing.
+        assert!(!hand.take(content.items.id("bedrock").unwrap()));
+        assert_eq!(hand.item(), Some(planks));
+    }
+
+    /// The times at which a button that is held for a second acts, if each time something comes
+    /// of it.
+    #[test]
+    fn a_button_that_is_held_acts_again_and_again() {
+        let content = content();
+        let mut hand = Hand::new(&content);
+        let mut actions = press(Action::Break);
+        let mut acts = Vec::new();
+        for frame in 0..64 {
+            if hand.wants(Tool::Break, &actions, 1.0 / 64.0) {
+                hand.acted(Tool::Break, &actions);
+                acts.push(frame);
+            }
+            assert!(!hand.wants(Tool::Place, &actions, 1.0 / 64.0));
+            actions.end_frame();
+        }
+        assert_eq!(acts, [0, 16, 29, 42, 55]);
+        actions.release(Action::Break);
+        assert!(!hand.wants(Tool::Break, &actions, 9.0));
+    }
+}

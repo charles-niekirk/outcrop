@@ -43,6 +43,9 @@ pub(crate) struct View {
     leaving: Vec<ColumnPos>,
     /// Sections of columns it has whose light has changed since. Kept by [`crate::light::send`].
     pub stale_light: Vec<SectionPos>,
+    /// Columns it has that are not as they were sent, and nothing will tell it how. They are sent
+    /// again as a whole.
+    pub outdated: FxHashSet<ColumnPos>,
 }
 
 impl View {
@@ -54,6 +57,7 @@ impl View {
             missing: Vec::new(),
             leaving: Vec::new(),
             stale_light: Vec::new(),
+            outdated: FxHashSet::default(),
         }
     }
 
@@ -107,6 +111,7 @@ pub(crate) fn stream_columns(chunks: Res<Chunks>, mut players: Query<(&mut Clien
             sent,
             missing,
             leaving,
+            outdated,
             ..
         } = &mut *view;
         leaving.retain(|&pos| {
@@ -114,6 +119,7 @@ pub(crate) fn stream_columns(chunks: Res<Chunks>, mut players: Query<(&mut Clien
                 && client.send(ServerMsg::ColumnUnloaded(pos)).is_ok();
             if gone {
                 sent.remove(&pos);
+                outdated.remove(&pos);
             }
             !gone
         });
@@ -123,7 +129,8 @@ pub(crate) fn stream_columns(chunks: Res<Chunks>, mut players: Query<(&mut Clien
         if room == 0 {
             continue;
         }
-        missing.retain(|&pos| {
+        // Whether the column still has to be sent.
+        let mut send = |pos| {
             if room == 0 {
                 return true;
             }
@@ -139,8 +146,15 @@ pub(crate) fn stream_columns(chunks: Res<Chunks>, mut players: Query<(&mut Clien
                 return true;
             }
             room -= 1;
-            sent.insert(pos);
             false
+        };
+        outdated.retain(|&pos| send(pos));
+        missing.retain(|&pos| {
+            let waits = send(pos);
+            if !waits {
+                sent.insert(pos);
+            }
+            waits
         });
     }
 }

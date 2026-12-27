@@ -15,7 +15,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use glam::DVec3;
 use outcrop_client::{Action, ActionState, Axis};
 use outcrop_render::{Gpu, Offscreen, wgpu};
-use outcrop_types::TICKS_PER_SECOND;
+use outcrop_types::{BlockPos, TICKS_PER_SECOND};
 use serde::Deserialize;
 
 use crate::{
@@ -63,6 +63,13 @@ pub enum Step {
         #[serde(default)]
         jump: bool,
     },
+    /// Takes the item of this name in the hand, to be placed.
+    Take(String),
+    /// Breaks the block that the player looks at. The picture shows what they point at from here
+    /// on, as the window does.
+    Break,
+    /// Places the block in the hand against the one that the player looks at.
+    Place,
     /// Until everything within the view distance is on the screen.
     WaitLoaded,
     WaitTicks(u32),
@@ -76,7 +83,7 @@ fn yes() -> bool {
     true
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub enum Expectation {
     /// At least this many columns are here.
     Columns(usize),
@@ -86,6 +93,10 @@ pub enum Expectation {
     Near { x: f64, y: f64, z: f64, within: f64 },
     /// At most this often, the server has put the player somewhere else.
     Corrections(u32),
+    /// The player sees this block state there, such as `log[axis=x]`.
+    Block { x: i32, y: i32, z: i32, is: String },
+    /// At most this many edits have been refused, and none waits for its answer.
+    Refused(u32),
 }
 
 /// Reads and checks a script.
@@ -129,7 +140,7 @@ fn parse(text: &str) -> Result<Vec<Step>> {
                 seconds(*ticks) <= LONGEST,
                 "{step:?}: at most {LONGEST} seconds"
             ),
-            Step::WaitLoaded | Step::Expect(_) => {}
+            Step::Take(_) | Step::Break | Step::Place | Step::WaitLoaded | Step::Expect(_) => {}
         }
     }
     Ok(steps)
@@ -247,6 +258,12 @@ impl<'a> Player<'a> {
                 self.actions = ActionState::default();
                 walked?;
             }
+            Step::Take(name) => {
+                let client = self.game.client_mut();
+                ensure!(client.take(name), "no item of that name can be placed");
+            }
+            Step::Break => self.click(Action::Break)?,
+            Step::Place => self.click(Action::Place)?,
             Step::WaitLoaded => self.wait_loaded()?,
             Step::WaitTicks(ticks) => {
                 self.frames_for(seconds(*ticks))?;
@@ -255,14 +272,23 @@ impl<'a> Player<'a> {
                 let folder = folder.context("there is no folder for pictures")?;
                 self.screenshot(&folder.join(name).with_extension("png"))?;
             }
-            Step::Expect(expectation) => self.expect(*expectation)?,
+            Step::Expect(expectation) => self.expect(expectation)?,
         }
         Ok(())
     }
 
-    fn expect(&mut self, expectation: Expectation) -> Result<()> {
+    /// Presses and lets go within a frame.
+    fn click(&mut self, action: Action) -> Result<()> {
+        self.game.show_aim(true);
+        self.actions.press(action);
+        self.actions.release(action);
+        self.frame()?;
+        Ok(())
+    }
+
+    fn expect(&mut self, expectation: &Expectation) -> Result<()> {
         let client = self.game.client();
-        match expectation {
+        match *expectation {
             Expectation::Columns(least) => {
                 let columns = client.world.stats().columns;
                 ensure!(columns >= least, "there are only {columns}");
@@ -279,6 +305,18 @@ impl<'a> Player<'a> {
             Expectation::Corrections(most) => {
                 let corrections = client.corrections();
                 ensure!(corrections <= most, "there were {corrections}");
+            }
+            Expectation::Block { x, y, z, ref is } => {
+                let there = client.world.block(BlockPos::new(x, y, z));
+                let there = there.map(|state| self.game.content().blocks.name(state));
+                ensure!(there.as_ref() == Some(is), "there is {there:?}");
+            }
+            Expectation::Refused(most) => {
+                let (refused, open) = (client.refused_edits(), client.unanswered_edits());
+                ensure!(
+                    refused <= most && open == 0,
+                    "{refused} were, and {open} places are open"
+                );
             }
         }
         Ok(())
@@ -381,7 +419,7 @@ mod tests {
     use outcrop_protocol::ColumnGenerator;
     use outcrop_render::testing;
     use outcrop_sim::TransportKind;
-    use outcrop_types::{BlockPos, ColumnPos};
+    use outcrop_types::ColumnPos;
     use outcrop_world::Column;
 
     use super::*;
@@ -407,10 +445,15 @@ mod tests {
                 Screenshot("a-1_B"),
                 Expect(Near(x: 0.0, y: 0.0, z: 0.0, within: 3.0)),
                 Expect(Columns(4)),
+                Take("planks"),
+                Break,
+                Place,
+                Expect(Block(x: 1, y: -2, z: 3, is: "log[axis=x]")),
+                Expect(Refused(0)),
             ]"#,
         );
         let steps = steps.unwrap();
-        assert_eq!(steps.len(), 9);
+        assert_eq!(steps.len(), 14);
         let plain = Step::Fly {
             seconds: 2.0,
             sprint: false,
@@ -622,6 +665,7 @@ mod tests {
             "Columns(5000)",
             "Quads(99000000)",
             "Near(x: 0.0, y: 9000.0, z: 0.0, within: 9.0)",
+            r#"Block(x: 0, y: 200, z: 0, is: "stone")"#,
         ] {
             let steps = parse(&format!("[WaitLoaded, Expect({wrong})]")).unwrap();
             let mut player = Player::new(&gpu, SIZE, setup(), Pace::Simulated).unwrap();
