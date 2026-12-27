@@ -278,6 +278,25 @@ fn a_world_without_flying_is_joined_on_foot() {
 }
 
 #[test]
+fn who_was_flying_takes_off_again() {
+    let mut screen = Screen::default();
+    let (mut client, sent, server) = scripted(100);
+    // As the window starts it.
+    client.player.set_flying(false);
+    let position = DVec3::new(1.0, 200.0, 3.0);
+    server.send(welcome(position)).unwrap();
+    server.send(ServerMsg::SetFlying(true)).unwrap();
+    client.receive(&mut screen, None).unwrap();
+    assert!(client.player.is_flying());
+    client.steer(&ActionState::default(), TICK_SECONDS);
+    let told = moves(&mut client, &sent);
+    assert!(
+        told.iter().all(|m| m.flying && m.position == position),
+        "{told:?}"
+    );
+}
+
+#[test]
 fn a_position_that_is_no_number_ends_the_connection() {
     let correction = |position, velocity| ServerMsg::CorrectPosition {
         seq: 1,

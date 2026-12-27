@@ -83,6 +83,7 @@ pub(crate) fn apply(
                     position: input.position,
                     yaw: input.yaw,
                     pitch: input.pitch,
+                    flying: input.flying,
                 };
                 refused = None;
             } else {

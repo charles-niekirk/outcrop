@@ -162,6 +162,8 @@ pub(crate) struct BlockDef {
     replaceable: bool,
     hardness: Hardness,
     material: Material,
+    /// Stands in for blocks that a save names and no pack defines.
+    placeholder: bool,
 }
 
 /// A hardness, which is infinite only when the pack says `inf`.
@@ -198,6 +200,7 @@ impl Default for BlockDef {
             replaceable: false,
             hardness: Hardness(1.0),
             material: Material::default(),
+            placeholder: false,
         }
     }
 }
@@ -317,6 +320,7 @@ pub struct BlockRegistry {
     props: Vec<StateProps>,
     blocks: Vec<Block>,
     by_name: HashMap<String, BlockId>,
+    placeholder: BlockState,
 }
 
 impl BlockRegistry {
@@ -347,6 +351,7 @@ impl BlockRegistry {
                 properties: Vec::new(),
             }],
             by_name: HashMap::from([(AIR.into(), BlockId::AIR)]),
+            placeholder: BlockState::AIR,
         };
         for (name, file, def, faces) in defs {
             let block = Block {
@@ -392,6 +397,13 @@ impl BlockRegistry {
                 hardness: def.hardness.0,
                 material: def.material,
             };
+            if def.placeholder {
+                if !registry.placeholder.is_air() {
+                    return Err(entry_error(&file, &name, "there is a placeholder already"));
+                }
+                // Fits: the states were checked above.
+                registry.placeholder = BlockState(first as u16);
+            }
             for offset in 0..count {
                 let mut state = props;
                 for (property, value) in block.properties.iter().zip(block.values(offset)) {
@@ -410,6 +422,12 @@ impl BlockRegistry {
             registry.by_name.insert(name, id);
         }
         Ok((registry, textures))
+    }
+
+    /// The state that stands in for a block that a save names and no pack defines. Air if no
+    /// pack marks a placeholder.
+    pub fn placeholder(&self) -> BlockState {
+        self.placeholder
     }
 
     /// The properties of a state.

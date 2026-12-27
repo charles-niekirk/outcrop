@@ -78,6 +78,7 @@ fn server_messages() {
         seq: 4,
         accepted: false,
     });
+    round_trip(ServerMsg::SetFlying(true));
 }
 
 #[test]

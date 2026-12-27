@@ -107,6 +107,7 @@ impl Client {
                 self.player.allow_flying(game_mode == GameMode::Creative);
                 self.joined = true;
             }
+            ServerMsg::SetFlying(flying) => self.player.set_flying(flying),
             ServerMsg::GameModeChanged(mode) => {
                 self.player.allow_flying(mode == GameMode::Creative);
             }

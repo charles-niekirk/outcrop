@@ -4,7 +4,6 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 
 - Move to wgpu 31 once `egui-wgpu` supports it.
 - Logs lying along x or z need their side textures rotated in the face; quads carry no UV rotation.
-- PR-207: nothing calls `Section::compact` on the sim's live sections. If only the I/O copy is compacted, an edited section never shrinks in memory.
 - Remove `TestPattern` and its golden image from `outcrop-render`: since PR-103 the app draws `DebugBoxes` through `Renderer`.
 - PR-305 may replace the overlay's bitmap font (`outcrop-render/src/overlay/font.txt`) or reuse it for the game UI.
 - A `Lost` surface is only reconfigured (`outcrop-render/src/surface.rs`), while wgpu 30 says to recreate it through `Instance::create_surface`. Device loss is not handled either.
@@ -34,3 +33,9 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - PR-406: the client ignores `GameModeChanged` for anything but flying, and nothing sends it yet.
 - PR-406: the server judges each move of a walker by itself (`is_possible_move`), so a dishonest client can fly on foot. It has to know the velocity, or the time since the ground, before survival.
 - PR-406: a player whose flight is forbidden while inside a block stays stuck in it. The server has to put them somewhere free.
+- Saved worlds only grow: redb keeps freed pages for reuse, and nothing calls `Database::compact` (PR-207).
+- Dropping a `Sim` without `stop` saves nothing, so a panic in a tick loses up to 30 s of edits (PR-207).
+- While saves fail the player is told nothing, and an error on opening a world goes to stderr only, where someone who starts the game from an icon never sees it (PR-207, for PR-306).
+- `RedbStore::open` reads and checks the whole file on the main thread, before the window shows anything (PR-207, for PR-306).
+- Heights are worked out again for a loaded column only if block numbers have moved. A block that changes whether it stops sky light under the same name keeps the old heights (PR-207).
+- Biomes are saved as raw ids (`outcrop-save/src/format.rs`), unlike blocks. PR-301 needs a name table for them once packs can reorder biomes.

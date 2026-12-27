@@ -12,3 +12,24 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+outcrop-content.workspace = true
+outcrop-protocol.workspace = true
+outcrop-types.workspace = true
+outcrop-world.workspace = true
+glam.workspace = true
+postcard.workspace = true
+redb.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+tracing.workspace = true
+zstd.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+proptest.workspace = true
+tempfile.workspace = true
+outcrop-worldgen.workspace = true
+
+[[bench]]
+name = "store"
+harness = false

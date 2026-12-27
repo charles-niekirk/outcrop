@@ -1,0 +1,571 @@
+//! What goes into a world comes out of it again, and damage is said to be damage.
+
+mod common;
+
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+
+use glam::DVec3;
+use outcrop_content::Content;
+use outcrop_protocol::{PlayerData, WorldMeta, WorldStore};
+use outcrop_save::{FILE_NAME, FORMAT, MAX_COLUMN_BYTES, RedbStore};
+use outcrop_types::{
+    BiomeId, BlockPos, BlockState, ColumnPos, Error, GameMode, MAX_Y, MIN_Y, Result,
+    SECTION_VOLUME, SECTIONS_PER_COLUMN, WorldTime,
+};
+use outcrop_world::{Column, ColumnStage, Section};
+use proptest::prelude::*;
+use redb::{Database, TableDefinition};
+
+use common::{base_pack, column, content};
+
+const COLUMNS: TableDefinition<(i32, i32), &[u8]> = TableDefinition::new("columns");
+const DAMAGED: TableDefinition<(i32, i32), &[u8]> = TableDefinition::new("damaged");
+const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
+const PLAYERS: TableDefinition<&str, &[u8]> = TableDefinition::new("players");
+const DAMAGED_PLAYERS: TableDefinition<&str, &[u8]> = TableDefinition::new("damaged_players");
+
+fn open(dir: &Path) -> RedbStore {
+    RedbStore::open(dir, &content()).unwrap()
+}
+
+fn meta() -> WorldMeta {
+    WorldMeta {
+        name: "Ledge".into(),
+        seed: u64::MAX - 3,
+        time: WorldTime(123_456_789),
+        spawn: DVec3::new(0.5, 80.0, -7.5),
+        game_mode: GameMode::Creative,
+        generator_version: 3,
+    }
+}
+
+/// The blocks, heights and biomes of `a` are those of `b`. Light is not saved.
+fn assert_saved(a: &Column, b: &Column) {
+    assert_eq!(a.pos, b.pos);
+    assert_eq!(a.stage, b.stage.min(ColumnStage::Features));
+    for i in 0..SECTIONS_PER_COLUMN {
+        assert!(a.sections[i] == b.sections[i], "section {i} of {:?}", a.pos);
+    }
+    let origin = a.pos.section(0).origin();
+    for (x, z) in (0..32).flat_map(|x| (0..32).map(move |z| (x, z))) {
+        let (x, z) = (origin.x + x, origin.z + z);
+        assert_eq!(a.height(x, z), b.height(x, z));
+        assert_eq!(a.biome(x, z), b.biome(x, z));
+    }
+}
+
+/// `column` with the heights that its blocks give it, as they are worked out again for a world
+/// whose numbers have moved.
+fn with_heights(content: &Content, mut column: Column) -> Column {
+    column.recompute_heights(|state| content.blocks.props(state).light_filter > 0);
+    column
+}
+
+#[test]
+fn a_new_world_is_empty_and_keeps_what_it_is_given() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("worlds/a world");
+    let mut store = open(&folder);
+    assert!(folder.join(FILE_NAME).is_file());
+    assert_eq!(store.load_meta().unwrap(), None);
+    assert_eq!(store.load_column(ColumnPos::new(0, 0)).unwrap(), None);
+    assert_eq!(store.saved_columns().unwrap(), []);
+    assert_eq!(store.load_player("Player").unwrap(), None);
+
+    let positions = [
+        ColumnPos::new(0, 0),
+        ColumnPos::new(-1, 7),
+        ColumnPos::new(i32::MIN >> 5, i32::MAX >> 5),
+    ];
+    let columns: Vec<_> = (positions.iter())
+        .map(|&pos| Arc::new(column(&content(), pos, 9)))
+        .collect();
+    let player = PlayerData::new(DVec3::new(-3.25, 70.0, 1.0e7), 1.5, -0.25);
+    store.save_meta(&meta()).unwrap();
+    store.save_columns(&columns).unwrap();
+    store.save_columns(&[]).unwrap();
+    store.save_player("Player", &player).unwrap();
+    assert!(store.save_player(&"x".repeat(1000), &player).is_err());
+
+    // Also after closing and opening.
+    for _ in 0..2 {
+        assert_eq!(store.load_meta().unwrap(), Some(meta()));
+        assert_eq!(store.load_player("Player").unwrap(), Some(player));
+        assert_eq!(store.load_player("Other").unwrap(), None);
+        let mut saved = store.saved_columns().unwrap();
+        saved.sort_by_key(|pos| pos.x);
+        let mut expected = positions.to_vec();
+        expected.sort_by_key(|pos| pos.x);
+        assert_eq!(saved, expected);
+        for column in &columns {
+            assert_saved(&store.load_column(column.pos).unwrap().unwrap(), column);
+        }
+        drop(store);
+        store = open(&folder);
+    }
+}
+
+#[test]
+fn lit_columns_are_saved_without_light() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = open(dir.path());
+    let pos = ColumnPos::new(2, 2);
+    let mut lit = column(&content(), pos, 1);
+    lit.stage = ColumnStage::Lit;
+    lit.light = std::array::from_fn(|_| Arc::default());
+    store.save_columns(&[Arc::new(lit.clone())]).unwrap();
+    let loaded = store.load_column(pos).unwrap().unwrap();
+    assert_eq!(loaded.stage, ColumnStage::Features);
+    assert_saved(&loaded, &lit);
+}
+
+#[test]
+fn a_world_can_be_open_only_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let _first = open(dir.path());
+    let second = RedbStore::open(dir.path(), &content());
+    let message = second.map(drop).unwrap_err().to_string();
+    assert!(message.contains("open already"), "{message}");
+}
+
+/// A pack with blocks of its own, one of which sorts before all of the base pack, so that every
+/// number moves.
+fn more_blocks(dir: &Path) -> Arc<Content> {
+    let data = dir.join("data/blocks");
+    fs::create_dir_all(&data).unwrap();
+    let blocks = r#"{ "aardvark_stone": (hardness: 1.0), "mystery": (hardness: 1.0) }"#;
+    fs::write(data.join("more.ron"), blocks).unwrap();
+    fs::create_dir_all(dir.join("textures")).unwrap();
+    Content::load(&[base_pack(), dir.to_owned()]).unwrap()
+}
+
+#[test]
+fn blocks_keep_their_names_when_content_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let pack = tempfile::tempdir().unwrap();
+    let more = more_blocks(pack.path());
+    let base = content();
+    let pos = ColumnPos::new(0, 0);
+    let at = |x: i32| BlockPos::new(x, 100, 3);
+    let state = |content: &Content, name: &str| content.blocks.state(name).unwrap();
+
+    // Numbers of the base pack first, then more blocks, then without them again.
+    let mut store = RedbStore::open(dir.path(), &base).unwrap();
+    let mut old = Column::empty(pos);
+    old.stage = ColumnStage::Features;
+    old.set(at(0), state(&base, "stone"));
+    store.save_columns(&[Arc::new(old)]).unwrap();
+    drop(store);
+
+    let mut store = RedbStore::open(dir.path(), &more).unwrap();
+    let mut saved = store.load_column(pos).unwrap().unwrap();
+    assert_ne!(state(&base, "stone"), state(&more, "stone"));
+    assert_eq!(saved.get(at(0)), state(&more, "stone"));
+    // What was saved says that nothing is there.
+    assert_eq!(saved.height(0, 3), 101);
+    for (x, name) in [
+        (1, "mystery"),
+        (2, "mystery"),
+        (3, "aardvark_stone"),
+        (4, "log[axis=x]"),
+    ] {
+        saved.set(at(x), state(&more, name));
+    }
+    // Uniform, and with more than a palette can hold.
+    saved.sections[0] = Arc::new(Section::uniform(state(&more, "mystery")));
+    let many: [BlockState; SECTION_VOLUME] =
+        std::array::from_fn(|i| BlockState((i % more.blocks.len()) as u16));
+    saved.sections[1] = Arc::new(Section::from_blocks(&many));
+    store.save_columns(&[Arc::new(saved.clone())]).unwrap();
+    drop(store);
+
+    let placeholder = base.blocks.placeholder();
+    assert!(!placeholder.is_air());
+    let mut store = RedbStore::open(dir.path(), &base).unwrap();
+    let mut without = store.load_column(pos).unwrap().unwrap();
+    assert_eq!(without.get(at(0)), state(&base, "stone"));
+    assert_eq!(without.get(at(1)), placeholder);
+    assert_eq!(without.get(at(2)), placeholder);
+    assert_eq!(without.get(at(3)), placeholder);
+    assert_eq!(without.get(at(4)), state(&base, "log[axis=x]"));
+    assert_eq!(without.sections[0].as_uniform(), Some(placeholder));
+    // The player replaces one of them, and it is saved twice without the pack.
+    without.set(at(2), state(&base, "sand"));
+    for _ in 0..2 {
+        store.save_columns(&[Arc::new(without.clone())]).unwrap();
+    }
+    drop(store);
+
+    let mut store = RedbStore::open(dir.path(), &more).unwrap();
+    let back = store.load_column(pos).unwrap().unwrap();
+    assert_eq!(back.get(at(0)), state(&more, "stone"));
+    assert_eq!(back.get(at(1)), state(&more, "mystery"));
+    assert_eq!(back.get(at(2)), state(&more, "sand"));
+    assert_eq!(back.get(at(3)), state(&more, "aardvark_stone"));
+    assert_eq!(back.sections[0].as_uniform(), Some(state(&more, "mystery")));
+    let mut expected = saved;
+    expected.set(at(2), state(&more, "sand"));
+    assert_saved(&back, &with_heights(&more, expected));
+}
+
+/// Gives a name of the world's table another, as if the pack had said so.
+fn rename(dir: &Path, from: &str, to: &str) {
+    const BLOCKS: TableDefinition<u16, &str> = TableDefinition::new("blocks");
+    let db = Database::open(dir.join(FILE_NAME)).unwrap();
+    let transaction = db.begin_write().unwrap();
+    let mut table = transaction.open_table(BLOCKS).unwrap();
+    let number = (redb::ReadableTable::iter(&table).unwrap())
+        .map(|entry| entry.unwrap())
+        .find(|(_, name)| name.value() == from)
+        .map(|(number, _)| number.value())
+        .unwrap();
+    table.insert(number, to).unwrap();
+    drop(table);
+    transaction.commit().unwrap();
+}
+
+#[test]
+fn a_property_that_no_pack_has_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let content = content();
+    let state = |name: &str| content.blocks.state(name).unwrap();
+    let pos = ColumnPos::new(0, 0);
+    let at = BlockPos::new(1, 100, 3);
+    let mut store = open(dir.path());
+    let mut column = Column::empty(pos);
+    column.stage = ColumnStage::Features;
+    column.set(at, state("log[axis=x]"));
+    store.save_columns(&[Arc::new(column)]).unwrap();
+    drop(store);
+
+    // As a world of a pack in which logs could also be wet.
+    rename(dir.path(), "log[axis=x]", "log[axis=x,wet=yes]");
+    let mut store = open(dir.path());
+    let mut without = store.load_column(pos).unwrap().unwrap();
+    assert_eq!(without.get(at), state("log"));
+    without.set(BlockPos::new(2, 100, 3), state("stone"));
+    store.save_columns(&[Arc::new(without)]).unwrap();
+    drop(store);
+
+    // With that pack again, it is what it was.
+    rename(dir.path(), "log[axis=x,wet=yes]", "log[axis=x]");
+    let back = open(dir.path()).load_column(pos).unwrap().unwrap();
+    assert_eq!(back.get(at), state("log[axis=x]"));
+    assert_eq!(back.get(BlockPos::new(2, 100, 3)), state("stone"));
+}
+
+/// Changes a table of a world behind the store's back.
+fn tamper<K: redb::Key + 'static>(
+    dir: &Path,
+    table: TableDefinition<K, &[u8]>,
+    key: K::SelfType<'_>,
+    value: &[u8],
+) {
+    let db = Database::open(dir.join(FILE_NAME)).unwrap();
+    let transaction = db.begin_write().unwrap();
+    let mut open = transaction.open_table(table).unwrap();
+    open.insert(key, value).unwrap();
+    drop(open);
+    transaction.commit().unwrap();
+}
+
+fn too_new<T>(result: Result<T>) -> bool {
+    matches!(result, Err(Error::SaveTooNew { found, supported }) if found > supported)
+}
+
+fn corrupt<T>(result: Result<T>) -> bool {
+    matches!(result, Err(Error::CorruptSave(_)))
+}
+
+#[test]
+fn newer_formats_are_refused_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let pos = ColumnPos::new(1, -1);
+    let mut store = open(dir.path());
+    store
+        .save_columns(&[Arc::new(column(&content(), pos, 0))])
+        .unwrap();
+    store.save_meta(&meta()).unwrap();
+    drop(store);
+
+    // A value of a newer version, in a file of this one.
+    tamper(dir.path(), COLUMNS, (1, -1), &[2, 0, 0]);
+    tamper(dir.path(), META, "world", &[2]);
+    let mut store = open(dir.path());
+    assert!(too_new(store.load_column(pos)));
+    assert!(too_new(store.load_meta()));
+    drop(store);
+
+    tamper(dir.path(), META, "format", &(FORMAT + 1).to_le_bytes());
+    assert!(too_new(RedbStore::open(dir.path(), &content())));
+}
+
+#[test]
+fn damaged_values_are_refused_and_kept_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    let pos = ColumnPos::new(0, 0);
+    let mut store = open(dir.path());
+    let good = column(&content(), pos, 0);
+    store.save_columns(&[Arc::new(good.clone())]).unwrap();
+    store.save_meta(&meta()).unwrap();
+    drop(store);
+
+    let value = {
+        let db = Database::open(dir.path().join(FILE_NAME)).unwrap();
+        let read = redb::ReadableDatabase::begin_read(&db).unwrap();
+        let table = read.open_table(COLUMNS).unwrap();
+        redb::ReadableTable::get(&table, (0, 0))
+            .unwrap()
+            .unwrap()
+            .value()
+            .to_vec()
+    };
+    // Cut off, a flipped bit, another version, nothing, a frame of nonsense, and a frame that
+    // holds a hundred times as much as a column may.
+    let mut flipped = value.clone();
+    flipped[value.len() / 2] ^= 4;
+    let framed = |raw: &[u8]| {
+        let mut value = vec![1];
+        value.extend(zstd::bulk::compress(raw, 3).unwrap());
+        value
+    };
+    let bad = [
+        value[..value.len() / 2].to_vec(),
+        flipped,
+        vec![0],
+        Vec::new(),
+        framed(b"not a column"),
+        framed(&vec![0; 100 * MAX_COLUMN_BYTES]),
+        // A column with sixteen sections and then a list that claims to be endless.
+        framed(&[&[2][..], &[1, 0, 0].repeat(SECTIONS_PER_COLUMN), &[0xFF; 9]].concat()),
+    ];
+    for bytes in &bad {
+        tamper(dir.path(), COLUMNS, (0, 0), bytes);
+        let mut store = open(dir.path());
+        assert!(
+            corrupt(store.load_column(pos)),
+            "{:?}",
+            &bytes[..bytes.len().min(20)]
+        );
+    }
+    tamper(dir.path(), META, "world", &[1, 0xFF]);
+    let mut store = open(dir.path());
+    assert!(corrupt(store.load_meta()));
+
+    // What cannot be read is not thrown away when the column is saved again.
+    assert!(corrupt(store.load_column(pos)));
+    store.save_columns(&[Arc::new(good.clone())]).unwrap();
+    assert_saved(&store.load_column(pos).unwrap().unwrap(), &good);
+    drop(store);
+    let db = Database::open(dir.path().join(FILE_NAME)).unwrap();
+    let read = redb::ReadableDatabase::begin_read(&db).unwrap();
+    let table = read.open_table(DAMAGED).unwrap();
+    let kept = redb::ReadableTable::get(&table, (0, 0)).unwrap().unwrap();
+    assert_eq!(kept.value(), bad[bad.len() - 1]);
+}
+
+#[test]
+fn a_damaged_player_is_kept_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(open(dir.path()));
+    let bad: &[u8] = &[1, 0xFF];
+    tamper(dir.path(), PLAYERS, "Player", bad);
+    let mut store = open(dir.path());
+    assert!(corrupt(store.load_player("Player")));
+    let mut player = PlayerData::new(DVec3::new(1.0, 70.0, 2.0), 0.5, 0.25);
+    player.flying = true;
+    store.save_player("Player", &player).unwrap();
+    assert_eq!(store.load_player("Player").unwrap(), Some(player));
+    drop(store);
+    let db = Database::open(dir.path().join(FILE_NAME)).unwrap();
+    let read = redb::ReadableDatabase::begin_read(&db).unwrap();
+    let table = read.open_table(DAMAGED_PLAYERS).unwrap();
+    let kept = redb::ReadableTable::get(&table, "Player").unwrap().unwrap();
+    assert_eq!(kept.value(), bad);
+}
+
+/// Whatever happens to the file: it opens with what was saved, or it says that it is damaged.
+#[test]
+fn a_damaged_file_never_panics() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = open(dir.path());
+    let columns: Vec<_> = (0..4)
+        .map(|i| Arc::new(column(&content(), ColumnPos::new(i, 0), i as u32)))
+        .collect();
+    // Two commits, as redb can fall back to the one before the last.
+    store.save_meta(&meta()).unwrap();
+    store.save_columns(&columns).unwrap();
+    store.save_meta(&meta()).unwrap();
+    drop(store);
+    let path = dir.path().join(FILE_NAME);
+    let pristine = fs::read(&path).unwrap();
+    let used: Vec<usize> = (pristine.iter().enumerate())
+        .filter(|(_, byte)| **byte != 0)
+        .map(|(i, _)| i)
+        .collect();
+
+    let mut state = 1_u64;
+    let mut random = move |below: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % below as u64) as usize
+    };
+    let mut refused = 0;
+    let rounds = std::env::var("DAMAGE_ROUNDS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(150);
+    for round in 0..rounds {
+        let mut bytes = pristine.clone();
+        match round % 5 {
+            0 => {
+                let at = used[random(used.len())];
+                bytes[at] ^= 1 << random(8);
+            }
+            1 => {
+                for _ in 0..20 {
+                    let at = used[random(used.len())];
+                    bytes[at] = random(256) as u8;
+                }
+            }
+            2 => bytes.truncate(random(pristine.len())),
+            3 => {
+                let at = used[random(used.len())];
+                let end = (at + 1 + random(8192)).min(bytes.len());
+                bytes[at..end].fill(if round % 2 == 0 { 0 } else { 0xFF });
+            }
+            _ => bytes = (0..random(20_000)).map(|_| random(256) as u8).collect(),
+        }
+        fs::write(&path, &bytes).unwrap();
+        let outcome = RedbStore::open(dir.path(), &content()).and_then(|mut store| {
+            let found = store.load_meta()?;
+            assert!(found.is_none_or(|found| found == meta()), "round {round}");
+            for column in &columns {
+                if let Some(found) = store.load_column(column.pos)? {
+                    assert_saved(&found, column);
+                }
+            }
+            Ok(())
+        });
+        match outcome {
+            Ok(()) => {}
+            Err(Error::CorruptSave(message)) => {
+                assert!(!message.contains("panicked"), "round {round}: {message}");
+                refused += 1;
+            }
+            Err(Error::SaveTooNew { .. }) => refused += 1,
+            Err(error) => panic!("round {round}: {error}"),
+        }
+    }
+    // Some damage lands where nothing is read, but not most of it.
+    assert!(refused > rounds / 3, "{refused}");
+}
+
+#[test]
+fn an_emptied_file_is_damage_and_an_interrupted_creation_is_not() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join(FILE_NAME), b"").unwrap();
+    assert!(corrupt(RedbStore::open(dir.path(), &content())));
+
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("world.redb.new"), b"half a world").unwrap();
+    open(dir.path()).save_meta(&meta()).unwrap();
+    assert!(!dir.path().join("world.redb.new").exists());
+}
+
+/// A column as version 1 wrote it. If this fails, the format has changed, here or in how
+/// `outcrop-world` writes a section, and old worlds with it: give it a new version and keep
+/// reading this one.
+#[rustfmt::skip]
+const VERSION_1: &[u8] = &[
+    0x01, 0x28, 0xb5, 0x2f, 0xfd, 0x64, 0x38, 0x2b, 0x0d, 0x02, 0x00, 0xc0,
+    0x02, 0x01, 0x01, 0x00, 0x02, 0x00, 0x02, 0x80, 0x20, 0x00, 0x02, 0x00,
+    0x01, 0x02, 0x00, 0x03, 0x08, 0x80, 0x08, 0xff, 0x01, 0x0d, 0x80, 0x03,
+    0x0c, 0x00, 0x8e, 0x41, 0x05, 0x05, 0xa4, 0xab, 0x03, 0x74, 0x39, 0x7d,
+    0xf0, 0x8d, 0xe5, 0xb1, 0xdc, 0x9b, 0x8c, 0x71, 0x30, 0xe5, 0xc2, 0x01,
+    0xdf, 0x1e, 0xf0, 0x02, 0xe7, 0x9f, 0xba, 0xe7, 0xce, 0x0f, 0xf8, 0x98,
+    0x80, 0x1f, 0x20, 0x01, 0x19, 0x7a, 0xcf, 0x41,
+];
+
+/// The column of [`VERSION_1`], whose numbers are those of the names in [`VERSION_1_NAMES`].
+fn version_1_column() -> Column {
+    let content = content();
+    let state = |name: &str| content.blocks.state(name).unwrap();
+    let mut column = Column::empty(ColumnPos::new(0, 0));
+    column.stage = ColumnStage::Features;
+    column.sections[0] = Arc::new(Section::uniform(state("stone")));
+    column.set(BlockPos::new(1, MIN_Y + 40, 2), state("sand"));
+    column.set(BlockPos::new(3, MAX_Y - 1, 4), state("log[axis=z]"));
+    column.heights_mut()[5] = -7;
+    column.biomes_mut()[6] = BiomeId(3);
+    column
+}
+
+const VERSION_1_NAMES: [&str; 4] = ["air", "stone", "sand", "log[axis=z]"];
+
+#[test]
+fn the_first_format_still_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    // A world whose table holds the names above, under their numbers.
+    drop(open(dir.path()));
+    {
+        const BLOCKS: TableDefinition<u16, &str> = TableDefinition::new("blocks");
+        let db = Database::open(dir.path().join(FILE_NAME)).unwrap();
+        let transaction = db.begin_write().unwrap();
+        transaction.delete_table(BLOCKS).unwrap();
+        let mut table = transaction.open_table(BLOCKS).unwrap();
+        for (number, name) in VERSION_1_NAMES.iter().enumerate() {
+            table.insert(number as u16, *name).unwrap();
+        }
+        drop(table);
+        transaction.commit().unwrap();
+    }
+    tamper(dir.path(), COLUMNS, (0, 0), VERSION_1);
+    let loaded = open(dir.path()).load_column(ColumnPos::new(0, 0)).unwrap();
+    // The table lacks most of the names, so the heights of the file are not taken.
+    let expected = with_heights(&content(), version_1_column());
+    assert_saved(&loaded.unwrap(), &expected);
+}
+
+/// Any blocks, stored in any of the three ways.
+fn section() -> impl Strategy<Value = Arc<Section>> {
+    let states = content().blocks.len() as u16;
+    let edits = prop::collection::vec((0..SECTION_VOLUME, 0..states), 0..40);
+    let uniform = (0..states).prop_map(|s| Arc::new(Section::uniform(BlockState(s))));
+    let paletted = edits.prop_map(|edits| {
+        let mut blocks = [BlockState::AIR; SECTION_VOLUME];
+        for (i, state) in edits {
+            blocks[i] = BlockState(state);
+        }
+        Arc::new(Section::from_blocks(&blocks))
+    });
+    prop_oneof![uniform, paletted]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(16))]
+
+    #[test]
+    fn columns_come_back_as_they_went(
+        sections in prop::collection::vec(section(), SECTIONS_PER_COLUMN),
+        heights in prop::collection::vec(any::<i16>(), 1024),
+        biomes in prop::collection::vec(any::<u8>(), 1024),
+        pos in (-1000..1000, -1000..1000),
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = open(dir.path());
+        let pos = ColumnPos::new(pos.0, pos.1);
+        let mut column = Column::empty(pos);
+        column.stage = ColumnStage::Features;
+        column.sections = sections.try_into().unwrap();
+        column.heights_mut().copy_from_slice(&heights);
+        for (out, biome) in column.biomes_mut().iter_mut().zip(biomes) {
+            *out = BiomeId(biome);
+        }
+        store.save_columns(&[Arc::new(column.clone())]).unwrap();
+        assert_saved(&store.load_column(pos).unwrap().unwrap(), &column);
+    }
+}

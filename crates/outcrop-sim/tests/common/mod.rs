@@ -136,6 +136,8 @@ pub struct TestClient {
     pub unloaded: Vec<ColumnPos>,
     pub other: Vec<ServerMsg>,
     pub gone: bool,
+    /// Whether the welcome has arrived.
+    welcomed: bool,
     seq: u32,
 }
 
@@ -148,6 +150,7 @@ impl TestClient {
             unloaded: Vec::new(),
             other: Vec::new(),
             gone: false,
+            welcomed: false,
             seq: 0,
         }
     }
@@ -209,7 +212,10 @@ impl TestClient {
                     let old = self.columns.remove(&pos);
                     assert!(old.is_some(), "{pos:?} was not loaded");
                 }
-                Ok(Some(msg)) => self.other.push(msg),
+                Ok(Some(msg)) => {
+                    self.welcomed |= matches!(msg, ServerMsg::Welcome { .. });
+                    self.other.push(msg);
+                }
                 Err(Error::Disconnected) => self.gone = true,
                 Err(error) => panic!("{error}"),
             }
@@ -226,7 +232,7 @@ impl TestClient {
     }
 }
 
-/// Ticks until all columns are made and have reached the client.
+/// Ticks until the client has joined, and all columns are made and have reached it.
 pub fn settle(sim: &mut Sim, client: &mut TestClient) {
     let start = Instant::now();
     loop {
@@ -234,7 +240,10 @@ pub fn settle(sim: &mut Sim, client: &mut TestClient) {
         sim.tick();
         client.read();
         let (_, loading) = sim.columns();
-        if loading == 0 && client.loaded.len() + client.unloaded.len() == before {
+        // With a store, joining takes until the player has been looked up.
+        // Some tests take messages out of the transport themselves, and may have the welcome.
+        let joined = client.welcomed || !client.columns.is_empty() || client.gone;
+        if joined && loading == 0 && client.loaded.len() + client.unloaded.len() == before {
             return;
         }
         assert!(start.elapsed() < LONG, "still loading {loading} columns");

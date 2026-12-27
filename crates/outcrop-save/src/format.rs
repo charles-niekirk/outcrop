@@ -1,0 +1,373 @@
+//! What the values in the tables mean.
+//!
+//! Every value starts with a version byte. A newer one is [`Error::SaveTooNew`], anything that
+//! does not parse [`Error::CorruptSave`], and no length in the bytes is believed before it is
+//! checked. The types here are the file format: they change only with their version.
+//!
+//! Columns are saved without light, which the server makes again from the blocks, and no further
+//! than stage `Features`.
+
+use std::sync::Arc;
+
+use glam::DVec3;
+use outcrop_protocol::{PlayerData, WorldMeta};
+use outcrop_types::{
+    BiomeId, BlockState, COLUMN_AREA, ColumnPos, Error, GameMode, Result, SECTION_VOLUME,
+    SECTIONS_PER_COLUMN, WorldTime,
+};
+use outcrop_world::{Column, ColumnStage, Section};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+use crate::names::Names;
+use crate::store::FORMAT;
+
+/// The version of each kind of value.
+struct Versions {
+    meta: u8,
+    player: u8,
+    column: u8,
+}
+
+/// What each [`FORMAT`] of the file writes. To give a value a new version, such as to add what a
+/// column holds, add a row: that does not build without raising `FORMAT`, and a newer `FORMAT`
+/// is what makes an older game refuse the world as a whole. Old versions must still be read.
+const VERSIONS: [Versions; FORMAT as usize] = [Versions {
+    meta: 1,
+    player: 1,
+    column: 1,
+}];
+const NOW: &Versions = &VERSIONS[VERSIONS.len() - 1];
+pub(crate) const META_VERSION: u8 = NOW.meta;
+pub(crate) const PLAYER_VERSION: u8 = NOW.player;
+pub(crate) const COLUMN_VERSION: u8 = NOW.column;
+
+const COMPRESSION_LEVEL: i32 = 3;
+
+/// The most that a column may take before compression. Sixteen sections of the widest kind, with
+/// heights and biomes, are about half of this.
+pub const MAX_COLUMN_BYTES: usize = 2 << 20;
+
+#[derive(Serialize, Deserialize)]
+struct ColumnV1 {
+    stage: u8,
+    /// With the numbers on disk instead of those in memory. `outcrop-world` says how a section is
+    /// written; the test `the_first_format_still_reads` notices if that changes.
+    sections: [Section; SECTIONS_PER_COLUMN],
+    heights: Vec<i16>,
+    biomes: Vec<u8>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct MetaV1 {
+    name: String,
+    seed: u64,
+    time: u64,
+    spawn: [f64; 3],
+    game_mode: u8,
+    generator_version: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PlayerV1 {
+    position: [f64; 3],
+    yaw: f32,
+    pitch: f32,
+    flying: bool,
+}
+
+/// Turns columns into their bytes and back. Reuses its buffers.
+pub(crate) struct Codec {
+    compressor: zstd::bulk::Compressor<'static>,
+    decompressor: zstd::bulk::Decompressor<'static>,
+    /// What was decompressed. Never grows beyond [`MAX_COLUMN_BYTES`].
+    raw: Vec<u8>,
+    blocks: Box<[BlockState; SECTION_VOLUME]>,
+}
+
+/// A column as it is on disk, with the numbers of the disk.
+pub(crate) struct Stored {
+    data: ColumnV1,
+}
+
+impl Codec {
+    pub fn new() -> Result<Self> {
+        let zstd = |error: std::io::Error| Error::Storage(format!("zstd: {error}"));
+        let mut compressor = zstd::bulk::Compressor::new(COMPRESSION_LEVEL).map_err(zstd)?;
+        compressor
+            .set_parameter(zstd::zstd_safe::CParameter::ChecksumFlag(true))
+            .map_err(zstd)?;
+        Ok(Self {
+            compressor,
+            decompressor: zstd::bulk::Decompressor::new().map_err(zstd)?,
+            raw: Vec::new(),
+            blocks: Box::new([BlockState::AIR; SECTION_VOLUME]),
+        })
+    }
+
+    pub fn stored(&mut self, column: &Column, names: &Names) -> Stored {
+        let sections = std::array::from_fn(|i| self.numbered(&column.sections[i], names));
+        let origin = column.pos.section(0).origin();
+        let area = || (0..32).flat_map(|z| (0..32).map(move |x| (x, z)));
+        let data = ColumnV1 {
+            // Light is not saved, so a lit column goes back to the stage before.
+            stage: stage_to_disk(column.stage.min(ColumnStage::Features)),
+            sections,
+            heights: area()
+                .map(|(x, z)| column.height(origin.x + x, origin.z + z) as i16)
+                .collect(),
+            biomes: area()
+                .map(|(x, z)| column.biome(origin.x + x, origin.z + z).0)
+                .collect(),
+        };
+        Stored { data }
+    }
+
+    pub fn encode_stored(&mut self, stored: &Stored) -> Result<Vec<u8>> {
+        let raw = serialize(&stored.data)?;
+        let frame = self
+            .compressor
+            .compress(&raw)
+            .map_err(|error| Error::Storage(format!("zstd: {error}")))?;
+        let mut value = Vec::with_capacity(1 + frame.len());
+        value.push(COLUMN_VERSION);
+        value.extend_from_slice(&frame);
+        Ok(value)
+    }
+
+    /// Reads the bytes of a column, leaving the numbers of the disk.
+    pub fn read_column(&mut self, value: &[u8]) -> Result<Stored> {
+        let frame = versioned(value, COLUMN_VERSION, "a column")?;
+        self.raw.clear();
+        self.raw.reserve(MAX_COLUMN_BYTES);
+        // Writes no more than fits, however much the frame claims to hold.
+        self.decompressor
+            .decompress_to_buffer(frame, &mut self.raw)
+            .map_err(|error| corrupt(format!("a column cannot be decompressed: {error}")))?;
+        let data: ColumnV1 = deserialize(&self.raw, "a column")?;
+        if data.heights.len() != COLUMN_AREA || data.biomes.len() != COLUMN_AREA {
+            return Err(corrupt("a column has heights or biomes of the wrong size"));
+        }
+        Ok(Stored { data })
+    }
+
+    pub fn decode_column(&mut self, pos: ColumnPos, value: &[u8], names: &Names) -> Result<Column> {
+        let data = self.read_column(value)?.data;
+        let mut column = Column::empty(pos);
+        column.stage = stage_from_disk(data.stage)?;
+        for (out, section) in column.sections.iter_mut().zip(data.sections) {
+            *out = Arc::new(self.named(section, names)?);
+        }
+        column.heights_mut().copy_from_slice(&data.heights);
+        let biomes = column.biomes_mut().iter_mut().zip(data.biomes);
+        biomes.for_each(|(out, biome)| *out = BiomeId(biome));
+        // Saved heights are those of the content that wrote them.
+        if !names.is_identity() {
+            column.recompute_heights(|state| names.blocks_sky(state));
+        }
+        Ok(column)
+    }
+
+    /// A column is saved over one that the content lacks something of: keeps what `old` holds
+    /// wherever `new` still has its stand-in in that place.
+    pub fn keep_inexact(&mut self, new: &mut Stored, old: &Stored, names: &Names) {
+        let mut before = Box::new([BlockState::AIR; SECTION_VOLUME]);
+        for (new, old) in new.data.sections.iter_mut().zip(&old.data.sections) {
+            old.copy_to(&mut before);
+            if !before
+                .iter()
+                .any(|&number| names.stand_in(number).is_some())
+            {
+                continue;
+            }
+            new.copy_to(&mut self.blocks);
+            let mut kept = false;
+            for (block, &old) in self.blocks.iter_mut().zip(before.iter()) {
+                if names.stand_in(old) == Some(*block) {
+                    *block = old;
+                    kept = true;
+                }
+            }
+            if kept {
+                *new = Section::from_blocks(&self.blocks);
+            }
+        }
+    }
+
+    fn numbered(&mut self, section: &Section, names: &Names) -> Section {
+        if let Some(state) = section.as_uniform() {
+            return Section::uniform(names.number(state));
+        }
+        if names.is_identity() {
+            // Drops states that edits have left behind in the palette.
+            let mut section = section.clone();
+            section.compact();
+            return section;
+        }
+        section.copy_to(&mut self.blocks);
+        self.blocks
+            .iter_mut()
+            .for_each(|block| *block = names.number(*block));
+        Section::from_blocks(&self.blocks)
+    }
+
+    fn named(&mut self, section: Section, names: &Names) -> Result<Section> {
+        let missing = || corrupt("a column has a block number that the world has no name for");
+        if let Some(number) = section.as_uniform() {
+            return names
+                .state(number)
+                .map(Section::uniform)
+                .ok_or_else(missing);
+        }
+        section.copy_to(&mut self.blocks);
+        for block in self.blocks.iter_mut() {
+            *block = names.state(*block).ok_or_else(missing)?;
+        }
+        Ok(if names.is_identity() {
+            section
+        } else {
+            Section::from_blocks(&self.blocks)
+        })
+    }
+}
+
+pub(crate) fn encode_meta(meta: &WorldMeta) -> Result<Vec<u8>> {
+    let WorldMeta {
+        name,
+        seed,
+        time,
+        spawn,
+        game_mode,
+        generator_version,
+    } = meta;
+    let game_mode = match game_mode {
+        GameMode::Survival => 0,
+        GameMode::Creative => 1,
+        other => {
+            return Err(Error::Storage(format!(
+                "cannot save the game mode {other:?}"
+            )));
+        }
+    };
+    versioned_value(
+        META_VERSION,
+        &MetaV1 {
+            name: name.clone(),
+            seed: *seed,
+            time: time.0,
+            spawn: spawn.to_array(),
+            game_mode,
+            generator_version: *generator_version,
+        },
+    )
+}
+
+pub(crate) fn decode_meta(value: &[u8]) -> Result<WorldMeta> {
+    let data: MetaV1 = deserialize(
+        versioned(value, META_VERSION, "the world's metadata")?,
+        "the world's metadata",
+    )?;
+    let game_mode = match data.game_mode {
+        0 => GameMode::Survival,
+        1 => GameMode::Creative,
+        other => return Err(corrupt(format!("there is no game mode {other}"))),
+    };
+    let spawn = DVec3::from_array(data.spawn);
+    if !spawn.is_finite() {
+        return Err(corrupt("the place to start is no number"));
+    }
+    Ok(WorldMeta {
+        name: data.name,
+        seed: data.seed,
+        time: WorldTime(data.time),
+        spawn,
+        game_mode,
+        generator_version: data.generator_version,
+    })
+}
+
+pub(crate) fn encode_player(player: &PlayerData) -> Result<Vec<u8>> {
+    versioned_value(
+        PLAYER_VERSION,
+        &PlayerV1 {
+            position: player.position.to_array(),
+            yaw: player.yaw,
+            pitch: player.pitch,
+            flying: player.flying,
+        },
+    )
+}
+
+pub(crate) fn decode_player(value: &[u8]) -> Result<PlayerData> {
+    let data: PlayerV1 = deserialize(versioned(value, PLAYER_VERSION, "a player")?, "a player")?;
+    let position = DVec3::from_array(data.position);
+    if !(position.is_finite() && data.yaw.is_finite() && data.pitch.is_finite()) {
+        return Err(corrupt("a player is nowhere"));
+    }
+    let mut player = PlayerData::new(position, data.yaw, data.pitch);
+    player.flying = data.flying;
+    Ok(player)
+}
+
+fn stage_to_disk(stage: ColumnStage) -> u8 {
+    match stage {
+        ColumnStage::Empty => 0,
+        ColumnStage::Terrain => 1,
+        ColumnStage::Features | ColumnStage::Lit => 2,
+    }
+}
+
+fn stage_from_disk(stage: u8) -> Result<ColumnStage> {
+    match stage {
+        0 => Ok(ColumnStage::Empty),
+        1 => Ok(ColumnStage::Terrain),
+        2 => Ok(ColumnStage::Features),
+        other => Err(corrupt(format!("there is no column stage {other}"))),
+    }
+}
+
+fn versioned_value(version: u8, data: &impl Serialize) -> Result<Vec<u8>> {
+    let mut value = vec![version];
+    value.extend(serialize(data)?);
+    Ok(value)
+}
+
+/// The bytes after the version byte.
+fn versioned<'a>(value: &'a [u8], supported: u8, what: &str) -> Result<&'a [u8]> {
+    match value.split_first() {
+        Some((&version, rest)) if version == supported => Ok(rest),
+        Some((&version, _)) if version > supported => Err(Error::SaveTooNew {
+            found: version.into(),
+            supported: supported.into(),
+        }),
+        _ => Err(corrupt(format!("{what} has no version"))),
+    }
+}
+
+fn serialize(data: &impl Serialize) -> Result<Vec<u8>> {
+    postcard::to_stdvec(data).map_err(|error| Error::Storage(format!("cannot encode: {error}")))
+}
+
+/// All of `bytes` has to be used.
+fn deserialize<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T> {
+    match postcard::take_from_bytes(bytes) {
+        Ok((value, [])) => Ok(value),
+        Ok(_) => Err(corrupt(format!("{what} is followed by more bytes"))),
+        Err(error) => Err(corrupt(format!("{what} does not parse: {error}"))),
+    }
+}
+
+pub(crate) fn corrupt(message: impl Into<String>) -> Error {
+    Error::CorruptSave(message.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Worlds of these formats are out there. To change what is written, add a row.
+    #[test]
+    fn a_published_format_does_not_change() {
+        let rows = VERSIONS.map(|v| (v.meta, v.player, v.column));
+        assert_eq!(rows[..1], [(1, 1, 1)]);
+    }
+}

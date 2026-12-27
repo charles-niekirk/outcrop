@@ -24,9 +24,15 @@ use script::{Pace, Player, Step};
 #[derive(Debug, Parser)]
 #[command(version, about)]
 struct Args {
-    /// What the terrain is made from. The same number always gives the same world.
-    #[arg(long, default_value_t = 1)]
-    seed: u64,
+    /// What the terrain is made from. The same number always gives the same world. A world that
+    /// is there already keeps its own; a new one gets 1.
+    #[arg(long)]
+    seed: Option<u64>,
+    /// The folder of the world to play, which is made if it is not there. Without this, the
+    /// window plays the world in the system's folder for such things, and runs that are headless
+    /// or end by themselves keep nothing.
+    #[arg(long, value_name = "DIR", conflicts_with = "bench")]
+    world: Option<PathBuf>,
     /// How far to see, in columns of 32 blocks.
     #[arg(long, value_name = "COLUMNS", default_value_t = 16, value_parser = view_distances())]
     view_distance: u8,
@@ -100,9 +106,12 @@ fn main() -> Result<()> {
     }
     let mut setup = Setup::new(
         assets::packs(args.assets.as_deref())?,
-        args.seed,
+        args.seed.unwrap_or(1),
         ViewDistance::new(args.view_distance),
     )?;
+    if let Some(dir) = world_dir(&args, outcrop_save::default_world_dir)? {
+        setup.keep_in(&dir, args.seed)?;
+    }
     setup.transport = match args.transport {
         Transport::Local => TransportKind::Local,
         Transport::Serialized => TransportKind::Serialized,
@@ -112,6 +121,20 @@ fn main() -> Result<()> {
     } else {
         window::run(setup, args.frames)
     }
+}
+
+/// Where the world is kept, if anywhere.
+fn world_dir(args: &Args, default: impl FnOnce() -> Option<PathBuf>) -> Result<Option<PathBuf>> {
+    if let Some(dir) = &args.world {
+        return Ok(Some(dir.clone()));
+    }
+    // Scripts, pictures and smoke tests leave no trace.
+    if args.headless || args.frames.is_some() {
+        return Ok(None);
+    }
+    // Not keeping it without saying so would lose what the player does.
+    let dir = default().context("the system does not say where to keep worlds: give --world DIR");
+    dir.map(Some)
 }
 
 fn headless(args: &Args, setup: Setup) -> Result<()> {
@@ -156,6 +179,8 @@ fn headless(args: &Args, setup: Setup) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use outcrop_render::testing;
+
     use super::*;
 
     fn parse(line: &str) -> Result<Args, clap::Error> {
@@ -170,6 +195,7 @@ mod tests {
             "--headless --screenshot out/a.png --size 64x64",
             "--headless --script a.ron --screenshot out",
             "--headless --script a.ron --realtime",
+            "--headless --script a.ron --world w --seed 3",
             "--bench flythrough --out a.ron --half times",
         ] {
             assert!(parse(good).is_ok(), "{good}");
@@ -186,9 +212,66 @@ mod tests {
             "--bench flythrough",
             "--bench tick --out a.ron --headless",
             "--bench tick --out a.ron --seed 2",
+            "--bench tick --out a.ron --world w",
             "--out a.ron",
         ] {
             assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_a_window_to_play_in_has_a_world_of_its_own() {
+        let dir = |line| {
+            let default = || Some(PathBuf::from("default"));
+            world_dir(&parse(line).unwrap(), default).unwrap()
+        };
+        assert_eq!(dir(""), Some("default".into()));
+        assert_eq!(dir("--world w"), Some("w".into()));
+        assert_eq!(dir("--frames 5"), None);
+        assert_eq!(dir("--headless --screenshot a.png"), None);
+        assert_eq!(dir("--headless --script a.ron --world w"), Some("w".into()));
+        assert!(world_dir(&parse("").unwrap(), || None).is_err());
+    }
+
+    /// Runs of a script one after the other in the same folder, which is a temporary one.
+    #[test]
+    fn a_script_finds_the_world_as_it_was_left() {
+        let Some(gpu) = testing::gpu() else { return };
+        let folder = tempfile::tempdir().unwrap();
+        for transport in [TransportKind::Local, TransportKind::Serialized] {
+            let dir = folder.path().join(format!("{transport:?}"));
+            let open = |seed| {
+                let packs = assets::packs(None).unwrap();
+                let mut setup = Setup::new(packs, 1, ViewDistance::new(2)).unwrap();
+                setup.transport = transport;
+                setup.keep_in(&dir, seed).map(|()| setup)
+            };
+            let play = |setup, steps: &[Step]| {
+                let mut player = Player::new(&gpu, (64, 64), setup, Pace::Simulated).unwrap();
+                player.play(steps, None).unwrap();
+                player.close().unwrap();
+            };
+            let steps = [
+                Step::Teleport(100.5, 150.0, -40.25),
+                Step::Look {
+                    yaw: 90.0,
+                    pitch: -20.0,
+                },
+                Step::WaitTicks(3),
+            ];
+            play(open(Some(7)).unwrap(), &steps);
+
+            let error = open(Some(8)).err().unwrap().to_string();
+            assert!(error.contains("seed 7"), "{error}");
+            let again = open(None).unwrap();
+            assert_eq!(again.seed, 7);
+            let near = script::Expectation::Near {
+                x: 100.5,
+                y: 150.0,
+                z: -40.25,
+                within: 0.001,
+            };
+            play(again, &[Step::Expect(near)]);
         }
     }
 }

@@ -22,6 +22,7 @@ outcrop-jobs.workspace = true
 outcrop-mesh.workspace = true
 outcrop-protocol.workspace = true
 outcrop-render.workspace = true
+outcrop-save.workspace = true
 outcrop-sim.workspace = true
 outcrop-types.workspace = true
 outcrop-world.workspace = true

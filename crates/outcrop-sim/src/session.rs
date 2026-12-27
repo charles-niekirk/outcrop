@@ -3,9 +3,10 @@
 use bevy_ecs::prelude::*;
 use glam::DVec3;
 use outcrop_protocol::{ClientMsg, PROTOCOL_VERSION, ServerMsg};
-use outcrop_types::{Error, PlayerId, Result};
+use outcrop_types::{Error, GameMode, PlayerId, Result};
 
-use crate::persistence::WorldInfo;
+use crate::persistence::{Storage, WorldInfo};
+use crate::player_move;
 use crate::transport::ServerEnd;
 use crate::view::View;
 
@@ -28,6 +29,17 @@ pub(crate) struct Player {
     pub name: String,
 }
 
+/// A client that said hello and waits for what was saved of its player.
+#[derive(Component)]
+pub(crate) struct Joining {
+    name: String,
+    view_distance: u8,
+}
+
+/// A player who is gone. Saved and removed at the end of the tick, after what they last said.
+#[derive(Component)]
+pub(crate) struct Leaving;
+
 /// Where a player is and looks.
 #[derive(Component, Clone, Copy, Debug)]
 pub(crate) struct Pose {
@@ -35,6 +47,7 @@ pub(crate) struct Pose {
     pub position: DVec3,
     pub yaw: f32,
     pub pitch: f32,
+    pub flying: bool,
 }
 
 /// Number of the last player. Never reused.
@@ -81,17 +94,18 @@ enum Leave {
     Dismissed(String),
 }
 
-/// Fills the inboxes, lets clients join and removes those that left or broke the rules.
+/// Fills the inboxes, lets clients join and sees off those that left or broke the rules.
 pub(crate) fn receive(
     mut commands: Commands,
-    mut clients: Query<(Entity, &mut Client, Option<&Player>)>,
+    mut clients: Query<(Entity, &mut Client, Option<&Player>, Option<&Joining>)>,
     mut last: ResMut<LastPlayer>,
     info: Res<WorldInfo>,
+    mut storage: ResMut<Storage>,
 ) {
-    for (entity, mut client, player) in &mut clients {
+    for (entity, mut client, player, joining) in &mut clients {
         client.inbox.clear();
-        let joined = match read(&mut client, player.is_some()) {
-            Ok(joined) => joined,
+        let hello = match read(&mut client, player.is_some() || joining.is_some()) {
+            Ok(hello) => hello,
             Err(leave) => {
                 match leave {
                     Leave::Gone => tracing::info!(?player, "client left"),
@@ -100,35 +114,80 @@ pub(crate) fn receive(
                         client.dismiss(&reason);
                     }
                 }
-                commands.entity(entity).despawn();
+                if player.is_some() {
+                    // Saved at the end of the tick, after their last moves. Without a view they
+                    // hold on to no columns in the meantime.
+                    commands.entity(entity).remove::<View>().insert(Leaving);
+                } else {
+                    storage.take_player(entity);
+                    commands.entity(entity).despawn();
+                }
                 continue;
             }
         };
-        if let Some((name, view_distance)) = joined {
-            last.0 += 1;
-            let id = PlayerId(last.0);
-            let pose = Pose {
+        let (name, view_distance, saved) = match (hello, joining) {
+            (Some((name, view_distance)), _) if storage.keeps() => {
+                storage.load_player(entity, &name);
+                let joining = Joining {
+                    name,
+                    view_distance,
+                };
+                commands.entity(entity).insert(joining);
+                continue;
+            }
+            (Some((name, view_distance)), _) => (name, view_distance, None),
+            (None, Some(joining)) => {
+                let Some(saved) = storage.take_player(entity) else {
+                    continue;
+                };
+                commands.entity(entity).remove::<Joining>();
+                (joining.name.clone(), joining.view_distance, saved)
+            }
+            (None, None) => continue,
+        };
+
+        last.0 += 1;
+        let id = PlayerId(last.0);
+        // Where they were, unless that is nowhere a player could be.
+        let saved = saved.filter(|saved| {
+            player_move::is_possible(saved.position)
+                && saved.yaw.is_finite()
+                && saved.pitch.is_finite()
+        });
+        let pose = match saved {
+            Some(saved) => Pose {
+                position: saved.position,
+                yaw: saved.yaw,
+                pitch: saved.pitch,
+                flying: saved.flying,
+            },
+            None => Pose {
                 position: info.0.spawn,
                 yaw: 0.0,
                 pitch: 0.0,
-            };
-            let welcome = ServerMsg::Welcome {
-                protocol: PROTOCOL_VERSION,
-                player: id,
-                position: pose.position,
-                yaw: pose.yaw,
-                pitch: pose.pitch,
-                time: info.0.time,
-                game_mode: info.0.game_mode,
-            };
-            // Nothing was sent before, so there is room.
-            let _ = client.send(welcome);
-            let player = Player { id, name };
-            tracing::info!(?player, "client joined");
-            commands
-                .entity(entity)
-                .insert((player, pose, View::new(view_distance)));
+                flying: false,
+            },
+        };
+        let welcome = ServerMsg::Welcome {
+            protocol: PROTOCOL_VERSION,
+            player: id,
+            position: pose.position,
+            yaw: pose.yaw,
+            pitch: pose.pitch,
+            time: info.0.time,
+            game_mode: info.0.game_mode,
+        };
+        // Nothing was sent before, so there is room.
+        let _ = client.send(welcome);
+        if pose.flying && info.0.game_mode == GameMode::Creative {
+            let _ = client.send(ServerMsg::SetFlying(true));
         }
+        storage.joined(&name);
+        let player = Player { id, name };
+        tracing::info!(?player, "client joined");
+        commands
+            .entity(entity)
+            .insert((player, pose, View::new(view_distance)));
     }
 }
 
