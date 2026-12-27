@@ -111,7 +111,9 @@ fn block_texture(in: Varyings) -> vec4<f32> {
     let pixel = fwidth(texel);
     let width = clamp(pixel, vec2<f32>(0.0001), vec2<f32>(1.0));
     let sharp = border + clamp((texel - border) / width, vec2<f32>(-0.5), vec2<f32>(0.5));
-    let inset = clamp(pixel * 0.5, vec2<f32>(0.5), vec2<f32>(4.0));
+    // At most to the middle of what is there, which for the parts of a model may be little.
+    let half = (in.bounds.zw - in.bounds.xy) * (TEXTURE_SIZE * 0.5);
+    let inset = min(clamp(pixel * 0.5, vec2<f32>(0.5), vec2<f32>(4.0)), half);
     let inside = clamp(
         sharp,
         in.bounds.xy * TEXTURE_SIZE + inset,
@@ -149,11 +151,4 @@ fn fs_cutout(in: Varyings) -> @location(0) vec4<f32> {
         discard;
     }
     return vec4<f32>(shaded(texel.rgb * tints[in.surface.y].rgb, in), 1.0);
-}
-
-// Alpha says how much of what is behind a pixel hides.
-@fragment
-fn fs_translucent(in: Varyings) -> @location(0) vec4<f32> {
-    let texel = block_texture(in);
-    return vec4<f32>(shaded(texel.rgb * tints[in.surface.y].rgb, in), texel.a);
 }

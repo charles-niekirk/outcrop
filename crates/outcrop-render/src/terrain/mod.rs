@@ -10,6 +10,8 @@
 //! | `ranges.rs` | Free space in a page |
 //! | `cull.rs` | Which sections and directions to draw, and in what order |
 //! | `textures.rs` | PNG files to a texture array with mip levels |
+//!
+//! What is blended lies in the same buffers, but [`Translucent`] draws it.
 
 mod cull;
 mod ranges;
@@ -18,20 +20,32 @@ mod store;
 mod tests;
 mod textures;
 
-use std::{ops::Range, path::PathBuf};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 
 use glam::DVec3;
-use outcrop_content::Content;
-use outcrop_mesh::{FaceLinks, Quad, SectionMesh, layout};
+use outcrop_content::{Content, Tint};
+use outcrop_mesh::{FaceLinks, Quad, SectionMesh, layout, model_layout};
 use outcrop_types::{Axis, BlockPos, Result, SectionPos};
 use wgpu::util::{DeviceExt as _, DrawIndexedIndirectArgs, StagingBelt};
 
-use crate::{Frustum, Pass, PassSetup, Prepare, Stage, depth_test};
+use crate::{
+    Frustum, Pass, PassSetup, Prepare, Stage, depth_test,
+    frame::{FLUID_DEEP, FLUID_DENSITY},
+    translucent::{Shared, Translucent, Visible, lock},
+};
 use cull::Rest;
 pub use cull::SectionGraph;
+pub(crate) use ranges::Ranges;
 use store::{LAYERS, Store, Transfer};
 
 const TERRAIN_WGSL: &str = include_str!("../shaders/terrain.wgsl");
+const MODEL_WGSL: &str = include_str!("../shaders/model.wgsl");
+
+/// Lists of draws: one for each layer of block faces, and one for all other solid shapes.
+const LISTS: usize = LAYERS + 1;
 
 /// Of one storage buffer of quads, unless the device allows less. Holds 5.6 million.
 const PAGE_BYTES: u64 = 64 << 20;
@@ -76,19 +90,21 @@ const TINTS: [[u8; 3]; 4] = [
     [0x4A, 0x7F, 0xC4],
 ];
 
+/// Linear RGB of a tint.
+pub(crate) fn tint(tint: Tint) -> glam::Vec3 {
+    TINTS[tint as usize].map(textures::linear).into()
+}
+
 /// Draws sections of blocks. Hand it meshes with [`Self::upload`] through
 /// [`Renderer::pass_mut`](crate::Renderer::pass_mut); neither that nor [`Self::remove`] touches
 /// the GPU, which happens in the next frames within [`Self::set_upload_budget`].
 ///
-/// Translucent quads are drawn after all others, but only roughly from back to front: the
-/// furthest section first within each buffer of quads, one buffer after the other, and in no
-/// order within a section. As they write depth, a near one can hide one behind it. PR-205
-/// replaces this.
+/// Draws what is solid. For water and glass add [`Self::translucent`] to the same renderer.
 #[derive(Debug)]
 pub struct Terrain {
     store: Store,
-    /// In the order of the layers.
-    pipelines: [wgpu::RenderPipeline; LAYERS],
+    /// In the order of the lists of draws.
+    pipelines: [wgpu::RenderPipeline; LISTS],
     group_layout: wgpu::BindGroupLayout,
     indices: wgpu::Buffer,
     origins: wgpu::Buffer,
@@ -111,6 +127,8 @@ pub struct Terrain {
     indirect: wgpu::Buffer,
     can_multi_draw: bool,
     multi_draw: bool,
+    /// What the pass for blended faces has to know.
+    shared: Arc<Mutex<Shared>>,
     stats: TerrainStats,
 }
 
@@ -119,10 +137,10 @@ pub struct Terrain {
 struct Page {
     quads: wgpu::Buffer,
     group: wgpu::BindGroup,
-    /// What to draw from it in this frame, by layer.
-    draws: [Vec<DrawIndexedIndirectArgs>; LAYERS],
+    /// What to draw from it in this frame.
+    draws: [Vec<DrawIndexedIndirectArgs>; LISTS],
     /// Where each list lies in `Terrain::indirect`, in bytes.
-    offsets: [u64; LAYERS],
+    offsets: [u64; LISTS],
 }
 
 /// Of the last frame that was drawn.
@@ -147,6 +165,7 @@ pub struct TerrainStats {
     /// Set while walks are few and far between because the last one found little: what it left
     /// out. Frames without a walk leave out nothing.
     pub resting: Option<usize>,
+    /// Those of blended faces included, as in `drawn_quads`.
     pub draws: usize,
     /// Quads in those draws.
     pub drawn_quads: u64,
@@ -195,6 +214,7 @@ impl Terrain {
         Ok(Self {
             store: Store::new(page_quads),
             pipelines: pipelines(setup, &group_layout),
+            shared: Arc::new(Mutex::new(Shared::new(can_multi_draw))),
             group_layout,
             indices: init(
                 "terrain indices",
@@ -234,6 +254,12 @@ impl Terrain {
         })
     }
 
+    /// The pass that draws what is blended. Add it to the same renderer, once.
+    pub fn translucent(&self, setup: &PassSetup<'_>) -> Translucent {
+        let shared = Arc::clone(&self.shared);
+        Translucent::new(setup, shared, blended_pipeline(setup, &self.group_layout))
+    }
+
     /// Shows a section with these quads from one of the next frames on. Until then it stays as
     /// it was, and so do its [links](SectionMesh::links). Replaces an earlier mesh. An empty one
     /// is the same as [`Self::set_links`].
@@ -251,7 +277,9 @@ impl Terrain {
     /// Stops showing a section that has no quads, and takes note of which of its faces see each
     /// other, which matters for what lies behind it: air is open, rock is not.
     pub fn set_links(&mut self, pos: SectionPos, links: FaceLinks) {
-        self.store.remove(pos);
+        if let Some(slot) = self.store.remove(pos) {
+            lock(&self.shared).set(slot, &[]);
+        }
         self.graph.set(pos, links);
     }
 
@@ -294,6 +322,7 @@ impl Terrain {
     /// Whether to send all draws in one call, where the device can. The picture is the same.
     pub fn set_multi_draw(&mut self, on: bool) {
         self.multi_draw = on && self.can_multi_draw;
+        lock(&self.shared).multi_draw = self.multi_draw;
     }
 
     pub fn stats(&self) -> TerrainStats {
@@ -357,8 +386,11 @@ impl Terrain {
             upload_budget,
             stats,
             graph,
+            shared,
             ..
         } = self;
+        let mut shared = lock(shared);
+        let shared = &mut *shared;
         let device = &ctx.gpu.device;
         let encoder = &mut *ctx.encoder;
         let group = |quads: &wgpu::Buffer, origins: &wgpu::Buffer| {
@@ -389,7 +421,8 @@ impl Terrain {
                 ],
             })
         };
-        store.transfer(*upload_budget, |transfer| {
+        let mut new_groups = false;
+        let bytes = store.transfer(*upload_budget, |transfer| {
             let Transfer {
                 pos,
                 slot,
@@ -397,9 +430,11 @@ impl Terrain {
                 page_quads,
                 first,
                 quads,
+                blended,
                 links,
             } = transfer;
             graph.set(pos, links);
+            shared.set(slot, blended);
             // The store fills its pages in order, so at most one is new.
             if page as usize == pages.len() {
                 let size = u64::from(page_quads) * layout::STRIDE as u64;
@@ -410,11 +445,12 @@ impl Terrain {
                     mapped_at_creation: false,
                 });
                 stats.buffer_bytes += size;
+                new_groups = true;
                 pages.push(Page {
                     group: group(&buffer, origins),
                     quads: buffer,
                     draws: Default::default(),
-                    offsets: [0; LAYERS],
+                    offsets: [0; LISTS],
                 });
             }
             let at = u64::from(slot) * ORIGIN_BYTES;
@@ -422,6 +458,7 @@ impl Terrain {
                 let larger = origin_buffer(device, 2 * slot);
                 encoder.copy_buffer_to_buffer(origins, 0, &larger, 0, origins.size());
                 *origins = larger;
+                new_groups = true;
                 for page in pages.iter_mut() {
                     page.group = group(&page.quads, origins);
                 }
@@ -432,10 +469,14 @@ impl Terrain {
             let at = u64::from(first) * layout::STRIDE as u64;
             let page = &pages[page as usize];
             write(belt, encoder, &page.quads, at, bytemuck::cast_slice(quads));
-        })
+        });
+        if new_groups {
+            shared.pages = pages.iter().map(|page| page.group.clone()).collect();
+        }
+        bytes
     }
 
-    /// Finds out what to draw in this frame, for each page and layer.
+    /// Finds out what to draw in this frame, for each page and list.
     fn list_draws(&mut self, eye: DVec3, frustum: &Frustum) {
         let sections = self.store.positions();
         let eye_section = BlockPos::containing(eye).section();
@@ -469,39 +510,51 @@ impl Terrain {
             page.draws.iter_mut().for_each(Vec::clear);
         }
         let mut drawn_quads = 0;
-        let mut list = |entry: u64, layers: Range<usize>| {
+        let mut blended_draws = 0;
+        let mut shared = lock(&self.shared);
+        shared.clear_visible();
+        // Near things first, to hide what is behind them, but within a page only.
+        for &entry in &self.order {
             let index = entry as u32 as usize;
-            let facing = cull::facing(eye, sections[index]);
+            let pos = sections[index];
+            let facing = cull::facing(eye, pos);
             let placed = self.store.placed(index);
             let page = &mut self.pages[placed.page as usize];
-            for layer in layers {
-                let before = match layer {
-                    0 => 0,
-                    _ => placed.ends[layer - 1][cull::ORDER.len() - 1],
-                };
-                cull::runs(before, &placed.ends[layer], facing, |run| {
-                    drawn_quads += u64::from(run.end - run.start);
-                    for start in run.clone().step_by(DRAW_QUADS as usize) {
-                        page.draws[layer].push(DrawIndexedIndirectArgs {
-                            index_count: (run.end - start).min(DRAW_QUADS) * 6,
-                            instance_count: 1,
-                            first_index: 0,
-                            // Fits: a page has far fewer than 2^29 quads.
-                            base_vertex: ((placed.first + start) * 4) as i32,
-                            first_instance: placed.slot,
-                        });
-                    }
+            // From the start of the page, in quads of the size that the list has.
+            let mut push = |list: usize, first: u32, count: u32| {
+                drawn_quads += u64::from(count);
+                for start in (0..count).step_by(DRAW_QUADS as usize) {
+                    page.draws[list].push(DrawIndexedIndirectArgs {
+                        index_count: (count - start).min(DRAW_QUADS) * 6,
+                        instance_count: 1,
+                        first_index: 0,
+                        // Fits: a page has far fewer than 2^29 quads.
+                        base_vertex: ((first + start) * 4) as i32,
+                        first_instance: placed.slot,
+                    });
+                }
+            };
+            let parts = &placed.parts;
+            let mut before = 0;
+            for (layer, ends) in parts.ends.iter().enumerate() {
+                cull::runs(before, ends, facing, |run| {
+                    push(layer, placed.first + run.start, run.end - run.start);
+                });
+                before = ends[cull::ORDER.len() - 1];
+            }
+            push(LAYERS, placed.first_model(), parts.models);
+            if parts.blended > 0 {
+                drawn_quads += u64::from(parts.blended);
+                blended_draws += 1;
+                shared.push_visible(Visible {
+                    pos,
+                    slot: placed.slot,
+                    page: placed.page,
+                    first: placed.first_blended(),
                 });
             }
-        };
-        // Near things first, to hide what is behind them, but blended ones on top of that. Both
-        // hold within a page only, which costs time for the former and order for the latter.
-        for &entry in &self.order {
-            list(entry, 0..LAYERS - 1);
         }
-        for &entry in self.order.iter().rev() {
-            list(entry, LAYERS - 1..LAYERS);
-        }
+        drop(shared);
 
         let draws = self.pages.iter().flat_map(|page| &page.draws);
         self.stats = TerrainStats {
@@ -513,7 +566,7 @@ impl Terrain {
             culling: self.view,
             walked,
             resting: self.rest.found_little(),
-            draws: draws.map(Vec::len).sum(),
+            draws: draws.map(Vec::len).sum::<usize>() + blended_draws,
             drawn_quads,
             ..self.stats
         };
@@ -521,6 +574,7 @@ impl Terrain {
 
     /// Puts the arguments of all draws in a buffer for [`Self::submit`].
     fn write_draws(&mut self, ctx: &mut Prepare<'_>) {
+        // A little more than needed, as blended ones are counted.
         let bytes = self.stats.draws as u64 * DRAW_BYTES;
         if bytes > self.indirect.size() {
             let draws = self.stats.draws.next_power_of_two() as u64;
@@ -537,7 +591,7 @@ impl Terrain {
         }
     }
 
-    /// Records the draws of one layer from one page, whose bind group and pipeline are set.
+    /// Records the draws of one list from one page, whose bind group and pipeline are set.
     fn submit(&self, render_pass: &mut wgpu::RenderPass<'static>, page: &Page, layer: usize) {
         let draws = &page.draws[layer];
         if self.multi_draw {
@@ -556,7 +610,7 @@ impl Terrain {
 }
 
 /// Copies `bytes` to `buffer` before the frame is drawn.
-fn write(
+pub(crate) fn write(
     belt: &mut StagingBelt,
     encoder: &mut wgpu::CommandEncoder,
     buffer: &wgpu::Buffer,
@@ -622,59 +676,113 @@ fn group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
+/// All shaders for quads.
+fn shader(setup: &PassSetup<'_>) -> wgpu::ShaderModule {
+    setup.shader(
+        "terrain",
+        &[
+            &layout_wgsl(),
+            TERRAIN_WGSL,
+            &model_layout_wgsl(),
+            MODEL_WGSL,
+        ]
+        .concat(),
+    )
+}
+
+/// How a pipeline for quads differs from the others.
+struct Kind {
+    vertex: &'static str,
+    fragment: &'static str,
+    /// Whether the vertex shader leaves out what faces away, and not the GPU.
+    double_sided: bool,
+    blended: bool,
+}
+
+/// For the lists of draws, in their order.
 fn pipelines(
     setup: &PassSetup<'_>,
     group_layout: &wgpu::BindGroupLayout,
-) -> [wgpu::RenderPipeline; LAYERS] {
+) -> [wgpu::RenderPipeline; LISTS] {
+    let shader = shader(setup);
+    [
+        ("vs_main", "fs_opaque", false),
+        ("vs_main", "fs_cutout", false),
+        ("vs_model", "fs_model", true),
+    ]
+    .map(|(vertex, fragment, double_sided)| {
+        let kind = Kind {
+            vertex,
+            fragment,
+            double_sided,
+            blended: false,
+        };
+        pipeline(setup, group_layout, &shader, &kind)
+    })
+}
+
+fn blended_pipeline(
+    setup: &PassSetup<'_>,
+    group_layout: &wgpu::BindGroupLayout,
+) -> wgpu::RenderPipeline {
+    let kind = Kind {
+        vertex: "vs_model",
+        fragment: "fs_blended",
+        double_sided: true,
+        blended: true,
+    };
+    pipeline(setup, group_layout, &shader(setup), &kind)
+}
+
+fn pipeline(
+    setup: &PassSetup<'_>,
+    group_layout: &wgpu::BindGroupLayout,
+    shader: &wgpu::ShaderModule,
+    kind: &Kind,
+) -> wgpu::RenderPipeline {
     let device = &setup.gpu.device;
-    let shader = setup.shader("terrain", &[&layout_wgsl(), TERRAIN_WGSL].concat());
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("terrain"),
         bind_group_layouts: &[Some(setup.frame_layout), Some(group_layout)],
         immediate_size: 0,
     });
-    let opaque = wgpu::ColorTargetState::from(setup.color_format);
-    let blended = wgpu::ColorTargetState {
-        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-        ..opaque.clone()
+    // Blended twice where they overlap, quads would leave lines. This much only closes the gaps
+    // that rounding to a 256th of a pixel leaves.
+    let constants: &[(&str, f64)] = if kind.blended {
+        &[("OVERLAP", 0.00002)]
+    } else {
+        &[]
     };
-    // Where blended quads overlap, a line would show.
-    let layers: [(_, _, &[(&str, f64)]); LAYERS] = [
-        ("fs_opaque", opaque.clone(), &[]),
-        ("fs_cutout", opaque, &[]),
-        ("fs_translucent", blended, &[("OVERLAP", 0.0)]),
-    ];
-    layers.map(|(fragment, target, constants)| {
-        let compilation_options = wgpu::PipelineCompilationOptions {
-            constants,
+    let compilation_options = wgpu::PipelineCompilationOptions {
+        constants,
+        ..Default::default()
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(kind.fragment),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some(kind.vertex),
+            compilation_options: compilation_options.clone(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState {
+            cull_mode: (!kind.double_sided).then_some(wgpu::Face::Back),
             ..Default::default()
-        };
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(fragment),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: compilation_options.clone(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState {
-                cull_mode: Some(wgpu::Face::Back),
-                ..Default::default()
-            },
-            // Blended quads write depth too, until PR-205 sorts them: the sky, drawn later,
-            // would otherwise cover water that has nothing behind it.
-            depth_stencil: Some(depth_test(true)),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some(fragment),
-                compilation_options,
-                targets: &[Some(target)],
-            }),
-            multiview_mask: None,
-            cache: None,
-        })
+        },
+        depth_stencil: Some(depth_test(!kind.blended)),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(kind.fragment),
+            compilation_options,
+            targets: &[Some(wgpu::ColorTargetState {
+                blend: kind.blended.then_some(wgpu::BlendState::ALPHA_BLENDING),
+                ..setup.color_format.into()
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
     })
 }
 
@@ -711,5 +819,25 @@ fn layout_wgsl() -> String {
     let corners = layout::CORNERS.map(|[u, v]| format!("vec2<f32>({u}.0, {v}.0)"));
     let corners = corners.join(", ");
     source += &format!("const CORNERS = array<vec2<f32>, 4>({corners});\n");
+    source
+}
+
+/// The same for [`model_layout`], and what fluids look like.
+fn model_layout_wgsl() -> String {
+    macro_rules! numbers {
+        ($($name:ident)*) => {
+            [$((stringify!($name), model_layout::$name)),*]
+        };
+    }
+    let mut source = String::new();
+    for (name, value) in numbers!(
+        PLACE_BITS MODEL_AO_SHIFT MODEL_LIGHT_SHIFT MODEL_SIDE_SHIFT MODEL_TINT_SHIFT
+        CUTOUT_SHIFT DOUBLE_SHIFT FLUID_SHIFT NO_SIDE
+    ) {
+        source += &format!("const {name}: u32 = {value}u;\n");
+    }
+    let [r, g, b] = FLUID_DEEP.to_array();
+    source += &format!("const FLUID_DENSITY: f32 = {FLUID_DENSITY:?};\n");
+    source += &format!("const FLUID_DEEP = vec3<f32>({r:?}, {g:?}, {b:?});\n");
     source
 }

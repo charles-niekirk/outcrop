@@ -58,7 +58,9 @@ pub fn mesh_of(
 pub fn renderer(gpu: &Gpu, content: &Content, size: (u32, u32)) -> Renderer {
     let mut renderer = Renderer::new(gpu, Offscreen::FORMAT, size);
     let terrain = Terrain::new(&renderer.setup(), content, &packs()).expect("textures load");
+    let translucent = terrain.translucent(&renderer.setup());
     renderer.add(terrain);
+    renderer.add(translucent);
     renderer
 }
 

@@ -4,7 +4,7 @@ use std::ops::Range;
 ///
 /// The low end fills first, so a world that shrinks leaves the free space in one piece.
 #[derive(Debug)]
-pub(super) struct Ranges {
+pub(crate) struct Ranges {
     len: u32,
     /// Sorted. None is empty and no two touch.
     free: Vec<Range<u32>>,
@@ -36,6 +36,18 @@ impl Ranges {
             self.free.remove(i);
         }
         Some(start)
+    }
+
+    /// The same, but makes the buffer longer if there is no room, at least twice as long.
+    pub fn allocate_or_grow(&mut self, count: u32) -> u32 {
+        loop {
+            if let Some(start) = self.allocate(count) {
+                return start;
+            }
+            let more = self.len.max(count);
+            self.len += more;
+            self.free(self.len - more, more);
+        }
     }
 
     /// Gives back what [`Self::allocate`] returned.
@@ -102,6 +114,18 @@ mod tests {
             }
             prop_assert_eq!(ranges.allocate(LEN), Some(0), "all in one piece again");
         }
+    }
+
+    #[test]
+    fn growing_keeps_what_is_taken() {
+        let mut ranges = Ranges::new(10);
+        assert_eq!(ranges.allocate_or_grow(6), 0);
+        assert_eq!(ranges.allocate_or_grow(6), 6);
+        assert_eq!(ranges.len(), 20);
+        assert_eq!(ranges.allocate_or_grow(100), 12);
+        assert!(ranges.len() >= 112);
+        ranges.free(0, 6);
+        assert_eq!(ranges.allocate_or_grow(6), 0);
     }
 
     #[test]

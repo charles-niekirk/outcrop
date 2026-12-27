@@ -142,7 +142,7 @@ fn sides_that_touch_are_left_out() {
     let quads = fields(&mesh.models);
     assert_eq!(quads.iter().filter(|q| q.double_sided).count(), 2);
     assert_eq!(quads.len(), 2 + 5 + 6);
-    assert!(quads.iter().all(|q| q.cutout));
+    assert!(quads.iter().all(|q| q.cutout == q.double_sided));
 }
 
 #[test]

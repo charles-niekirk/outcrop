@@ -147,7 +147,9 @@ impl Game {
         let mut renderer = Renderer::new(gpu, format, size);
         let mut terrain = Terrain::new(&renderer.setup(), &content, &packs)?;
         terrain.set_upload_budget(UPLOAD_BUDGET);
+        let translucent = terrain.translucent(&renderer.setup());
         renderer.add(terrain);
+        renderer.add(translucent);
 
         let jobs = Arc::new(JobPool::new(JobPool::default_threads())?);
         let config = ServerConfig {
@@ -232,6 +234,7 @@ impl Game {
         let meshed = Instant::now();
         let mut input = FrameInput {
             fog: self.fog,
+            fluid: self.client.world.fluid_around(&camera),
             ..FrameInput::new(camera)
         };
         if self.overlay.visible {

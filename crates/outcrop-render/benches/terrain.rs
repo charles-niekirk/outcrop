@@ -1,11 +1,13 @@
 //! What terrain costs per frame on the CPU and the GPU.
 //!
 //! ```text
-//! cargo bench -p outcrop-render --bench terrain -- [--scene synthetic|world] [--draws multi|single]
+//! cargo bench -p outcrop-render --bench terrain -- [--scene synthetic|world|ocean] [--draws multi|single]
 //! ```
 //!
 //! `synthetic` has 5,000 visible sections with 10 million quads, and as many sections behind the
-//! camera. `world` is generated terrain at a view radius of 16 sections.
+//! camera. `world` is generated terrain at a view radius of 16 sections. `ocean` is water as far as
+//! one sees, with a tower of glass or ice in every fourth section, and the camera flies over it, so
+//! that blended faces have to be sorted again and again.
 
 #[path = "../tests/common/mod.rs"]
 mod common;
@@ -25,7 +27,10 @@ use glam::DVec3;
 use outcrop_content::Content;
 use outcrop_mesh::{Neighbourhood, Scratch, SectionMesh, mesh_section};
 use outcrop_protocol::ColumnGenerator as _;
-use outcrop_render::{Camera, Fog, FrameInput, Gpu, Offscreen, Renderer, TerrainStats, wgpu};
+use outcrop_render::{
+    Camera, Fog, FrameInput, Gpu, Offscreen, Renderer, TerrainStats, Translucent, TranslucentStats,
+    wgpu,
+};
 use outcrop_types::{
     BlockPos, BlockState, ColumnPos, LocalPos, MIN_SECTION_Y, SECTIONS_PER_COLUMN, SectionPos,
 };
@@ -38,7 +43,7 @@ const RADIUS: i32 = 16;
 
 #[derive(Debug, Parser)]
 struct Args {
-    /// Both unless given.
+    /// All unless given.
     #[arg(long)]
     scene: Option<Scene>,
     /// Both unless given.
@@ -59,6 +64,7 @@ struct Args {
 enum Scene {
     Synthetic,
     World,
+    Ocean,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, ValueEnum)]
@@ -74,13 +80,14 @@ fn main() {
     let gpu = Gpu::headless().expect("a graphics adapter");
     println!("{}, {}×{}", gpu.describe(), SIZE.0, SIZE.1);
     let content = base_content();
-    for scene in [Scene::Synthetic, Scene::World] {
+    for scene in [Scene::Synthetic, Scene::World, Scene::Ocean] {
         if args.scene.is_some_and(|only| only != scene) {
             continue;
         }
         let (camera, meshes) = match scene {
             Scene::Synthetic => synthetic(&content),
             Scene::World => world(&content),
+            Scene::Ocean => ocean(&content),
         };
         println!("\n{scene:?}");
         let mut renderer = common::renderer(&gpu, &content, SIZE);
@@ -100,7 +107,17 @@ fn main() {
                 continue;
             }
             terrain(&mut renderer).set_multi_draw(draws == Draws::Multi);
-            measure(&gpu, &mut renderer, &target, &frame, draws, args.frames);
+            // 40 blocks a second at 60 frames a second.
+            let step = if scene == Scene::Ocean { 0.67 } else { 0.0 };
+            measure(
+                &gpu,
+                &mut renderer,
+                &target,
+                &frame,
+                draws,
+                args.frames,
+                step,
+            );
         }
         if let Some(folder) = &args.screenshots {
             let image = target.read(&gpu).expect("read back");
@@ -148,15 +165,27 @@ fn measure(
     frame: &FrameInput<'_>,
     draws: Draws,
     frames: usize,
+    step: f64,
 ) {
     renderer.set_gpu_timing(true);
-    let [mut prepare, mut render, mut on_gpu] = [vec![], vec![], vec![]];
+    let [mut prepare, mut blended, mut render, mut on_gpu] = [vec![], vec![], vec![], vec![]];
+    let mut frame = frame.clone();
+    let (mut sorted, mut waiting) = (0, 0);
     for i in 0..frames + 20 {
-        let stats = renderer.render(target.view(), frame);
+        frame.camera.position += DVec3::new(0.3, 0.02, -1.0) * step;
+        let stats = renderer.render(target.view(), &frame);
         // One frame at a time, so that the CPU's time holds no waiting.
         wait(gpu);
         if i >= 20 {
-            prepare.extend(stats.passes.iter().map(|pass| pass.cpu));
+            prepare.push(stats.passes.iter().map(|pass| pass.cpu).sum());
+            let translucent = stats
+                .passes
+                .iter()
+                .filter(|pass| pass.name == "translucent");
+            blended.extend(translucent.map(|pass| pass.cpu));
+            let pass: &mut Translucent = renderer.pass_mut().expect("was added");
+            sorted += pass.stats().sorted;
+            waiting = waiting.max(pass.stats().waiting);
             render.push(stats.cpu);
             on_gpu.extend(stats.gpu);
         }
@@ -176,8 +205,18 @@ fn measure(
         buffer_bytes >> 20
     );
     println!("    CPU, cull and call wgpu    {}", spread(prepare));
+    println!("    CPU, sorted and drew blended {}", spread(blended));
     println!("    CPU, whole render call     {}", spread(render));
     println!("    GPU                        {}", spread(on_gpu));
+    let pass: &mut Translucent = renderer.pass_mut().expect("was added");
+    let TranslucentStats {
+        sections, faces, ..
+    } = pass.stats();
+    println!(
+        "    {faces} blended faces in {sections} sections, {:.1} sections sorted a frame, at most \
+         {waiting} left waiting",
+        sorted as f64 / frames as f64
+    );
 }
 
 fn spread(mut times: Vec<Duration>) -> String {
@@ -245,6 +284,38 @@ fn synthetic(content: &Content) -> Loaded {
     let hidden = hidden.into_iter().take(VISIBLE_SECTIONS);
     meshes.extend(hidden.map(|pos| (pos, small.clone())));
     (camera, meshes)
+}
+
+/// Open water, 20 deep, with towers of panes.
+fn ocean(content: &Content) -> Loaded {
+    let registry = &content.blocks;
+    let [water, sand, glass, ice] =
+        ["water", "sand", "glass", "ice"].map(|name| state(registry, name));
+    let voxel = |at: BlockPos| {
+        let (x, z) = (at.x.rem_euclid(64), at.z.rem_euclid(64));
+        let pane = if at.x.div_euclid(64) % 2 == 0 {
+            glass
+        } else {
+            ice
+        };
+        let tower = (4..12).contains(&x) && (4..12).contains(&z) && (x % 4 == 0 || z % 3 == 0);
+        let block = match at.y {
+            ..=-21 => sand,
+            -6..14 if tower => pane,
+            ..0 => water,
+            _ => BlockState::AIR,
+        };
+        (block, Light::FULL_SKY)
+    };
+    let reach = RADIUS + 4;
+    let positions: Vec<_> = (-reach..=reach)
+        .flat_map(|x| (-reach..=reach).flat_map(move |z| [(x, -1, z), (x, 0, z)]))
+        .map(|(x, y, z)| SectionPos::new(x, y, z))
+        .collect();
+    let meshes = parallel(&positions, |&pos| (pos, mesh_of(registry, pos, voxel)));
+    let meshes = meshes.into_iter().filter(|(_, mesh)| !mesh.is_empty());
+    let camera = common::camera(DVec3::new(9.3, 7.4, 70.0), 17.0, -8.0, SIZE);
+    (camera, meshes.collect())
 }
 
 /// Runs `make` for all of `items` on several threads.

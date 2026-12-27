@@ -89,7 +89,10 @@ fn renderer(gpu: &Gpu, page_quads: u32, origins: u32) -> Renderer {
     let content = Content::load(std::slice::from_ref(&pack)).unwrap();
     let mut renderer = Renderer::new(gpu, Offscreen::FORMAT, SIZE);
     let terrain = Terrain::with_sizes(&renderer.setup(), &content, &[pack], page_quads, origins);
-    renderer.add(terrain.unwrap());
+    let terrain = terrain.unwrap();
+    let translucent = terrain.translucent(&renderer.setup());
+    renderer.add(terrain);
+    renderer.add(translucent);
     renderer
 }
 

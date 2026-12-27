@@ -10,7 +10,7 @@ use std::time::Duration;
 use common::{Screen, camera, content, expected, settle, solid, square, terrain};
 use glam::DVec3;
 use outcrop_client::ClientWorld;
-use outcrop_content::Content;
+use outcrop_content::{Content, Shape, Tint};
 use outcrop_jobs::{JobCounts, JobPool};
 use outcrop_mesh::{FaceLinks, connectivity};
 use outcrop_types::{
@@ -263,6 +263,40 @@ fn waiting_gives_the_meshes_in_the_order_they_were_asked_for() {
 }
 
 /// The pool may be busy with something else for long.
+/// A lake under the open sky, and one under a roof, both 20 deep with their top block at 60.
+#[test]
+fn the_fluid_around_the_eye_ends_at_its_surface_and_is_as_bright_as_there() {
+    let content = &*CONTENT;
+    let is_fluid = |state: &BlockState| content.blocks.props(*state).shape == Shape::Fluid;
+    let mut states = (0..content.blocks.len()).map(|i| BlockState(i as u16));
+    let water = states.find(is_fluid).expect("in the base pack");
+    let mut world = ClientWorld::new(Arc::clone(content), Arc::clone(&JOBS));
+    for (x, sky) in [(0, 15), (1, 0)] {
+        let mut column = Column::empty(ColumnPos::new(x, 0));
+        for (bx, bz) in (0..32).flat_map(|bx| (0..32).map(move |bz| (bx, bz))) {
+            for y in 41..=60 {
+                column.set(BlockPos::new(32 * x + bx, y, bz), water);
+            }
+        }
+        column.light = std::array::from_fn(|_| Arc::new(LightSection::uniform(Light::new(sky, 3))));
+        world.load(Arc::new(column));
+    }
+    let at = |x: f64, y: f64| world.fluid_around(&camera(DVec3::new(x, y, 16.0)));
+
+    let top = at(16.0, 60.5).expect("in the lake");
+    assert_eq!(top.surface, 60.875);
+    assert_eq!(top.tint, Tint::Water);
+    assert!((top.sky - 1.0).abs() < 1e-6 && (top.block - 0.2).abs() < 1e-6);
+    // The same surface from the bottom, and from so little above it that the picture dips in.
+    assert_eq!(at(16.0, 41.2).expect("in the lake").surface, 60.875);
+    assert_eq!(at(16.0, 60.9).expect("just above").surface, 60.875);
+    assert_eq!(at(16.0, 61.2), None);
+    assert_eq!(at(16.0, 40.5), None);
+    // Dark under the roof, and nothing where no world is known.
+    assert_eq!(at(48.0, 50.0).expect("in the other").sky, 0.0);
+    assert_eq!(at(-16.0, 50.0), None);
+}
+
 #[test]
 fn unloading_and_leaving_take_back_jobs() {
     let content = content();

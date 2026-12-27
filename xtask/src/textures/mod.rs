@@ -26,10 +26,12 @@ mod noise;
 mod ore;
 mod palette;
 mod placeholder;
+mod plants;
 mod rock;
 mod sand;
 mod sheet;
 mod soil;
+mod torch;
 mod water;
 mod wood;
 
@@ -55,9 +57,11 @@ const PAINTERS: &[(&str, Painter)] = &[
     ("block/coal_ore", ore::coal),
     ("block/cobble", rock::cobble),
     ("block/dirt", soil::dirt),
+    ("block/emberbell", plants::emberbell),
     ("block/glass", glass::glass),
     ("block/grass_block_side", soil::grass_side),
     ("block/grass_block_top", soil::grass_top),
+    ("block/grass_tuft", plants::grass_tuft),
     ("block/gravel", soil::gravel),
     ("block/ice", frozen::ice),
     ("block/iron_ore", ore::iron),
@@ -69,6 +73,7 @@ const PAINTERS: &[(&str, Painter)] = &[
     ("block/sandstone", sand::sandstone),
     ("block/snow_block", frozen::snow),
     ("block/stone", rock::stone),
+    ("block/torch", torch::torch),
     ("block/unknown", placeholder::unknown),
     ("block/water", water::water),
 ];

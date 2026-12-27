@@ -5,8 +5,8 @@ use std::sync::Arc;
 use glam::DVec3;
 use outcrop_content::{Content, Shape};
 use outcrop_jobs::{JobId, JobPool};
-use outcrop_mesh::{FaceLinks, Neighbourhood, connectivity};
-use outcrop_render::Camera;
+use outcrop_mesh::{FaceLinks, Neighbourhood, connectivity, fluid_surface};
+use outcrop_render::{Camera, FluidView};
 use outcrop_types::{
     BlockPos, BlockState, ColumnPos, Direction, LocalPos, MAX_Y, MIN_Y, SECTION_SIZE,
     SECTIONS_PER_COLUMN, SectionPos,
@@ -20,6 +20,9 @@ use crate::meshing::{Answer, Mesher};
 /// How much further away a section seems that the camera does not see, as a factor of the squared
 /// distance. Those next to the player still come before those on the horizon.
 const OUT_OF_VIEW: i64 = 4;
+
+/// How soon the light in open water gets weaker, per block below the surface.
+const SKY_LOST: f64 = 0.03;
 
 /// The columns that the server sent, and their meshes on the way to the screen.
 ///
@@ -137,11 +140,9 @@ impl ClientWorld {
     /// which the drawn world has holes: below the world, or where it is not drawn yet. See
     /// [`Terrain::set_eye_in_rock`](outcrop_render::Terrain::set_eye_in_rock).
     pub fn eye_in_rock(&self, camera: &Camera) -> bool {
-        // The near plane reaches this far from the eye. A block that pokes through it would let
-        // the eye see into rock, so it counts as one the eye is in.
-        let tan = f64::from(camera.fov_y / 2.0).tan();
-        let aspect = f64::from(camera.aspect);
-        let reach = f64::from(Camera::NEAR) * (1.0 + tan * tan * (1.0 + aspect * aspect)).sqrt();
+        // A block that pokes through the near plane would let the eye see into rock, so it counts
+        // as one the eye is in.
+        let reach = near_reach(camera);
         let [low, high] = [-reach, reach].map(|by| BlockPos::containing(camera.position + by));
         (low.y..=high.y).any(|y| {
             (low.z..=high.z).any(|z| {
@@ -157,6 +158,47 @@ impl ClientWorld {
                     y < MAX_Y && self.content.blocks.props(slot.column.get(pos)).occludes
                 })
             })
+        })
+    }
+
+    /// The fluid that the camera is in, or so close above that its near edge dips in.
+    pub fn fluid_around(&self, camera: &Camera) -> Option<FluidView> {
+        let eye = camera.position;
+        let blocks = &self.content.blocks;
+        let surface = fluid_surface(blocks, eye, near_reach(camera), |pos| self.block(pos))?;
+        // Light is that of the middle of a block, and changes evenly in between.
+        let first = eye - 0.5;
+        let corner = BlockPos::containing(first);
+        let part = first - first.floor();
+        let (mut sky, mut block, mut total) = (0.0, 0.0, 0.0);
+        for i in 0..8 {
+            let [x, y, z] = [i & 1, i >> 1 & 1, i >> 2];
+            let pos = BlockPos::new(corner.x + x, corner.y + y, corner.z + z);
+            let known = self.column(pos.column()).filter(|column| {
+                (MIN_Y..MAX_Y).contains(&pos.y) && !blocks.props(column.get(pos)).occludes
+            });
+            // Rock is dark inside, but does not darken what is in front of it.
+            let Some(light) = known.map(|column| column.light(pos)) else {
+                continue;
+            };
+            let share = |i: i32, part: f64| if i == 1 { part } else { 1.0 - part };
+            let weight = share(x, part.x) * share(y, part.y) * share(z, part.z);
+            sky += weight * f64::from(light.sky());
+            block += weight * f64::from(light.block());
+            total += weight;
+        }
+        let level = |sum: f64| if total > 0.0 { sum / total / 15.0 } else { 0.0 };
+        // Light for blocks ends 15 of them below the surface. The fluid itself still glows with
+        // what comes in from above, or the open sea would be black.
+        let over = BlockPos::containing(DVec3::new(eye.x, surface.height + 0.5, eye.z));
+        let above = self.column(over.column()).filter(|_| over.y < MAX_Y);
+        let above = above.map_or(0.0, |column| f64::from(column.light(over).sky()) / 15.0);
+        let down = (surface.height - eye.y).max(0.0);
+        Some(FluidView {
+            surface: surface.height,
+            tint: blocks.props(surface.state).tint,
+            sky: level(sky).max(above / (1.0 + SKY_LOST * down)) as f32,
+            block: level(block) as f32,
         })
     }
 
@@ -437,6 +479,13 @@ impl Drop for ClientWorld {
             }
         }
     }
+}
+
+/// How far the corners of the near plane are from the eye.
+fn near_reach(camera: &Camera) -> f64 {
+    let tan = f64::from(camera.fov_y / 2.0).tan();
+    let aspect = f64::from(camera.aspect);
+    f64::from(Camera::NEAR) * (1.0 + tan * tan * (1.0 + aspect * aspect)).sqrt()
 }
 
 /// The 8 columns around one.

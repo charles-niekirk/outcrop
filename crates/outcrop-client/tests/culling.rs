@@ -225,7 +225,9 @@ impl Stage {
         let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/base");
         let mut renderer = Renderer::new(&gpu, Offscreen::FORMAT, SIZE);
         let added = Terrain::new(&renderer.setup(), content, &[pack]).expect("textures load");
+        let translucent = added.translucent(&renderer.setup());
         renderer.add(added);
+        renderer.add(translucent);
         let target = Offscreen::new(&gpu, SIZE.0, SIZE.1);
         Self {
             gpu,

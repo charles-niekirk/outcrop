@@ -132,7 +132,8 @@ pub(super) fn torch(
                 texture: props.textures[side.index()],
                 tint: props.tint as u8,
                 side: Some(side),
-                cutout: props.render == RenderLayer::Cutout,
+                // The boxes have no holes, and must not get any where the texture shrinks.
+                cutout: false,
                 double_sided: false,
                 fluid: false,
             }));

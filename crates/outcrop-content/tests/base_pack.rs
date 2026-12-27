@@ -11,7 +11,7 @@ fn base() -> Arc<Content> {
     Content::load(&[pack]).expect("the base pack loads")
 }
 
-const BLOCKS: [&str; 21] = [
+const BLOCKS: [&str; 28] = [
     "air",
     "stone",
     "cobble",
@@ -33,6 +33,13 @@ const BLOCKS: [&str; 21] = [
     "coal_ore",
     "iron_ore",
     "unknown",
+    "planks_slab",
+    "planks_stairs",
+    "cobble_slab",
+    "cobble_stairs",
+    "torch",
+    "grass_tuft",
+    "emberbell",
 ];
 
 fn textures_of<'a>(content: &'a Content, state: &str) -> [&'a str; 6] {
@@ -50,8 +57,9 @@ fn holds_the_first_blocks() {
     for name in BLOCKS {
         assert!(content.blocks.state(name).is_some(), "{name}");
     }
-    // 20 blocks of one state and the log of three.
-    assert_eq!(content.blocks.len(), 23);
+    // 21 blocks of one state, the log of 3, two slabs of 2, two stairs of 8, 5 of the torch and 8
+    // levels of water.
+    assert_eq!(content.blocks.len(), 21 + 3 + 2 * 2 + 2 * 8 + 5 + 8);
     assert_eq!(content.blocks.state("air"), Some(BlockState::AIR));
 }
 
@@ -163,7 +171,7 @@ fn properties() {
     assert_eq!(water.render, RenderLayer::Translucent);
     assert_eq!(water.tint, Tint::Water);
     assert!(!water.occludes && !water.collision && water.replaceable);
-    assert_eq!(water.light_filter, 2);
+    assert_eq!(water.light_filter, 1);
 
     let leaves = props("leaves");
     assert_eq!(leaves.render, RenderLayer::Cutout);
@@ -193,9 +201,11 @@ fn textures() {
             "coal_ore",
             "cobble",
             "dirt",
+            "emberbell",
             "glass",
             "grass_block_side",
             "grass_block_top",
+            "grass_tuft",
             "gravel",
             "ice",
             "iron_ore",
@@ -207,6 +217,7 @@ fn textures() {
             "sandstone",
             "snow_block",
             "stone",
+            "torch",
             "unknown",
             "water",
         ]
@@ -248,6 +259,28 @@ fn log_textures_turn_with_the_axis() {
     }
 }
 
+/// What code asks for when it places or draws one of the new shapes.
+#[test]
+fn shapes_have_their_states() {
+    let content = base();
+    let props = |name: &str| *content.blocks.props(content.blocks.state(name).unwrap());
+    let stairs = props("planks_stairs[facing=west,half=top]");
+    assert_eq!((stairs.facing, stairs.upper), (Direction::West, true));
+    assert!(stairs.covers(Direction::West) && stairs.covers(Direction::Up));
+    assert!(!stairs.covers(Direction::East) && !stairs.occludes);
+    assert!(props("cobble_slab").covers(Direction::Down));
+    assert_eq!(props("torch").facing, Direction::Down);
+    assert_eq!(props("torch[mount=north]").facing, Direction::North);
+    assert_eq!(props("torch").light_emission, 14);
+    assert_eq!(props("water").level, 0);
+    assert_eq!(props("water[level=7]").level, 7);
+    for plant in ["grass_tuft", "emberbell"] {
+        assert_eq!(props(plant).shape, Shape::Cross);
+        assert_eq!(props(plant).light_filter, 0);
+        assert!(!props(plant).collision);
+    }
+}
+
 #[test]
 fn items_place_their_blocks() {
     let content = base();
@@ -264,5 +297,5 @@ fn items_place_their_blocks() {
         assert_eq!(props.places, content.blocks.state(name));
         assert_eq!(props.max_stack.get(), 64);
     }
-    assert_eq!(content.items.len(), 18);
+    assert_eq!(content.items.len(), 25);
 }

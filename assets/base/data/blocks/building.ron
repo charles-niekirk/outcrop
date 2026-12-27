@@ -1,5 +1,39 @@
 {
     "planks": (hardness: 2.5, material: Wood),
+    "planks_slab": (
+        shape: Slab,
+        properties: [Half],
+        textures: ["block/planks"],
+        hardness: 2.5,
+        material: Wood,
+    ),
+    "planks_stairs": (
+        shape: Stairs,
+        properties: [Facing, Half],
+        textures: ["block/planks"],
+        hardness: 2.5,
+        material: Wood,
+    ),
+    "cobble_slab": (
+        shape: Slab,
+        properties: [Half],
+        textures: ["block/cobble"],
+        hardness: 4.5,
+    ),
+    "cobble_stairs": (
+        shape: Stairs,
+        properties: [Facing, Half],
+        textures: ["block/cobble"],
+        hardness: 4.5,
+    ),
     "bricks": (hardness: 4.5),
     "glass": (render: Translucent, hardness: 0.4, material: Glass),
+    "torch": (
+        shape: Torch,
+        properties: [Mount],
+        render: Cutout,
+        light_emission: 14,
+        hardness: 0.0,
+        material: Wood,
+    ),
 }
