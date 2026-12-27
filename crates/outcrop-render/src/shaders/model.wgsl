@@ -130,13 +130,19 @@ const SHEEN: f32 = 0.18;
 // one colour alone when blending, so the water's own colour makes up for it.
 const RED_GONE: f32 = 1.2;
 
+// How much of what is behind a pixel hides. Fog lies in front of that too, so all fog hides all of
+// it: there may be nothing behind but the sky, which is brighter than the bottom of the sea.
+fn in_fog(alpha: f32, face: Varyings) -> f32 {
+    return mix(alpha, 1.0, fog_amount(face.relative));
+}
+
 @fragment
 fn fs_blended(in: ModelVaryings, @builtin(front_facing) outside: bool) -> @location(0) vec4<f32> {
     let face = as_face(in);
     let texel = block_texture(face);
     let tint = tints[in.surface.y].rgb;
     if field(in.flags, FLUID_SHIFT, 1u) == 0u {
-        return vec4<f32>(shaded(texel.rgb * tint, face), texel.a);
+        return vec4<f32>(shaded(texel.rgb * tint, face), in_fog(texel.a, face));
     }
 
     let waves = mix(1.0, texel.r / WAVE_MEAN, 0.45);
@@ -151,12 +157,12 @@ fn fs_blended(in: ModelVaryings, @builtin(front_facing) outside: bool) -> @locat
         // mirrors the deep.
         let window = smoothstep(0.45, 0.8, straight);
         let colour = mix(deep * 1.6, shallow, window * 0.7);
-        return vec4<f32>(shaded(colour * waves, face), mix(0.9, 0.3, window));
+        return vec4<f32>(shaded(colour * waves, face), in_fog(mix(0.9, 0.3, window), face));
     }
     // The way through the water to the ground, but not without end where one looks along it.
     let way = in.depth / max(straight, 0.35);
     let hidden = 1.0 - exp(-FLUID_DENSITY * way);
     let sheen = SHEEN + 0.22 * (1.0 - exp(-way / RED_GONE));
     let alpha = 1.0 - (1.0 - hidden) * (1.0 - sheen);
-    return vec4<f32>(shaded(mix(shallow, deep, hidden) * waves, face), alpha);
+    return vec4<f32>(shaded(mix(shallow, deep, hidden) * waves, face), in_fog(alpha, face));
 }

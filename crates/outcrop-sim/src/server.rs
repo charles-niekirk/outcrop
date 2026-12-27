@@ -8,7 +8,7 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, select, unbounded};
 use outcrop_content::Content;
 use outcrop_jobs::JobPool;
 use outcrop_protocol::{ClientTransport, ColumnGenerator, WorldStore};
-use outcrop_types::{BlockPos, Error, Result, TICKS_PER_SECOND};
+use outcrop_types::{BlockPos, Error, Result, TICKS_PER_SECOND, WorldTime};
 
 use crate::Sim;
 use crate::clock::{TickClock, TickStats};
@@ -29,6 +29,9 @@ pub struct ServerConfig {
     pub jobs: Arc<JobPool>,
     /// How [`ServerHandle::connect`] connects.
     pub transport: TransportKind,
+    /// What time a new world starts at; sunrise, unless said otherwise. A world that is there
+    /// already keeps its own.
+    pub new_world_time: WorldTime,
 }
 
 impl ServerConfig {
@@ -46,6 +49,7 @@ impl ServerConfig {
             store: None,
             jobs,
             transport: TransportKind::default(),
+            new_world_time: WorldTime::default(),
         }
     }
 }

@@ -888,7 +888,10 @@ mod tests {
             let mut player = Player::join(&mut first);
             settle(&mut first, &mut player);
             let spawn = DVec3::new(0.5, 64.0, 0.5);
-            assert_eq!(player.welcome, Some((spawn, 0.0, WorldTime(0))));
+            // Time passes while the player's data is read, which takes as long as it takes.
+            let (position, yaw, time) = player.welcome.expect("welcomed");
+            assert_eq!((position, yaw), (spawn, 0.0));
+            assert!(time <= first.time(), "{time:?}");
             set_block(&mut first, HERE, state("planks"));
             set_block(&mut first, THERE, state("log[axis=x]"));
             first.world_mut().resource_mut::<WorldInfo>().0.time = WorldTime(12_345);
@@ -898,11 +901,16 @@ mod tests {
             player.transport.send(ClientMsg::Goodbye).unwrap();
             drop(player);
             first.stop().unwrap();
+            // Stopping ticks once more.
+            let kept = WorldTime(12_346);
+            assert_eq!(open(dir.path()).load_meta().unwrap().unwrap().time, kept);
 
             let mut second = sim(transport, open(dir.path()));
             let mut player = Player::join(&mut second);
             settle(&mut second, &mut player);
-            assert_eq!(player.welcome, Some((position, 1.5, WorldTime(12_345))));
+            let (at, yaw, time) = player.welcome.expect("welcomed");
+            assert_eq!((at, yaw), (position, 1.5));
+            assert!((kept..=second.time()).contains(&time), "{time:?}");
             // The last move was one in the air.
             assert!(player.flying);
             assert_eq!(player.block(HERE), Some(state("planks")));

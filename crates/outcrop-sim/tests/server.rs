@@ -248,10 +248,21 @@ fn a_stored_world_is_opened_as_it_was() {
             panic!("no welcome");
         };
         assert_eq!(position, meta.spawn);
-        assert_eq!((time, game_mode), (meta.time, meta.game_mode));
+        // Time goes on from where the world was left, and the player joins a few ticks in.
+        assert!(meta.time < time && time <= sim.time(), "{time:?}");
+        assert_eq!(game_mode, meta.game_mode);
         assert!(client.columns.contains_key(&ColumnPos::new(10, 0)));
+        // Stopping ticks once more, and saves what has passed.
+        let end = WorldTime(sim.time().0 + 1);
         sim.stop().unwrap();
-        assert_eq!(log.lock().unwrap().meta.as_ref(), Some(&meta));
+        let saved = log.lock().unwrap().meta.clone().expect("saved");
+        assert_eq!(
+            saved,
+            WorldMeta {
+                time: end,
+                ..meta.clone()
+            }
+        );
     }
 }
 

@@ -4,6 +4,9 @@
 //
 // Places are those of the player's feet; the eyes are 1.62 above.
 [
+    // Noon, whatever the world's own time is.
+    SetTime(6000),
+
     // A bay north of the starting point, with a mountain behind it.
     Teleport(-20.0, 80.0, -245.0),
     Look(yaw: 35.0, pitch: -6.0),

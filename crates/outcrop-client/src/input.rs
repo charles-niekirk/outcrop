@@ -24,10 +24,12 @@ pub enum Action {
     Sneak,
     /// Between flying and walking.
     ToggleFlying,
+    /// Jumps to the next of sunrise, noon, sunset and midnight, while the overlay is visible.
+    NextTimeOfDay,
 }
 
 impl Action {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::MoveForward,
         Self::MoveBack,
         Self::MoveLeft,
@@ -42,6 +44,7 @@ impl Action {
         Self::Jump,
         Self::Sneak,
         Self::ToggleFlying,
+        Self::NextTimeOfDay,
     ];
 }
 
@@ -167,6 +170,7 @@ impl Default for Bindings {
             (K::F3, A::ToggleOverlay),
             (K::KeyO, A::ToggleOverlay),
             (K::KeyV, A::CullingView),
+            (K::KeyT, A::NextTimeOfDay),
         ];
         let mut buttons = vec![(Button::Mouse(MouseButton::Left), A::CaptureMouse)];
         buttons.extend(keys.map(|(key, action)| (Button::Key(key), action)));
