@@ -15,7 +15,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use glam::DVec3;
 use outcrop_client::{Action, ActionState, Axis};
 use outcrop_render::{Gpu, Offscreen, wgpu};
-use outcrop_types::{BlockPos, TICKS_PER_SECOND};
+use outcrop_types::{BlockPos, DAY_TICKS, TICKS_PER_SECOND, WorldTime};
 use serde::Deserialize;
 
 use crate::{
@@ -31,6 +31,11 @@ const REAL_FRAME: Duration = Duration::from_nanos(8_333_333);
 const STUCK: Duration = Duration::from_secs(60);
 /// More than this is a mistake in the script.
 const LONGEST: f64 = 3600.0;
+/// Where a new world starts in a script, unless it asks otherwise with [`Step::SetTime`], so
+/// that pictures are taken by daylight and by the same light every time.
+pub const NOON: WorldTime = WorldTime(DAY_TICKS / 4);
+/// The server may have ticked a few times before its answer is read.
+const TIME_SLACK: u64 = 100;
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub enum Step {
@@ -73,6 +78,9 @@ pub enum Step {
     /// Until everything within the view distance is on the screen.
     WaitLoaded,
     WaitTicks(u32),
+    /// Jumps to this time of the world in ticks: 0 is sunrise, 6000 noon, 12000 sunset and 18000
+    /// midnight, plus 24000 for each day, by which the moon changes. Time goes on from there.
+    SetTime(WorldTime),
     /// Waits like `WaitLoaded`, then saves the picture under this name, without `.png`.
     Screenshot(String),
     /// Fails the script unless this holds.
@@ -140,7 +148,12 @@ fn parse(text: &str) -> Result<Vec<Step>> {
                 seconds(*ticks) <= LONGEST,
                 "{step:?}: at most {LONGEST} seconds"
             ),
-            Step::Take(_) | Step::Break | Step::Place | Step::WaitLoaded | Step::Expect(_) => {}
+            Step::Take(_)
+            | Step::Break
+            | Step::Place
+            | Step::SetTime(_)
+            | Step::WaitLoaded
+            | Step::Expect(_) => {}
         }
     }
     Ok(steps)
@@ -176,6 +189,7 @@ pub struct Player<'a> {
 
 impl<'a> Player<'a> {
     pub fn new(gpu: &'a Gpu, size: (u32, u32), mut setup: Setup, pace: Pace) -> Result<Self> {
+        setup.start_time.get_or_insert(NOON);
         setup.timing = match pace {
             Pace::Simulated => Timing::Stepped,
             Pace::RealTime => Timing::Live,
@@ -268,6 +282,7 @@ impl<'a> Player<'a> {
             Step::WaitTicks(ticks) => {
                 self.frames_for(seconds(*ticks))?;
             }
+            Step::SetTime(time) => self.set_time(*time)?,
             Step::Screenshot(name) => {
                 let folder = folder.context("there is no folder for pictures")?;
                 self.screenshot(&folder.join(name).with_extension("png"))?;
@@ -283,6 +298,17 @@ impl<'a> Player<'a> {
         self.actions.press(action);
         self.actions.release(action);
         self.frame()?;
+        Ok(())
+    }
+
+    fn set_time(&mut self, time: WorldTime) -> Result<()> {
+        self.game.client_mut().set_time(time)?;
+        self.frames_until("the new time", |game| !game.client().is_setting_time())?;
+        let now = self.game.client().time();
+        ensure!(
+            now.0.abs_diff(time.0) < TIME_SLACK,
+            "the server does not allow it: it is {now:?}"
+        );
         Ok(())
     }
 
@@ -442,6 +468,7 @@ mod tests {
                 Fly(seconds: 2.0, sprint: true, climb: -1.0),
                 WaitLoaded,
                 WaitTicks(3),
+                SetTime(18000),
                 Screenshot("a-1_B"),
                 Expect(Near(x: 0.0, y: 0.0, z: 0.0, within: 3.0)),
                 Expect(Columns(4)),
@@ -453,14 +480,15 @@ mod tests {
             ]"#,
         );
         let steps = steps.unwrap();
-        assert_eq!(steps.len(), 14);
+        assert_eq!(steps.len(), 15);
+        assert_eq!(steps[6], Step::SetTime(WorldTime(18_000)));
         let plain = Step::Fly {
             seconds: 2.0,
             sprint: false,
             climb: 0.0,
         };
         assert_eq!(steps[2], plain);
-        assert!(takes_pictures(&steps) && !takes_pictures(&steps[..6]));
+        assert!(takes_pictures(&steps) && !takes_pictures(&steps[..7]));
 
         for bad in [
             r#"[Screenshot("../a")]"#,
@@ -655,6 +683,32 @@ mod tests {
             for (i, (a, b)) in quick.iter().zip(run(terrain, true)).enumerate() {
                 assert_eq!(*a, b, "frame {i}");
             }
+        }
+    }
+
+    /// A new world in a script begins at noon, and goes wherever the script sends it.
+    #[test]
+    fn a_script_sets_the_time() {
+        let Some(gpu) = testing::gpu() else { return };
+        for transport in [TransportKind::Local, TransportKind::Serialized] {
+            let mut setup = setup();
+            setup.transport = transport;
+            setup.view = ViewDistance::new(2);
+            let mut player = Player::new(&gpu, (32, 18), setup, Pace::Simulated).unwrap();
+            let time = |player: &Player| player.game.client().time().0;
+            player.play(&[], None).unwrap();
+            assert!(time(&player).abs_diff(NOON.0) < 10, "{}", time(&player));
+            // Forwards and backwards, and to another day.
+            for to in [18_000, 0, 3 * DAY_TICKS + 12_000] {
+                let steps = [Step::SetTime(WorldTime(to)), Step::WaitTicks(40)];
+                player.play(&steps, None).unwrap();
+                assert!(
+                    time(&player).abs_diff(to + 40) < 10,
+                    "{} after {to}",
+                    time(&player)
+                );
+            }
+            player.close().unwrap();
         }
     }
 

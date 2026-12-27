@@ -6,6 +6,7 @@
 //! an [`Input`] fills from keys and the mouse, and a script fills by hand.
 
 mod client;
+mod clock;
 mod edit;
 mod fly;
 mod input;

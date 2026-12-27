@@ -21,6 +21,8 @@ pub(crate) struct Client {
     /// What the client said since the last tick, in order. Each system picks the messages it
     /// is there for.
     pub inbox: Vec<ClientMsg>,
+    /// The time of day was due while they were not reading. For `time`.
+    pub owed_time: bool,
 }
 
 #[derive(Component, Debug)]
@@ -60,6 +62,7 @@ impl Client {
         Self {
             transport,
             inbox: Vec::new(),
+            owed_time: false,
         }
     }
 

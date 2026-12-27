@@ -3,7 +3,7 @@
 use bevy_ecs::prelude::*;
 use bevy_ecs::schedule::{ScheduleLabel, SingleThreadedExecutor};
 
-use crate::{chunks, deeds, edit, light, persistence, session, view};
+use crate::{chunks, deeds, edit, light, persistence, session, time, view};
 
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 struct Tick;
@@ -17,6 +17,7 @@ pub(crate) fn build() -> Schedule {
     let receive = (
         persistence::receive,
         session::receive,
+        time::advance,
         deeds::apply,
         view::follow,
     )

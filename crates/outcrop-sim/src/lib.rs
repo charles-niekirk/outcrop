@@ -20,6 +20,7 @@ mod schedule;
 mod server;
 mod session;
 mod sim;
+mod time;
 mod transport;
 mod view;
 

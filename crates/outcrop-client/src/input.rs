@@ -24,6 +24,8 @@ pub enum Action {
     Sneak,
     /// Between flying and walking.
     ToggleFlying,
+    /// Jumps to the next of sunrise, noon, sunset and midnight, while the overlay is visible.
+    NextTimeOfDay,
     /// The block that the player looks at. Again and again while it is held, like `Place`.
     Break,
     /// The block in the hand, against the one that the player looks at.
@@ -34,7 +36,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 19] = [
         Self::MoveForward,
         Self::MoveBack,
         Self::MoveLeft,
@@ -49,6 +51,7 @@ impl Action {
         Self::Jump,
         Self::Sneak,
         Self::ToggleFlying,
+        Self::NextTimeOfDay,
         Self::Break,
         Self::Place,
         Self::NextBlock,
@@ -194,6 +197,7 @@ impl Default for Bindings {
             (K::F3, A::ToggleOverlay),
             (K::KeyO, A::ToggleOverlay),
             (K::KeyV, A::CullingView),
+            (K::KeyT, A::NextTimeOfDay),
             (K::KeyC, A::NextBlock),
             (K::KeyX, A::PreviousBlock),
         ];

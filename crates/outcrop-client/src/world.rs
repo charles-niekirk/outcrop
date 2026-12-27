@@ -39,6 +39,7 @@ pub struct ClientWorld {
     /// Reused by [`Self::finish_meshes`].
     answers: Vec<Answer>,
     failed: usize,
+    meshed: u64,
 }
 
 struct Slot {
@@ -94,6 +95,8 @@ pub struct WorldStats {
     pub meshing: usize,
     /// Sections whose mesh could not be made because of a bug. They stay as they were.
     pub failed: usize,
+    /// Meshes made since the start. Only a change of blocks or light adds to it.
+    pub meshed: u64,
 }
 
 impl ClientWorld {
@@ -107,6 +110,7 @@ impl ClientWorld {
             edited: Vec::new(),
             answers: Vec::new(),
             failed: 0,
+            meshed: 0,
         }
     }
 
@@ -130,6 +134,7 @@ impl ClientWorld {
             queued: self.queue.len(),
             meshing: self.mesher.out(),
             failed: self.failed,
+            meshed: self.meshed,
         }
     }
 
@@ -465,6 +470,7 @@ impl ClientWorld {
                     sink.set_links(pos, mesh.links);
                 }
                 state.shown = !mesh.is_empty();
+                self.meshed += 1;
             } else {
                 // It would panic again, so it waits for the next change.
                 tracing::error!(?pos, "a section could not be meshed");

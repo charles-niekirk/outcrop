@@ -119,6 +119,13 @@ impl Overlay {
                 terrain.culled_sections, terrain.culling
             )?,
         }
+        let time = client.time();
+        writeln!(
+            text,
+            "time      day {}, tick {}",
+            time.day(),
+            time.tick_of_day()
+        )?;
         if let Some(memory) = self.memory {
             writeln!(text, "memory    {} MB resident", memory >> 20)?;
         }
@@ -133,7 +140,7 @@ impl Overlay {
         write!(
             text,
             "\n{}\nleft: break  right: place  wheel, X, C: which block\n\
-             F: fly or walk  click: look  Esc: let go\nO: hide this  V: culling view",
+             F: fly or walk  click: look  Esc: let go\nO: hide this  V: culling view  T: later",
             if player.is_flying() {
                 "flying: WASD, Space/E up, Ctrl/Q down, Shift fast"
             } else {
