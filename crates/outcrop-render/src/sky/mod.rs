@@ -9,6 +9,7 @@ mod atmosphere;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Vec3};
+use outcrop_types::{DAY_TICKS, WorldTime};
 
 pub(crate) use atmosphere::Atmosphere;
 
@@ -19,9 +20,20 @@ const SKY_WGSL: &str = include_str!("../shaders/sky.wgsl");
 /// Says that a frame has a sky, and what about it the time of day does not say.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SkyInput {
-    /// Whole days since the world began. The moon shows a new phase each night, and is full on
-    /// day 0 and every eighth after it.
+    /// The day the moon goes by. It shows a new phase each night, and is full on day 0 and every
+    /// eighth after it. From [`SkyInput::at`].
     pub day: u64,
+}
+
+impl SkyInput {
+    /// The sky's day runs from noon to noon, so that the moon changes while it is down, and not at
+    /// sunrise, when it is still on the horizon. The first morning counts as day 0.
+    pub fn at(time: WorldTime) -> Self {
+        let since_noon = time.0.saturating_sub(DAY_TICKS / 4);
+        Self {
+            day: since_noon / DAY_TICKS,
+        }
+    }
 }
 
 /// Fills what terrain left open with the sky of [`FrameInput::sky`](crate::FrameInput::sky).
@@ -186,6 +198,21 @@ mod tests {
 
     use super::*;
     use crate::frame::{FRAME_WGSL, layout};
+
+    #[test]
+    fn the_moon_changes_at_noon_and_each_night_keeps_its_phase() {
+        let day = |tick| SkyInput::at(WorldTime(tick)).day;
+        for night in 0..10 {
+            let sunrise = night * DAY_TICKS;
+            // The moon is up from sunset to sunrise, and still in sight a little after that.
+            for tick in (sunrise + DAY_TICKS / 2..sunrise + DAY_TICKS + 1000).step_by(100) {
+                assert_eq!(day(tick), night, "at {tick}");
+            }
+            let noon = sunrise + DAY_TICKS + DAY_TICKS / 4;
+            assert_eq!((day(noon - 1), day(noon)), (night, night + 1));
+        }
+        assert_eq!(day(0), 0);
+    }
 
     #[test]
     fn uniform_layout_matches_the_shader() {

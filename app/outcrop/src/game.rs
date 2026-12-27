@@ -10,6 +10,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Error, Result, ensure};
+use glam::Vec3;
 use outcrop_client::{Action, ActionState, Client, Player, ViewDistance};
 use outcrop_content::Content;
 use outcrop_jobs::JobPool;
@@ -37,6 +38,9 @@ const MESSAGE_BUDGET: Duration = Duration::from_micros(500);
 /// Bytes of quads for the GPU per frame. Twice what any frame of a fast flight at view distance
 /// 16 had to upload, so it only ever limits a burst.
 const UPLOAD_BUDGET: u64 = 1 << 20;
+
+/// What the screen shows until the server has said what time it is: a dark grey, in linear RGB.
+const UNKNOWN_SKY: Vec3 = Vec3::splat(0.012);
 
 /// What to play.
 pub struct Setup {
@@ -244,13 +248,9 @@ impl Game {
             fog: self.fog,
             ..FrameInput::new(camera)
         };
-        // Before the server has answered there is no time to show.
-        if self.client.has_joined() {
-            input.time_of_day = self.client.day_fraction();
-            input.sky = Some(SkyInput {
-                day: self.client.time().day(),
-            });
-        }
+        let time =
+            (self.client.has_joined()).then(|| (self.client.day_fraction(), self.client.time()));
+        show_time(&mut input, time);
         if self.overlay.visible {
             let terrain = terrain.stats();
             let text = (self.overlay).describe(&self.client, &terrain, self.host.stats(), dt);
@@ -318,6 +318,19 @@ impl Game {
     }
 }
 
+/// Puts the sky of this moment into `input`: the fraction of the day and the world's time, as the
+/// client has them. Before the server has said, the screen is a neutral dark instead, so that a
+/// world that was left at night does not open with a bright blue one.
+fn show_time(input: &mut FrameInput<'_>, time: Option<(f32, WorldTime)>) {
+    match time {
+        Some((fraction, time)) => {
+            input.time_of_day = fraction;
+            input.sky = Some(SkyInput::at(time));
+        }
+        None => input.fog.colour = UNKNOWN_SKY,
+    }
+}
+
 fn camera(player: &Player, aspect: f32) -> Camera {
     Camera {
         position: player.eye(),
@@ -341,6 +354,19 @@ mod tests {
     use crate::assets;
 
     const SIZE: (u32, u32) = (64, 64);
+
+    #[test]
+    fn the_screen_is_dark_until_the_time_is_known() {
+        let camera = camera(&Player::default(), 1.0);
+        let mut unknown = FrameInput::new(camera);
+        show_time(&mut unknown, None);
+        assert!(unknown.sky.is_none());
+        assert_eq!(unknown.fog.colour, UNKNOWN_SKY);
+        let mut known = FrameInput::new(camera);
+        show_time(&mut known, Some((0.75, WorldTime(18_000))));
+        assert_eq!(known.time_of_day, 0.75);
+        assert_eq!(known.sky, Some(SkyInput::at(WorldTime(18_000))));
+    }
 
     /// Frames until one fails.
     fn error(game: &mut Game, target: &Offscreen) -> String {

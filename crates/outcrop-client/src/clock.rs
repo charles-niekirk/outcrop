@@ -3,8 +3,10 @@
 
 use outcrop_types::{DAY_TICKS, TICKS_PER_SECOND, WorldTime};
 
-/// Further off than this, in ticks, the clock jumps to what it hears: five seconds. Catching up
-/// would take too long, and after that long away nobody sees the jump.
+/// Further off than this, in ticks, the clock jumps to what it hears: five seconds, which would
+/// take too long to catch up. It gets that far behind while no frames are drawn, as behind a
+/// hidden window. The server then says the time again as soon as it is read, and the jump shows
+/// in the first few frames back.
 const SNAP: f64 = 100.0;
 /// Share of what the clock is off by that it makes up each second.
 const CATCH_UP: f64 = 1.0;

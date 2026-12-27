@@ -9,7 +9,9 @@ use crate::persistence::WorldInfo;
 use crate::session::{Client, Player};
 
 /// No time of day is sent while a client has this many unread messages. It is worth nothing by
-/// the time it is read, and whoever does not read keeps room for what matters.
+/// the time it is read, and whoever does not read keeps room for what matters. They are owed one,
+/// and get it in the first tick in which they have read enough: what they were told last, maybe
+/// minutes ago, is all they have until then.
 const UNREAD: usize = 64;
 
 /// Lets a tick pass, unless a player in creative mode asks for another time.
@@ -24,12 +26,14 @@ pub(crate) fn advance(mut info: ResMut<WorldInfo>, mut clients: Query<&mut Clien
         info.0.time = time;
     }
     let now = info.0.time;
+    let second = now.0.is_multiple_of(u64::from(TICKS_PER_SECOND));
     for mut client in &mut clients {
         // Also the one who was refused hears what time it is instead.
         if asked.is_some() || client.inbox.iter().any(|msg| requested(msg).is_some()) {
-            let _ = client.send(ServerMsg::TimeSet(now));
-        } else if now.0.is_multiple_of(u64::from(TICKS_PER_SECOND)) && client.unread() < UNREAD {
-            let _ = client.send(ServerMsg::Time(now));
+            client.owed_time = client.send(ServerMsg::TimeSet(now)).is_err();
+        } else if second || client.owed_time {
+            client.owed_time =
+                client.unread() >= UNREAD || client.send(ServerMsg::Time(now)).is_err();
         }
     }
 }
@@ -143,6 +147,30 @@ mod tests {
                 .collect();
             assert_eq!(times(&heard), expected, "{transport:?}");
             assert_eq!(sim.time(), WorldTime(start + 100));
+        }
+    }
+
+    #[test]
+    fn whoever_stops_reading_hears_the_time_as_soon_as_they_read_again() {
+        for transport in [TransportKind::Local, TransportKind::Serialized] {
+            let mut sim = sim(transport, WorldTime(0));
+            let mut client = Listener::join(&mut sim);
+            sim.tick();
+            client.heard();
+            // A hundred seconds with nobody reading, as behind a hidden window.
+            for _ in 0..2009 {
+                sim.tick();
+            }
+            let stale = times(&client.heard());
+            let newest = stale.last().copied().unwrap_or_default();
+            assert!(newest + 30 * 20 < sim.time().0, "{transport:?}: {newest}");
+            // In the very next tick, not at the next whole second.
+            sim.tick();
+            assert_ne!(sim.time().0 % 20, 0);
+            assert_eq!(times(&client.heard()), [sim.time().0], "{transport:?}");
+            // And only once.
+            sim.tick();
+            assert_eq!(client.heard(), []);
         }
     }
 
