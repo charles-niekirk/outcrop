@@ -109,6 +109,7 @@ fn mesh(c: &mut Criterion) {
         ),
         ("caves", many(&|seed| common::caves(registry, seed))),
         ("sea", many(&|seed| common::sea(registry, seed))),
+        ("harbour", many(&|seed| common::harbour(registry, seed))),
         (
             "checkerboard",
             vec![common::checkerboard(registry).neighbourhood()],

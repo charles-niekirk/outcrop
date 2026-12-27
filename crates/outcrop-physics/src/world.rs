@@ -2,7 +2,7 @@
 
 use glam::DVec3;
 use outcrop_content::{BlockRegistry, Shape, StateProps};
-use outcrop_types::{BlockPos, BlockState, MAX_Y, MIN_Y};
+use outcrop_types::{BlockPos, BlockState, Direction, MAX_Y, MIN_Y};
 
 use crate::Aabb;
 
@@ -47,16 +47,42 @@ const fn part(min: [f64; 3], max: [f64; 3]) -> Aabb {
 
 /// A whole block.
 pub const FULL: [Aabb; 1] = [part([0.0; 3], [1.0; 3])];
-const SLAB: [Aabb; 1] = [part([0.0; 3], [1.0, 0.5, 1.0])];
-/// Rising towards the north. Which way a stair faces becomes part of its state with PR-205.
-const STAIRS: [Aabb; 2] = [SLAB[0], part([0.0, 0.5, 0.0], [1.0, 1.0, 0.5])];
+/// The lower half and the upper half.
+const SLABS: [[Aabb; 1]; 2] = [
+    [part([0.0; 3], [1.0, 0.5, 1.0])],
+    [part([0.0, 0.5, 0.0], [1.0; 3])],
+];
+/// Stairs that fill the lower half and those that fill the upper half, each rising towards the
+/// north, south, west and east.
+const STAIRS: [[[Aabb; 2]; 4]; 2] = [stairs(0), stairs(1)];
 
-/// The boxes of a block state.
+const fn stairs(half: usize) -> [[Aabb; 2]; 4] {
+    // The step lies in the other half.
+    let (y0, y1) = if half == 0 { (0.5, 1.0) } else { (0.0, 0.5) };
+    let slab = SLABS[half][0];
+    [
+        [slab, part([0.0, y0, 0.0], [1.0, y1, 0.5])],
+        [slab, part([0.0, y0, 0.5], [1.0, y1, 1.0])],
+        [slab, part([0.0, y0, 0.0], [0.5, y1, 1.0])],
+        [slab, part([0.5, y0, 0.0], [1.0, y1, 1.0])],
+    ]
+}
+
+/// The boxes of a block state. They fill the same eighths of the block as
+/// [`StateProps::octants`].
 pub fn boxes_of(props: &StateProps) -> &'static [Aabb] {
     match props.shape {
         _ if !props.collision => &[],
-        Shape::Slab => &SLAB,
-        Shape::Stairs => &STAIRS,
+        Shape::Slab => &SLABS[usize::from(props.upper)],
+        Shape::Stairs => {
+            let side = match props.facing {
+                Direction::South => 1,
+                Direction::West => 2,
+                Direction::East => 3,
+                _ => 0,
+            };
+            &STAIRS[usize::from(props.upper)][side]
+        }
         _ => &FULL,
     }
 }

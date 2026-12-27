@@ -1,10 +1,10 @@
-//! The mesher against a simple one that makes one quad per face, and the cases worth naming.
+//! The mesher's cubes against a simple mesher that makes one quad per face, and the cases worth
+//! naming. For the other shapes see `models.rs`.
 
 mod common;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 
 use common::{MIDDLE, POS, World, neighbour};
@@ -27,16 +27,14 @@ const PACK: &str = r#"{
     "crystal": (render: Translucent, properties: [Axis]),
     "water": (shape: Fluid, render: Translucent, tint: Water),
     "lava": (shape: Fluid),
-    "slab": (shape: Slab),
+    // They hide nothing, but they darken what is next to a side they fill.
+    "slab": (shape: Slab, properties: [Half]),
+    "stairs": (shape: Stairs, properties: [Facing, Half]),
+    // This one lets light through, and is like air.
+    "clear_slab": (shape: Slab, render: Translucent),
 }"#;
 
-static CONTENT: LazyLock<Arc<Content>> = LazyLock::new(|| {
-    let dir = tempfile::tempdir().unwrap();
-    let blocks = dir.path().join("data/blocks");
-    std::fs::create_dir_all(&blocks).unwrap();
-    std::fs::write(blocks.join("test.ron"), PACK).unwrap();
-    Content::load(&[PathBuf::from(dir.path())]).unwrap()
-});
+static CONTENT: LazyLock<Arc<Content>> = LazyLock::new(|| common::content_of(PACK));
 
 fn registry() -> &'static BlockRegistry {
     &CONTENT.blocks
@@ -92,10 +90,36 @@ enum Voxel {
 
 /// The slow way: every face on its own, by the textbook.
 fn naive(registry: &BlockRegistry, voxel: impl Fn([i32; 3]) -> Voxel) -> Faces {
-    let solid = |p| match voxel(p) {
+    let partial = |p| match voxel(p) {
+        Voxel::Known(state, _) => {
+            let props = registry.props(state);
+            matches!(props.shape, Shape::Slab | Shape::Stairs)
+                && props.render == RenderLayer::Opaque
+        }
+        Voxel::Unknown => false,
+    };
+    // Whether `p` is solid where its sides that look to `towards` meet.
+    let solid = |p, towards: &[Direction]| match voxel(p) {
         Voxel::Unknown => true,
+        Voxel::Known(state, _) if partial(p) => {
+            towards.iter().any(|&d| registry.props(state).covers(d))
+        }
         Voxel::Known(state, _) => registry.props(state).occludes,
     };
+    // A slab is as bright as the brightest that it touches.
+    let light_in =
+        |p| match voxel(p) {
+            Voxel::Known(_, light) if !partial(p) => light,
+            _ => Direction::ALL.into_iter().fold(Light::DARK, |light, d| {
+                match voxel(neighbour(p, d)) {
+                    Voxel::Known(_, other) => Light::new(
+                        light.sky().max(other.sky()),
+                        light.block().max(other.block()),
+                    ),
+                    Voxel::Unknown => light,
+                }
+            }),
+        };
     let mut faces = vec![None; 6 * SECTION_VOLUME];
     let middle = common::positions().filter(|p| p.iter().all(|c| (32..64).contains(c)));
     for p in middle {
@@ -103,7 +127,7 @@ fn naive(registry: &BlockRegistry, voxel: impl Fn([i32; 3]) -> Voxel) -> Faces {
             continue;
         };
         let props = registry.props(state);
-        if !matches!(props.shape, Shape::Cube | Shape::Fluid) {
+        if props.shape != Shape::Cube {
             continue;
         }
         for direction in Direction::ALL {
@@ -111,8 +135,7 @@ fn naive(registry: &BlockRegistry, voxel: impl Fn([i32; 3]) -> Voxel) -> Faces {
             let Voxel::Known(other, _) = voxel(front) else {
                 continue;
             };
-            let see_through =
-                props.render == RenderLayer::Translucent || props.shape == Shape::Fluid;
+            let see_through = props.render == RenderLayer::Translucent;
             let same = registry.block_of(state) == registry.block_of(other);
             if registry.props(other).occludes || (see_through && same) {
                 continue;
@@ -131,23 +154,26 @@ fn naive(registry: &BlockRegistry, voxel: impl Fn([i32; 3]) -> Voxel) -> Faces {
                 };
                 let sides = [beside(true, false), beside(false, true)];
                 let diagonal = beside(true, true);
-                let [a, b, c] = [sides[0], sides[1], diagonal].map(solid);
-                let ao = if a && b {
-                    0
-                } else {
-                    3 - u32::from(a) - u32::from(b) - u32::from(c)
-                };
-                let mut lights = Vec::new();
-                for (q, seen) in [
-                    (front, true),
-                    (sides[0], !a),
-                    (sides[1], !b),
-                    (diagonal, !c && !(a && b)),
-                ] {
-                    if let (true, Voxel::Known(_, light)) = (seen, voxel(q)) {
-                        lights.push(light);
-                    }
+                // The sides of the voxel in front that meet at the corner. One further along an
+                // axis touches it with the opposite side.
+                let touched = [0, 1].map(|i| {
+                    let axis = layout::AXES[direction.index()][i];
+                    let mut found = Direction::ALL.into_iter().filter(|d| d.axis() == axis);
+                    found.find(|d| d.is_positive() == (corner[i] == 1)).unwrap()
+                });
+                let [u, v] = touched;
+                let m = solid(front, &touched);
+                let a = solid(sides[0], &[u.opposite(), v]);
+                let b = solid(sides[1], &[u, v.opposite()]);
+                let blocked = sides.iter().all(|&p| solid(p, &[]) && !partial(p));
+                let c = blocked || solid(diagonal, &[u.opposite(), v.opposite()]);
+                let open = [(front, !m), (sides[0], !a), (sides[1], !b), (diagonal, !c)];
+                let open = open.into_iter().filter(|(_, open)| *open);
+                let mut lights: Vec<_> = open.map(|(q, _)| light_in(q)).collect();
+                if lights.is_empty() {
+                    lights.push(Light::DARK);
                 }
+                let ao = lights.len() as u32 - 1;
                 let mean = |channel: fn(Light) -> u8| {
                     let sum: f64 = lights.iter().map(|&l| f64::from(channel(l))).sum();
                     (sum / lights.len() as f64).round() as u32
@@ -356,9 +382,8 @@ fn an_unknown_section_has_no_mesh() {
 fn blocks_of_one_kind_join_if_they_are_see_through() {
     // Alone, then in the middle of more of the same.
     for (name, layer, inside) in [
-        ("water", RenderLayer::Translucent, 0),
         ("crystal", RenderLayer::Translucent, 0),
-        ("lava", RenderLayer::Opaque, 0),
+        ("pane", RenderLayer::Translucent, 0),
         ("leaves", RenderLayer::Cutout, 6 * 32),
     ] {
         for (outer, faces) in [(BlockState::AIR, 6), (state(name), 0)] {
@@ -372,9 +397,12 @@ fn blocks_of_one_kind_join_if_they_are_see_through() {
         }
     }
     // Between two kinds, both faces stay.
-    let world = World::new(|p| state(if p[0] < 48 { "water" } else { "pane" }));
+    let world = World::new(|p| state(if p[0] < 48 { "crystal" } else { "pane" }));
     let mesh = check_all_known(&world);
     assert_eq!(counts(&mesh.translucent), [0, 0, 0, 0, 1, 1]);
+    // Water hides nothing of what is under it.
+    let mesh = check_all_known(&filled("pane", state("water")));
+    assert_eq!(counts(&mesh.translucent), [1; 6]);
     // Two states of one block join.
     let world = World::new(|p| {
         let axis = ["x", "y", "z"][(p[0] + p[1] + p[2]) as usize % 3];
@@ -384,10 +412,35 @@ fn blocks_of_one_kind_join_if_they_are_see_through() {
 }
 
 #[test]
-fn other_shapes_are_left_out_and_hide_nothing() {
-    let slab = state("slab");
-    assert!(check_all_known(&World::new(|_| slab)).is_empty());
-    assert_eq!(check_all_known(&filled("stone", slab)).quad_count(), 6);
+fn other_shapes_hide_no_faces_of_cubes() {
+    for name in ["slab", "stairs", "clear_slab", "water", "lava"] {
+        let mesh = check_all_known(&filled("stone", state(name)));
+        assert_eq!(counts(&mesh.opaque), [1; 6], "{name}");
+        assert!(mesh.models.is_empty() && mesh.blended.is_empty());
+    }
+}
+
+/// A floor, and on it a slab or a flight of stairs: dark only along sides that are filled.
+#[test]
+fn a_slab_darkens_the_floor_where_its_side_is_whole() {
+    let darkened = |name: &str| {
+        let shape = state(name);
+        let world = World::new(|p| match p {
+            [_, ..48, _] => state("stone"),
+            [48, 48, 48] => shape,
+            _ => BlockState::AIR,
+        });
+        let up = &check_all_known(&world).opaque[Direction::Up.index()];
+        let dark = up.iter().map(|q| q.fields().unwrap());
+        dark.filter(|q| q.ao != [3; 4])
+            .map(|q| q.width * q.height)
+            .sum::<u32>()
+    };
+    assert_eq!(darkened("stone"), 8);
+    assert_eq!(darkened("slab[half=bottom]"), 0);
+    assert_eq!(darkened("slab[half=top]"), 0);
+    // Three beside it, those before and behind towards that side, and the one under it.
+    assert_eq!(darkened("stairs[facing=east,half=bottom]"), 6);
 }
 
 /// A floor in the lower half, and one block in the neighbour across an edge or corner.

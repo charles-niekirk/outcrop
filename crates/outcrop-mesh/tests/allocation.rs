@@ -61,6 +61,7 @@ fn a_warm_call_allocates_nothing() {
         common::sea(registry, 2),
         World::new(|_| BlockState::AIR),
         common::checkerboard(registry),
+        common::harbour(registry, 2),
     ]
     .map(|world| world.neighbourhood());
     let mut scratch = Scratch::default();

@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use outcrop_content::{Content, MAX_TEXTURES, Material, RenderLayer, Shape, Tint};
+use outcrop_content::{Content, MAX_TEXTURES, Material, Property, RenderLayer, Shape, Tint};
 use outcrop_types::{BlockState, Direction, Error, ItemId};
 use tempfile::TempDir;
 
@@ -446,6 +446,8 @@ fn default_light_filter() {
             "cutout": (render: Cutout),
             "translucent": (render: Translucent),
             "slab": (shape: Slab),
+            "flight": (shape: Stairs),
+            "clear_slab": (shape: Slab, render: Translucent),
             "plant": (shape: Cross, render: Cutout),
         }"#,
     )])
@@ -455,7 +457,110 @@ fn default_light_filter() {
         (props.occludes, props.light_filter)
     };
     assert_eq!(filter("cube"), (true, 15));
-    for name in ["cutout", "translucent", "slab", "plant"] {
+    // They keep the light out, but hide no faces.
+    for name in ["slab", "flight"] {
+        assert_eq!(filter(name), (false, 15), "{name}");
+    }
+    for name in ["cutout", "translucent", "clear_slab", "plant"] {
         assert_eq!(filter(name), (false, 0), "{name}");
     }
+}
+
+#[test]
+fn a_property_has_to_suit_the_shape() {
+    for (fields, name) in [
+        ("properties: [Facing]", "facing"),
+        ("shape: Slab, properties: [Facing]", "facing"),
+        ("properties: [Half]", "half"),
+        ("shape: Fluid, properties: [Mount]", "mount"),
+        ("shape: Torch, properties: [Level]", "level"),
+    ] {
+        let entry = format!("{{ \"x\": ({fields}) }}");
+        let message = refuse(&[("blocks/a.ron", &entry)], "blocks/a.ron");
+        assert_mentions(&message, &["`x`", name]);
+    }
+}
+
+#[test]
+fn properties_say_how_a_shape_lies() {
+    let content = load(&[(
+        "blocks/a.ron",
+        r#"{
+            "slab": (shape: Slab, properties: [Half]),
+            "flight": (shape: Stairs, properties: [Facing, Half]),
+            "torch": (shape: Torch, properties: [Mount]),
+            "water": (shape: Fluid, properties: [Level]),
+            "plain": (shape: Stairs),
+        }"#,
+    )])
+    .unwrap();
+    let blocks = &content.blocks;
+    let props = |name: &str| *blocks.props(blocks.state(name).expect(name));
+    assert_eq!(props("slab").octants(), 0b0000_1111);
+    assert_eq!(props("slab[half=top]").octants(), 0b1111_0000);
+    assert_eq!(props("flight"), props("flight[half=bottom,facing=north]"));
+    assert_eq!(props("flight").octants(), 0b0011_1111);
+    assert_eq!(props("flight[facing=east]").octants(), 0b1010_1111);
+    assert_eq!(
+        props("flight[facing=south,half=top]").octants(),
+        0b1111_1100
+    );
+    assert_eq!(props("plain").octants(), 0b0011_1111);
+    for (state, full) in [
+        ("slab", vec![Direction::Down]),
+        ("slab[half=top]", vec![Direction::Up]),
+        (
+            "flight[facing=west]",
+            vec![Direction::Down, Direction::West],
+        ),
+        ("torch", vec![]),
+        ("water", vec![]),
+    ] {
+        let covered = Direction::ALL
+            .into_iter()
+            .filter(|&d| props(state).covers(d));
+        assert_eq!(covered.collect::<Vec<_>>(), full, "{state}");
+    }
+    assert_eq!(props("torch").facing, Direction::Down);
+    assert_eq!(props("torch[mount=west]").facing, Direction::West);
+    assert_eq!(props("water").level, 0);
+    assert_eq!(props("water[level=7]").level, 7);
+}
+
+#[test]
+fn a_property_can_be_changed_by_itself() {
+    let content = load(&[(
+        "blocks/a.ron",
+        r#"{ "flight": (shape: Stairs, properties: [Axis, Facing, Half]), "z": () }"#,
+    )])
+    .unwrap();
+    let blocks = &content.blocks;
+    let flight = blocks.state("flight").unwrap();
+    assert_eq!(
+        blocks.properties(flight),
+        [Property::Axis, Property::Facing, Property::Half]
+    );
+    // Every state from every other, one step at a time.
+    for i in 0..24 {
+        let state = BlockState(flight.0 + i);
+        for property in [Property::Axis, Property::Facing, Property::Half] {
+            for value in property.values() {
+                let changed = blocks.with(state, property, value).unwrap();
+                let name = blocks.name(state);
+                let (before, after) = name.split_once(&format!("{}=", property.name())).unwrap();
+                let rest = after.trim_start_matches(|c| c != ',' && c != ']');
+                let want = format!("{before}{}={value}{rest}", property.name());
+                assert_eq!(blocks.name(changed), want);
+            }
+        }
+    }
+    assert_eq!(blocks.with(flight, Property::Half, "middle"), None);
+    assert_eq!(blocks.with(flight, Property::Level, "1"), None);
+    let plain = blocks.state("z").unwrap();
+    assert_eq!(blocks.with(plain, Property::Half, "top"), None);
+    assert_eq!(blocks.with(BlockState::AIR, Property::Half, "top"), None);
+    assert_eq!(
+        blocks.with(BlockState(u16::MAX), Property::Half, "top"),
+        None
+    );
 }

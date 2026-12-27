@@ -90,6 +90,14 @@ pub enum Material {
 pub enum Property {
     /// The axis a pillar such as a log lies along. Its textures turn with it.
     Axis,
+    /// The side towards which stairs rise.
+    Facing,
+    /// Whether a slab or stairs fill the lower or the upper half. Upper stairs are upside down.
+    Half,
+    /// What a torch is fixed to: the floor, or the wall on that side of it.
+    Mount,
+    /// How far a fluid has come from its source, which is 0. The further, the lower it stands.
+    Level,
 }
 
 impl Property {
@@ -97,6 +105,10 @@ impl Property {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Axis => "axis",
+            Self::Facing => "facing",
+            Self::Half => "half",
+            Self::Mount => "mount",
+            Self::Level => "level",
         }
     }
 
@@ -104,6 +116,40 @@ impl Property {
     pub const fn values(self) -> &'static [&'static str] {
         match self {
             Self::Axis => &["y", "x", "z"],
+            Self::Facing => &["north", "south", "west", "east"],
+            Self::Half => &["bottom", "top"],
+            Self::Mount => &["floor", "north", "south", "west", "east"],
+            Self::Level => &["0", "1", "2", "3", "4", "5", "6", "7"],
+        }
+    }
+
+    /// Whether blocks of this shape can have the property.
+    const fn suits(self, shape: Shape) -> bool {
+        match self {
+            Self::Axis => true,
+            Self::Facing => matches!(shape, Shape::Stairs),
+            Self::Half => matches!(shape, Shape::Slab | Shape::Stairs),
+            Self::Mount => matches!(shape, Shape::Torch),
+            Self::Level => matches!(shape, Shape::Fluid),
+        }
+    }
+
+    /// Makes `state` what the value at `index` of [`Self::values`] says.
+    fn apply(self, index: usize, state: &mut StateProps) {
+        let value = self.values()[index];
+        let side = match value {
+            "south" => Direction::South,
+            "west" => Direction::West,
+            "east" => Direction::East,
+            "floor" => Direction::Down,
+            _ => Direction::North,
+        };
+        match self {
+            Self::Axis => state.textures = turn(state.textures, value),
+            Self::Facing | Self::Mount => state.facing = side,
+            Self::Half => state.upper = value == "top",
+            // Fits: there are few levels.
+            Self::Level => state.level = index as u8,
         }
     }
 }
@@ -130,6 +176,50 @@ pub struct StateProps {
     /// How hard it is to break. Infinite for a block that cannot be broken.
     pub hardness: f32,
     pub material: Material,
+    /// The side towards which stairs rise, or on which a torch is fixed, down for the floor.
+    /// Means nothing for other shapes.
+    pub facing: Direction,
+    /// Whether a slab or stairs fill the upper half.
+    pub upper: bool,
+    /// Of a fluid: 0 at a source, up to 7 where it ends.
+    pub level: u8,
+}
+
+/// The eighths of a block on the side `direction`, see [`StateProps::octants`].
+const fn eighths(direction: Direction) -> u8 {
+    match direction {
+        Direction::Down => 0b0000_1111,
+        Direction::Up => 0b1111_0000,
+        Direction::North => 0b0011_0011,
+        Direction::South => 0b1100_1100,
+        Direction::West => 0b0101_0101,
+        Direction::East => 0b1010_1010,
+    }
+}
+
+impl StateProps {
+    /// Which eighths of the block a cube, slab or stairs fill, for drawing and for collision: bit
+    /// `x + 2 * z + 4 * y` for the one at `x`, `y`, `z`, each 0 or 1. None for other shapes, which
+    /// are not made of eighths.
+    pub const fn octants(&self) -> u8 {
+        let half = eighths(if self.upper {
+            Direction::Up
+        } else {
+            Direction::Down
+        });
+        match self.shape {
+            Shape::Cube => u8::MAX,
+            Shape::Slab => half,
+            Shape::Stairs => half | eighths(self.facing),
+            Shape::Cross | Shape::Torch | Shape::Fluid | Shape::None => 0,
+        }
+    }
+
+    /// Whether the shape covers the whole side of its block that looks to `direction`.
+    pub const fn covers(&self, direction: Direction) -> bool {
+        let side = eighths(direction);
+        self.octants() & side == side
+    }
 }
 
 const AIR_PROPS: StateProps = StateProps {
@@ -145,6 +235,9 @@ const AIR_PROPS: StateProps = StateProps {
     replaceable: true,
     hardness: 0.0,
     material: Material::None,
+    facing: Direction::North,
+    upper: false,
+    level: 0,
 };
 
 /// A block as written in a pack.
@@ -216,6 +309,13 @@ impl Definition for BlockDef {
         for (i, property) in self.properties.iter().enumerate() {
             if self.properties[..i].contains(property) {
                 return Err(format!("property `{}` is listed twice", property.name()));
+            }
+            if !property.suits(self.shape) {
+                return Err(format!(
+                    "property `{}` means nothing for the shape `{:?}`",
+                    property.name(),
+                    self.shape
+                ));
             }
         }
         let Some(textures) = &self.textures else {
@@ -377,7 +477,10 @@ impl BlockRegistry {
 
             // Both fit: there is at least one state per block, and the states were checked.
             let id = BlockId(registry.blocks.len() as u16);
-            let occludes = def.shape == Shape::Cube && def.render == RenderLayer::Opaque;
+            let opaque = def.render == RenderLayer::Opaque;
+            let occludes = def.shape == Shape::Cube && opaque;
+            // A roof of slabs keeps the light out, though they hide no faces.
+            let dark = occludes || opaque && matches!(def.shape, Shape::Slab | Shape::Stairs);
             let props = StateProps {
                 block: id,
                 shape: def.shape,
@@ -388,14 +491,19 @@ impl BlockRegistry {
                     Shape::None | Shape::Cross | Shape::Torch | Shape::Fluid
                 )),
                 light_emission: def.light_emission,
-                light_filter: def
-                    .light_filter
-                    .unwrap_or(if occludes { MAX_LIGHT } else { 0 }),
+                light_filter: def.light_filter.unwrap_or(if dark { MAX_LIGHT } else { 0 }),
                 textures: faces_by_id,
                 tint: def.tint,
                 replaceable: def.replaceable,
                 hardness: def.hardness.0,
                 material: def.material,
+                facing: if def.shape == Shape::Torch {
+                    Direction::Down
+                } else {
+                    Direction::North
+                },
+                upper: false,
+                level: 0,
             };
             if def.placeholder {
                 if !registry.placeholder.is_air() {
@@ -407,11 +515,7 @@ impl BlockRegistry {
             for offset in 0..count {
                 let mut state = props;
                 for (property, value) in block.properties.iter().zip(block.values(offset)) {
-                    match property {
-                        Property::Axis => {
-                            state.textures = turn(state.textures, property.values()[value]);
-                        }
-                    }
+                    property.apply(value, &mut state);
                 }
                 registry.props.push(state);
             }
@@ -488,6 +592,26 @@ impl BlockRegistry {
         }
         name.push(']');
         name
+    }
+
+    /// The same block with another value of one property, for example the way stairs face when
+    /// they are placed. `None` if the block has no such property, or the property no such value.
+    pub fn with(&self, state: BlockState, property: Property, value: &str) -> Option<BlockState> {
+        let new = property.values().iter().position(|&v| v == value)?;
+        let block = self.blocks.get(self.props(state).block.index())?;
+        let at = block.properties.iter().position(|&p| p == property)?;
+        // How far apart two states lie that differ by one in this property.
+        let step: usize = (block.properties[at + 1..].iter())
+            .map(|p| p.values().len())
+            .product();
+        let old = (state.index() - usize::from(block.first_state)) / step % property.values().len();
+        // In range: both are states of this block.
+        Some(BlockState((state.index() + new * step - old * step) as u16))
+    }
+
+    /// What tells the states of a block apart, in the order in which the pack lists it.
+    pub fn properties(&self, state: BlockState) -> &[Property] {
+        &self.blocks[self.props(state).block.index()].properties
     }
 
     /// The state a block has when nothing says otherwise.

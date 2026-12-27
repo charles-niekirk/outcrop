@@ -3,15 +3,16 @@ use outcrop_types::{Axis, BlockState, Direction, LocalPos, SECTION_SIZE, SECTION
 use outcrop_world::Light;
 
 use crate::layout::{AO_SHIFT, AXES, TEXTURE_SHIFT, TINT_SHIFT};
+use crate::models::{FluidScratch, Models, Shading, mesh_models, sides};
 use crate::neighbourhood::Place;
 use crate::visibility::links_of;
-use crate::{FaceLinks, Neighbourhood, Quad};
+use crate::{FaceLinks, ModelQuad, Neighbourhood, Quad};
 
-const SIZE: usize = SECTION_SIZE as usize;
+pub(crate) const SIZE: usize = SECTION_SIZE as usize;
 /// A section with one voxel of its neighbours on each side.
-const PADDED: usize = SIZE + 2;
-const PADDED_AREA: usize = PADDED * PADDED;
-const PADDED_VOLUME: usize = PADDED * PADDED_AREA;
+pub(crate) const PADDED: usize = SIZE + 2;
+pub(crate) const PADDED_AREA: usize = PADDED * PADDED;
+pub(crate) const PADDED_VOLUME: usize = PADDED * PADDED_AREA;
 
 /// The quads of one section, by how and in which [`Direction`] they are drawn.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -19,6 +20,10 @@ pub struct SectionMesh {
     pub opaque: [Vec<Quad>; 6],
     pub cutout: [Vec<Quad>; 6],
     pub translucent: [Vec<Quad>; 6],
+    /// All that is not made of whole block faces, solid or cut out.
+    pub models: Vec<ModelQuad>,
+    /// The same, blended: fluids above all.
+    pub blended: Vec<ModelQuad>,
     /// Which faces of the section see each other through it. All of them for one that was not
     /// meshed.
     pub links: FaceLinks,
@@ -36,29 +41,36 @@ impl SectionMesh {
         for layer in [&mut self.opaque, &mut self.cutout, &mut self.translucent] {
             layer.iter_mut().for_each(Vec::clear);
         }
+        self.models.clear();
+        self.blended.clear();
         self.links = FaceLinks::default();
     }
 
+    /// Of both kinds together.
     pub fn quad_count(&self) -> usize {
-        self.layers().map(Vec::len).sum()
+        let models = self.models.len() + self.blended.len();
+        self.layers().map(Vec::len).sum::<usize>() + models
     }
 
     pub fn is_empty(&self) -> bool {
-        self.layers().all(Vec::is_empty)
+        self.layers().all(Vec::is_empty) && self.models.is_empty() && self.blended.is_empty()
     }
 }
 
-/// Working memory for [`mesh_section`], about 320 KB. Keep one per thread: once it and the
+/// Working memory for [`mesh_section`], about 350 KB. Keep one per thread: once it and the
 /// [`SectionMesh`] have grown to fit, meshing allocates nothing.
 pub struct Scratch {
     /// A set of the flags below for each state in the registry.
     traits: Vec<u8>,
+    /// The whole sides of slabs and stairs, for each state too.
+    sides: Vec<u8>,
     blocks: Box<[BlockState; SECTION_VOLUME]>,
     lights: Box<[Light; SECTION_VOLUME]>,
     padded: Padded,
     shade: Box<[u16; PADDED_VOLUME]>,
     masks: Box<[SliceMasks; 6]>,
     keys: Box<[[u64; SIZE]; SIZE]>,
+    fluids: FluidScratch,
 }
 
 /// The visible faces in one direction: a word for each row of each slice.
@@ -70,14 +82,19 @@ const OCCLUDES: u8 = 1;
 const DRAWN: u8 = 2;
 /// Hides the faces between two blocks of its own kind.
 const JOINS: u8 = 4;
+/// Neither a cube nor nothing.
+const MODEL: u8 = 8;
+const FLUID: u8 = 16;
 
 fn traits(props: &StateProps) -> u8 {
-    let drawn = matches!(props.shape, Shape::Cube | Shape::Fluid);
-    let joins = props.render == RenderLayer::Translucent || props.shape == Shape::Fluid;
+    let drawn = props.shape == Shape::Cube;
+    let joins = props.render == RenderLayer::Translucent;
     let flags = [
         (props.occludes, OCCLUDES),
         (drawn, DRAWN),
         (drawn && joins, JOINS),
+        (!drawn && props.shape != Shape::None, MODEL),
+        (props.shape == Shape::Fluid, FLUID),
     ];
     flags
         .iter()
@@ -96,17 +113,17 @@ struct Padded {
 }
 
 /// Index of a row. Coordinates start at -1.
-const fn row_index(y: i32, z: i32) -> usize {
+pub(crate) const fn row_index(y: i32, z: i32) -> usize {
     (y + 1) as usize * PADDED + (z + 1) as usize
 }
 
 /// Index of a voxel. Coordinates start at -1.
-const fn voxel_index(x: i32, y: i32, z: i32) -> usize {
+pub(crate) const fn voxel_index(x: i32, y: i32, z: i32) -> usize {
     row_index(y, z) * PADDED + (x + 1) as usize
 }
 
 /// How far apart two neighbouring voxels lie.
-const fn step(axis: Axis) -> usize {
+pub(crate) const fn step(axis: Axis) -> usize {
     match axis {
         Axis::X => 1,
         Axis::Y => PADDED_AREA,
@@ -114,7 +131,7 @@ const fn step(axis: Axis) -> usize {
     }
 }
 
-fn boxed<T: Copy, const N: usize>(value: T) -> Box<[T; N]> {
+pub(crate) fn boxed<T: Copy, const N: usize>(value: T) -> Box<[T; N]> {
     match vec![value; N].into_boxed_slice().try_into() {
         Ok(array) => array,
         Err(_) => unreachable!("the length is N"),
@@ -125,6 +142,7 @@ impl Default for Scratch {
     fn default() -> Self {
         Self {
             traits: Vec::new(),
+            sides: Vec::new(),
             blocks: boxed(BlockState::AIR),
             lights: boxed(Light::DARK),
             padded: Padded {
@@ -136,16 +154,17 @@ impl Default for Scratch {
             shade: boxed(0),
             masks: boxed([[0; SIZE]; SIZE]),
             keys: boxed([0; SIZE]),
+            fluids: FluidScratch::default(),
         }
     }
 }
 
 /// Replaces `mesh` with the quads of the section in the middle of `around`.
 ///
-/// Draws `Shape::Cube`, and `Shape::Fluid` as full cubes; other shapes are left out and hide
-/// nothing. A face is visible unless the block in front occludes. Between two blocks of the same
-/// kind it also vanishes if they are translucent or fluid. Faces in one plane that look the same,
-/// including their ambient occlusion and light, become one quad.
+/// A face of a cube is visible unless the block in front occludes. Between two blocks of the same
+/// kind it also vanishes if they are translucent. Faces in one plane that look the same, including
+/// their ambient occlusion and light, become one quad. Other shapes hide nothing from cubes; what
+/// they look like is in the module `models`.
 pub fn mesh_section(
     around: &Neighbourhood,
     registry: &BlockRegistry,
@@ -156,7 +175,7 @@ pub fn mesh_section(
     let Place::Loaded(section, light) = around.place([0; 3]) else {
         return;
     };
-    let drawn = |state| traits(registry.props(state)) & DRAWN != 0;
+    let drawn = |state| traits(registry.props(state)) & (DRAWN | MODEL) != 0;
     if section.as_uniform().is_some_and(|state| !drawn(state)) {
         return;
     }
@@ -165,6 +184,13 @@ pub fn mesh_section(
     scratch.traits.clear();
     let states = (0..registry.len()).map(|i| traits(registry.props(BlockState(i as u16))));
     scratch.traits.extend(states);
+    let is_model = |state| traits_of(&scratch.traits, state) & MODEL != 0;
+    let has_models = section.may_contain(is_model);
+    scratch.sides.clear();
+    let states = (0..registry.len()).map(|i| sides(registry.props(BlockState(i as u16))));
+    scratch.sides.extend(states);
+    // They change how the cubes next to them are shaded, also across the border.
+    let has_partial = around.may_contain(|state| traits_of(&scratch.sides, state) != 0);
 
     section.copy_to(&mut scratch.blocks);
     scratch.padded.fill_middle(&scratch.blocks, &scratch.traits);
@@ -172,7 +198,8 @@ pub fn mesh_section(
     let occludes = &scratch.padded.occludes;
     mesh.links = links_of(|y, z| !(occludes[row_index(y as i32, z as i32)] >> 1) as u32);
     scratch.padded.fill_border(around, &scratch.traits);
-    if !scratch.padded.find_faces(registry, &mut scratch.masks) {
+    let has_faces = scratch.padded.find_faces(registry, &mut scratch.masks);
+    if !has_faces && !has_models {
         return;
     }
 
@@ -183,6 +210,31 @@ pub fn mesh_section(
         &scratch.lights,
         &mut scratch.shade,
     );
+    let shading = Shading {
+        around,
+        states: &scratch.padded.states,
+        shade: &scratch.shade,
+        sides: &scratch.sides,
+        partial: has_partial,
+    };
+    if has_models {
+        let models = Models {
+            registry,
+            is_fluid: &|state| traits_of(&scratch.traits, state) & FLUID != 0,
+            shading,
+            occludes: &scratch.padded.occludes,
+        };
+        mesh_models(
+            &models,
+            &scratch.blocks,
+            is_model,
+            &mut scratch.fluids,
+            mesh,
+        );
+    }
+    if !has_faces {
+        return;
+    }
     for face in Direction::ALL {
         let plane = Plane::new(face);
         for (slice, rows) in scratch.masks[face.index()].iter_mut().enumerate() {
@@ -194,7 +246,14 @@ pub fn mesh_section(
                 shade: &scratch.shade,
                 registry,
             };
-            plane.find_keys(slice, rows, &cells, &mut scratch.keys);
+            if has_partial {
+                let shade = |front| shading.corners(front, face);
+                plane.find_keys(slice, rows, &cells, shade, &mut scratch.keys);
+            } else {
+                let [u, v] = AXES[face.index()].map(step);
+                let shade = |front| corners(cells.shade, front, u, v);
+                plane.find_keys(slice, rows, &cells, shade, &mut scratch.keys);
+            }
             plane.merge(slice, rows, &scratch.keys, mesh);
         }
     }
@@ -327,7 +386,12 @@ impl Padded {
 }
 
 /// Those of `bits` at which the two rows hold the same block, in whichever state.
-fn same_kind(bits: u64, a: &[BlockState], b: &[BlockState], registry: &BlockRegistry) -> u64 {
+pub(crate) fn same_kind(
+    bits: u64,
+    a: &[BlockState],
+    b: &[BlockState],
+    registry: &BlockRegistry,
+) -> u64 {
     // The usual case under water.
     if a == b {
         return bits;
@@ -338,7 +402,7 @@ fn same_kind(bits: u64, a: &[BlockState], b: &[BlockState], registry: &BlockRegi
 }
 
 /// The positions of the bits that are set.
-fn ones(mut bits: u64) -> impl Iterator<Item = usize> {
+pub(crate) fn ones(mut bits: u64) -> impl Iterator<Item = usize> {
     std::iter::from_fn(move || {
         let i = bits.trailing_zeros();
         bits &= bits.wrapping_sub(1);
@@ -397,7 +461,7 @@ fn transpose(rows: &mut [u32; SIZE]) {
 
 /// What a voxel adds to the corners it touches, in sums that do not overflow for four voxels:
 /// block light in bits 0..6, sky light in 6..12, and a one in 12..15. Zero if it occludes.
-const fn shade_of(light: Light) -> u16 {
+pub(crate) const fn shade_of(light: Light) -> u16 {
     1 << COUNT_SHIFT | (light.sky() as u16) << SKY_SHIFT | light.block() as u16
 }
 const SKY_SHIFT: u32 = 6;
@@ -490,10 +554,10 @@ impl Plane {
         slice: usize,
         rows: &[u32; SIZE],
         cells: &Cells<'_>,
+        shade: impl Fn(usize) -> (u32, u32),
         keys: &mut [[u64; SIZE]; SIZE],
     ) {
         let normal = step(self.face.axis());
-        let [u, v] = AXES[self.face.index()].map(step);
         let first = voxel_index(0, 0, 0) + slice * normal;
         for (j, (&row, keys)) in rows.iter().zip(keys).enumerate() {
             for i in ones(row.into()) {
@@ -503,7 +567,7 @@ impl Plane {
                 } else {
                     voxel - normal
                 };
-                let (ao, light) = corners(cells.shade, front, u, v);
+                let (ao, light) = shade(front);
                 let props = cells.registry.props(cells.states[voxel]);
                 let surface = u32::from(props.textures[self.face.index()].0) << TEXTURE_SHIFT
                     | ao << AO_SHIFT
@@ -581,26 +645,34 @@ const CUTOUT: u32 = RenderLayer::Cutout as u32;
 /// counts the open ones, and light is their mean. The diagonal voxel cannot be seen past two
 /// solid ones.
 #[inline]
-fn corners(shade: &[u16; PADDED_VOLUME], front: usize, u: usize, v: usize) -> (u32, u32) {
-    let at = |index: usize| shade[index];
-    let middle = at(front);
-    let (left, right) = (at(front - u), at(front + u));
-    let (below, above) = (at(front - v), at(front + v));
+pub(crate) fn corners(
+    shade: &[u16; PADDED_VOLUME],
+    front: usize,
+    u: usize,
+    v: usize,
+) -> (u32, u32) {
+    let sides = [front - u, front + u, front - v, front + v].map(|i| shade[i]);
+    let [left, right, below, above] = sides;
     let corner = |a: u16, b: u16, diagonal: usize| {
-        let seen = if a | b == 0 { 0 } else { at(diagonal) };
-        middle + a + b + seen
+        let seen = if a | b == 0 { 0 } else { shade[diagonal] };
+        shade[front] + a + b + seen
     };
-    let sums = [
+    pack([
         corner(left, below, front - u - v),
         corner(right, below, front + u - v),
         corner(right, above, front + u + v),
         corner(left, above, front - u + v),
-    ];
+    ])
+}
+
+/// Ambient occlusion and light from the sum of what is around each corner, see [`shade_of`].
+#[inline]
+pub(crate) fn pack(sums: [u16; 4]) -> (u32, u32) {
     let mut ao = 0;
     let mut light = [0; 4];
     for (k, sum) in sums.into_iter().enumerate() {
-        // At least one: a face that looks into a solid voxel is not visible.
-        let count = usize::from(sum >> COUNT_SHIFT);
+        // None only where everything is solid, as in a block of light that is walled in.
+        let count = usize::from(sum >> COUNT_SHIFT).max(1);
         ao |= (count as u32 - 1) << (2 * k);
         let mean = |shift| MEAN[count][usize::from(sum >> shift & SUM_MASK)];
         light[k] = Light::new(mean(SKY_SHIFT), mean(0)).0;

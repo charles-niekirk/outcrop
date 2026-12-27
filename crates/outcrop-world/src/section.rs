@@ -134,7 +134,7 @@ impl Section {
 
     /// Whether some voxel may hold a state that `test` accepts. Cheap, and never wrong when it
     /// says no.
-    pub(crate) fn may_contain(&self, test: impl Fn(BlockState) -> bool) -> bool {
+    pub fn may_contain(&self, test: impl Fn(BlockState) -> bool) -> bool {
         match &self.0 {
             Repr::Uniform(state) => test(*state),
             Repr::Paletted { palette, .. } => palette.states().iter().any(|&state| test(state)),
