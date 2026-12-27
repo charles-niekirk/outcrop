@@ -335,6 +335,7 @@ fn terrain(renderer: &mut Renderer) -> &mut Terrain {
 #[cfg(test)]
 mod tests {
     use outcrop_render::{Offscreen, testing};
+    use outcrop_types::TICKS_PER_SECOND;
 
     use super::*;
     use crate::assets;
@@ -388,26 +389,27 @@ mod tests {
         game
     }
 
-    /// A whole day, five ticks a frame: the sun goes round, and nothing is meshed or sent to the
-    /// GPU again.
+    /// A whole day, a second of it a frame: the sun goes round, and nothing is meshed or sent to
+    /// the GPU again.
     #[test]
     fn a_day_passes_without_a_single_new_mesh() {
         let Some(gpu) = testing::gpu() else { return };
         let target = Offscreen::new(&gpu, SIZE.0, SIZE.1);
+        let ticks = u64::from(TICKS_PER_SECOND);
         for transport in [TransportKind::Local, TransportKind::Serialized] {
             let mut game = loaded(&gpu, &target, transport);
             let meshed = game.client.world.stats().meshed;
             let quads = game.terrain_stats().quads;
             assert!(meshed > 0 && quads > 0);
             let start = game.client.time().0;
-            for frame in 0..DAY_TICKS / 5 {
-                game.frame(
-                    target.view(),
-                    &ActionState::default(),
-                    5.0 * TICK_SECONDS,
-                    1.0,
-                )
-                .unwrap();
+            for frame in 0..DAY_TICKS / ticks {
+                game.frame(target.view(), &ActionState::default(), 1.0, 1.0)
+                    .unwrap();
+                // As a window or a script would: frames nothing waits for pile up in memory
+                // where the GPU is slower than the loop, until there is none left.
+                gpu.device
+                    .poll(wgpu::PollType::wait_indefinitely())
+                    .unwrap();
                 let terrain = game.terrain_stats();
                 let now = game.client.world.stats().meshed;
                 let state = (now, terrain.uploaded, terrain.quads);
