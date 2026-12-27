@@ -401,6 +401,13 @@ mod tests {
             let meshed = game.client.world.stats().meshed;
             let quads = game.terrain_stats().quads;
             assert!(meshed > 0 && quads > 0);
+            // The server says the time once a second, so frames of a second have to end where its
+            // seconds do. Otherwise the client's clock is behind by however far into one the
+            // loading happened to end, which goes by the machine.
+            while !game.client.time().0.is_multiple_of(ticks) {
+                game.frame(target.view(), &ActionState::default(), TICK_SECONDS, 1.0)
+                    .unwrap();
+            }
             let start = game.client.time().0;
             for frame in 0..DAY_TICKS / ticks {
                 game.frame(target.view(), &ActionState::default(), 1.0, 1.0)
