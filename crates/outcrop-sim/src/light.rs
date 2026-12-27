@@ -673,6 +673,7 @@ mod tests {
             };
             let names = ["air", "air", "stone", "lantern", "glass", "ember"];
             let mut edits = 0;
+            let mut ticks = 0_u32;
             let mut walk = |sim: &mut Sim, player: &mut Player, x: i32, count: u32| {
                 player.walk_to(f64::from(x));
                 for _ in 0..count {
@@ -682,7 +683,12 @@ mod tests {
                 }
                 sim.tick();
                 player.read();
-                std::thread::sleep(Duration::from_micros(300));
+                // Now and then the workers catch up, so that there are loaded blocks to change
+                // however slow they are. In between, jobs are still at work.
+                ticks += 1;
+                if ticks.is_multiple_of(4) {
+                    finish_jobs(sim);
+                }
             };
             for tick in 0..60 {
                 let x = 6 * tick;
