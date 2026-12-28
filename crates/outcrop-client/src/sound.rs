@@ -9,7 +9,8 @@ use std::sync::Arc;
 use glam::DVec3;
 use outcrop_audio::{Listener, Loop, SoundId, Speaker};
 use outcrop_content::{BlockRegistry, Content, Material, Shape, StateProps};
-use outcrop_types::{BlockPos, BlockState, ItemId};
+use outcrop_physics::{TERMINAL_SPEED, boxes_of};
+use outcrop_types::{BlockPos, BlockState, ItemId, TICK_SECONDS};
 
 use crate::Client;
 use crate::fluid::Blocks;
@@ -18,9 +19,13 @@ use crate::fluid::Blocks;
 const MOST_NOISES: usize = 4;
 /// Blocks walked from one step to the next.
 const STRIDE: f64 = 1.9;
-/// Falling at least this fast, in blocks per second, a landing is heard.
-const HARD: f64 = 6.0;
-/// Further than this from one frame to the next, the player was put there.
+/// A landing after falling further than this, in blocks, is a step: walking off a slab, a
+/// stair or a block, and the end of a jump.
+const DROP: f64 = 0.3;
+/// Further than this, more than a jump down from a block, it is a thump.
+const REAL_FALL: f64 = 2.5;
+/// Further than this from one frame to the next, beyond what can be fallen in its time, the
+/// player was put there.
 const LEAP: f64 = 4.0;
 /// Seconds after a splash before the next, so that bobbing at the surface does not chatter.
 const SETTLE: f64 = 0.4;
@@ -98,6 +103,8 @@ pub struct Soundscape {
     before: Option<Before>,
     /// Blocks walked since the last step.
     walked: f64,
+    /// The highest the feet have been since they last had something under them.
+    peak: f64,
     /// Seconds until a splash is heard again.
     settling: f64,
     /// Seconds until the next look around for water.
@@ -117,6 +124,7 @@ impl Soundscape {
             content,
             before: None,
             walked: STRIDE / 2.0,
+            peak: 0.0,
             settling: 0.0,
             listen_in: 0.0,
             water: (0.0, None),
@@ -124,6 +132,13 @@ impl Soundscape {
             drip_in: 3.0,
             random: 0x9E37_79B9_7F4A_7C15,
         }
+    }
+
+    /// Call instead of [`Self::update`] while nothing is heard, so that what happens meanwhile
+    /// is not heard later.
+    pub fn rest(&mut self, client: &mut Client) {
+        client.noises.take().for_each(drop);
+        self.before = None;
     }
 
     /// Call once per frame, after [`Client::interact`]. Allocates nothing.
@@ -152,20 +167,28 @@ impl Soundscape {
     fn hear(&mut self, world: &impl Blocks, ears: Ears, dt: f64, out: &mut impl Speaker) {
         out.listen(ears.listener);
         let eye = ears.listener.position;
-        // Where nothing is known, nothing is made of it.
+        // Where nothing is known, there is nothing to hear.
         if world.block(BlockPos::containing(eye)).is_none() {
             self.before = None;
+            (self.listen_in, self.water) = (0.0, (0.0, None));
+            out.set_loop(Loop::Water, 0.0, None);
+            self.drift(0.0, dt, out);
             return;
         }
         let wet = self.is_water(world, ears.feet + DVec3::Y * 0.1);
+        // The player moves in steps of the simulation, so up to one more than the frame's time.
+        let reach = LEAP + TERMINAL_SPEED * (dt.clamp(0.0, 0.25) + TICK_SECONDS);
         let before = self
             .before
-            .filter(|before| before.ears.feet.distance(ears.feet) < LEAP);
-        if let Some(before) = before {
-            self.body(world, &before, ears, wet, dt, out);
-            if before.ears.held != ears.held {
-                out.play_at(SoundId::Click, None, 1.0);
+            .filter(|before| before.ears.feet.distance(ears.feet) < reach);
+        match before {
+            Some(before) => {
+                self.body(world, &before, ears, wet, dt, out);
+                if before.ears.held != ears.held {
+                    out.play_at(SoundId::Click, None, 1.0);
+                }
             }
+            None => self.peak = ears.feet.y,
         }
         self.before = Some(Before { ears, wet });
         self.water(world, eye, dt, out);
@@ -191,13 +214,26 @@ impl Soundscape {
             out.play_at(SoundId::Splash, feet, level);
             self.settling = SETTLE;
         }
+        // How far down a landing has come is the same at any frame rate, which the speed seen
+        // in the frame before it is not. Flying and water break a fall.
+        let fallen = self.peak - ears.feet.y;
+        self.peak = if ears.flying || wet || ears.on_ground {
+            ears.feet.y
+        } else {
+            self.peak.max(ears.feet.y)
+        };
         if ears.flying {
             return;
         }
-        let fall = -before.ears.velocity.y;
-        if ears.on_ground && !before.ears.on_ground && fall > HARD && !wet {
-            let level = (fall / 14.0).clamp(0.4, 1.0) as f32;
-            out.play_at(SoundId::Place(self.ground(world, ears.feet)), feet, level);
+        if ears.on_ground && !before.ears.on_ground && fallen > DROP && !wet {
+            let ground = self.ground(world, ears.feet);
+            if fallen > REAL_FALL {
+                let level = (fallen / 8.0).clamp(0.5, 1.0) as f32;
+                out.play_at(SoundId::Place(ground), feet, level);
+            } else {
+                let level = (fallen / 1.25).clamp(0.5, 1.0) as f32;
+                out.play_at(SoundId::Step(ground), feet, level);
+            }
             self.walked = 0.0;
         }
         let speed = ears.velocity.with_y(0.0).length();
@@ -235,7 +271,7 @@ impl Soundscape {
     }
 
     /// What the feet stand on: under the middle of the body, or under one of its corners at an
-    /// edge.
+    /// edge. Only what reaches up to the feet holds them: a slab beside a block does not.
     fn ground(&self, world: &impl Blocks, feet: DVec3) -> Material {
         const EDGE: f64 = 0.29;
         let under = [
@@ -249,8 +285,15 @@ impl Soundscape {
             .into_iter()
             .find_map(|(x, z)| {
                 let at = feet + DVec3::new(x * EDGE, -0.05, z * EDGE);
-                let props = self.props(world, BlockPos::containing(at))?;
-                (props.collision && props.material != Material::None).then_some(props.material)
+                let pos = BlockPos::containing(at);
+                let props = self.props(world, pos)?;
+                let within = at - pos.min_corner();
+                let holds = boxes_of(props).iter().any(|part| {
+                    (part.min.x..=part.max.x).contains(&within.x)
+                        && (part.min.z..=part.max.z).contains(&within.z)
+                        && (f64::from(pos.y) + part.max.y - feet.y).abs() < 0.1
+                });
+                (holds && props.material != Material::None).then_some(props.material)
             })
             .unwrap_or(Material::None)
     }
@@ -308,9 +351,7 @@ impl Soundscape {
         } else {
             ((DUSKY - sky) / DUSKY).clamp(0.0, 1.0)
         };
-        let step = DRIFT * dt as f32;
-        self.cave += (dark - self.cave).clamp(-step, step);
-        out.set_loop(Loop::Cave, self.cave, None);
+        self.drift(dark, dt, out);
         if self.cave < 0.7 {
             return;
         }
@@ -324,6 +365,13 @@ impl Soundscape {
             );
             out.play_at(SoundId::Drip, Some(eye + off), 1.0);
         }
+    }
+
+    /// Takes the air of a cave towards `dark`, a little per frame.
+    fn drift(&mut self, dark: f32, dt: f64, out: &mut impl Speaker) {
+        let step = DRIFT * dt as f32;
+        self.cave += (dark - self.cave).clamp(-step, step);
+        out.set_loop(Loop::Cave, self.cave, None);
     }
 
     /// From 0 up to 1. Xorshift: only for variety.
@@ -344,6 +392,8 @@ mod tests {
     use std::collections::HashMap;
     use std::path::Path;
 
+    use outcrop_physics::{Body, BodyState, MoveIntent, Voxels, step};
+
     use super::*;
 
     fn content() -> Arc<Content> {
@@ -351,11 +401,13 @@ mod tests {
         Content::load(&[pack]).unwrap()
     }
 
-    /// Air, but for what is put into it. Everything is known.
+    /// Air, but for what is put into it.
     struct Room {
         content: Arc<Content>,
         blocks: HashMap<BlockPos, BlockState>,
         sky: u8,
+        /// Whether the columns are there.
+        loaded: bool,
     }
 
     impl Room {
@@ -365,6 +417,7 @@ mod tests {
                 content: content(),
                 blocks: HashMap::new(),
                 sky: 15,
+                loaded: true,
             };
             for x in -20..20 {
                 for z in -20..20 {
@@ -382,7 +435,7 @@ mod tests {
 
     impl Blocks for Room {
         fn block(&self, pos: BlockPos) -> Option<BlockState> {
-            Some(self.blocks.get(&pos).copied().unwrap_or(BlockState::AIR))
+            (self.loaded).then(|| self.blocks.get(&pos).copied().unwrap_or(BlockState::AIR))
         }
 
         fn sky_light(&self, _: BlockPos) -> u8 {
@@ -493,24 +546,134 @@ mod tests {
         assert_eq!(ground, Material::None);
     }
 
-    #[test]
-    fn a_hard_landing_thumps_and_a_soft_one_does_not() {
-        let room = Room::floored("dirt");
-        for (speed, thumps) in [(2.0, 0), (9.0, 1)] {
-            let mut scape = Soundscape::new(Arc::clone(&room.content));
-            let mut heard = Heard::default();
-            let up = DVec3::new(0.5, 0.3, 0.5);
-            scape.hear(
-                &room,
-                ears(up, DVec3::NEG_Y * speed, false),
-                FRAME,
-                &mut heard,
-            );
-            let down = DVec3::new(0.5, 0.0, 0.5);
-            scape.hear(&room, ears(down, DVec3::ZERO, true), FRAME, &mut heard);
-            let thump = SoundId::Place(Material::Dirt);
-            assert_eq!(heard.ids(), vec![thump; thumps], "at {speed}");
+    /// Plays a walker on the blocks of `room` as the client does, in steps of the simulation,
+    /// and listens once per frame. Returns what was heard and where the walker ended.
+    fn simulate(
+        room: &Room,
+        from: DVec3,
+        intent: MoveIntent,
+        seconds: f64,
+        fps: f64,
+    ) -> (Heard, DVec3) {
+        let world = Voxels::new(&room.content.blocks, |pos| room.block(pos));
+        let mut walker = BodyState {
+            body: Body::PLAYER,
+            position: from,
+            velocity: DVec3::ZERO,
+            on_ground: false,
+        };
+        let mut scape = Soundscape::new(Arc::clone(&room.content));
+        let mut heard = Heard::default();
+        let mut clock = 0.0;
+        let now = ears(from, DVec3::ZERO, false);
+        scape.hear(room, now, 1.0 / fps, &mut heard);
+        for _ in 0..(seconds * fps) as u32 {
+            clock += 1.0 / fps;
+            while clock > TICK_SECONDS - 1.0e-6 {
+                clock -= TICK_SECONDS;
+                step(&mut walker, &intent, &world, TICK_SECONDS);
+            }
+            let now = ears(walker.position, walker.velocity, walker.on_ground);
+            scape.hear(room, now, 1.0 / fps, &mut heard);
         }
+        (heard, walker.position)
+    }
+
+    /// East, which is what yaw a quarter turn walks towards.
+    fn eastwards() -> MoveIntent {
+        MoveIntent {
+            forward: 1.0,
+            yaw: std::f32::consts::FRAC_PI_2,
+            ..MoveIntent::default()
+        }
+    }
+
+    fn count(heard: &Heard, wanted: SoundId) -> usize {
+        heard.ids().iter().filter(|id| **id == wanted).count()
+    }
+
+    #[test]
+    fn walking_downhill_and_jumping_along_sound_like_steps() {
+        // A terrace that goes down one block every second block.
+        let mut room = Room::floored("stone");
+        room.blocks.clear();
+        for x in -2..40 {
+            for z in -1..2 {
+                let top = -(x.max(0) / 2);
+                room.put(BlockPos::new(x, top - 1, z), "dirt");
+            }
+        }
+        for fps in [144.0, 60.0, 24.0] {
+            let (heard, end) = simulate(&room, DVec3::new(0.5, 0.0, 0.5), eastwards(), 4.0, fps);
+            assert!(end.y < -6.0, "walked down to {end}");
+            assert_eq!(count(&heard, SoundId::Place(Material::Dirt)), 0, "at {fps}");
+            let steps = count(&heard, SoundId::Step(Material::Dirt));
+            assert!(steps >= 6, "{steps} steps at {fps}");
+        }
+        let room = Room::floored("dirt");
+        let jumping = MoveIntent {
+            jump: true,
+            ..eastwards()
+        };
+        let (heard, _) = simulate(&room, DVec3::new(-18.5, 0.0, 0.5), jumping, 4.0, 60.0);
+        assert_eq!(count(&heard, SoundId::Place(Material::Dirt)), 0);
+        assert!(count(&heard, SoundId::Step(Material::Dirt)) >= 4);
+    }
+
+    #[test]
+    fn a_real_fall_thumps_at_any_frame_rate() {
+        let room = Room::floored("dirt");
+        let thump = SoundId::Place(Material::Dirt);
+        // From 40 blocks up, more than 2 blocks go by in a step of the simulation at the end.
+        for fps in [144.0, 60.0, 30.0, 10.0, 5.0] {
+            for (height, thumps) in [(1.0, 0), (2.25, 0), (3.0, 1), (40.0, 1), (200.0, 1)] {
+                let from = DVec3::new(0.5, height, 0.5);
+                let (heard, end) = simulate(&room, from, MoveIntent::default(), 5.0, fps);
+                assert_eq!(end.y, 0.0);
+                assert_eq!(count(&heard, thump), thumps, "{height} blocks at {fps}");
+            }
+        }
+        // Water breaks a fall.
+        let mut room = Room::floored("dirt");
+        room.put(BlockPos::new(0, 0, 0), "water");
+        room.put(BlockPos::new(0, 1, 0), "water");
+        let from = DVec3::new(0.5, 20.0, 0.5);
+        let (heard, _) = simulate(&room, from, MoveIntent::default(), 5.0, 30.0);
+        assert_eq!(heard.ids(), [SoundId::Splash]);
+    }
+
+    #[test]
+    fn a_slab_beside_the_block_underfoot_is_not_what_is_stepped_on() {
+        let mut room = Room::floored("stone");
+        // The middle of the body is over the slab, a corner still on the stone.
+        room.put(BlockPos::new(1, -1, 0), "planks_slab");
+        let scape = Soundscape::new(Arc::clone(&room.content));
+        let ground = scape.ground(&room, DVec3::new(1.1, 0.0, 0.5));
+        assert_eq!(ground, Material::Stone);
+        // Down on the slab itself, it is the slab.
+        let ground = scape.ground(&room, DVec3::new(1.5, -0.5, 0.5));
+        assert_eq!(ground, Material::Wood);
+    }
+
+    #[test]
+    fn the_loops_fade_where_nothing_is_loaded() {
+        let mut room = Room::floored("stone");
+        room.sky = 0;
+        room.put(BlockPos::new(3, 0, 0), "water");
+        let mut scape = Soundscape::new(Arc::clone(&room.content));
+        let mut heard = Heard::default();
+        let stand = ears(DVec3::new(0.5, 0.0, 0.5), DVec3::ZERO, true);
+        for _ in 0..600 {
+            scape.hear(&room, stand, FRAME, &mut heard);
+        }
+        assert_eq!((heard.cave(), heard.water().0), (1.0, 0.35));
+        room.loaded = false;
+        let played = heard.played.len();
+        for _ in 0..600 {
+            scape.hear(&room, stand, FRAME, &mut heard);
+        }
+        assert_eq!((heard.cave(), heard.water()), (0.0, (0.0, None)));
+        assert_eq!(heard.played.len(), played, "nor do drops fall");
     }
 
     #[test]

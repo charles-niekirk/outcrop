@@ -18,6 +18,8 @@ use crate::{Loop, SoundId};
 
 /// The most variants of one sound that are read.
 const MAX_VARIANTS: usize = 8;
+/// What all sounds together may take in memory. The base pack takes about 6 MiB.
+const BUDGET: usize = 64 << 20;
 
 /// The materials that can be heard: all but [`Material::None`].
 const MATERIALS: [Material; 10] = [
@@ -49,7 +51,7 @@ fn material_name(material: Material) -> Option<&'static str> {
     })
 }
 
-fn all_sounds() -> impl Iterator<Item = SoundId> {
+pub fn all_sounds() -> impl Iterator<Item = SoundId> {
     let of = |material| {
         [
             SoundId::Step(material),
@@ -92,11 +94,17 @@ pub struct Bank {
 impl Bank {
     /// Reads all sounds. What cannot be read is left out, with a warning.
     pub fn load(packs: &[PathBuf]) -> Self {
+        Self::load_within(packs, BUDGET)
+    }
+
+    /// Reads sounds until they take `left` bytes.
+    fn load_within(packs: &[PathBuf], mut left: usize) -> Self {
         let sounds = all_sounds()
-            .filter_map(|id| Some((id, variants(packs, &name(id)?))))
+            .filter_map(|id| Some((id, variants(packs, &name(id)?, MAX_VARIANTS, &mut left))))
             .filter(|(_, variants)| !variants.is_empty())
             .collect();
-        let loops = Loop::ALL.map(|which| variants(packs, loop_name(which)).into_iter().next());
+        // A loop has no variants: one file is enough.
+        let loops = Loop::ALL.map(|which| variants(packs, loop_name(which), 1, &mut left).pop());
         let bank = Self { sounds, loops };
         if !packs.is_empty() {
             let missing = all_sounds().filter(|id| bank.variants(*id).is_empty());
@@ -118,16 +126,22 @@ impl Bank {
     }
 }
 
-/// The files of the sound `name` in the last pack that has any.
-fn variants(packs: &[PathBuf], name: &str) -> Vec<StaticSoundData> {
+/// Up to `most` files of the sound `name` in the last pack that has any.
+fn variants(packs: &[PathBuf], name: &str, most: usize, left: &mut usize) -> Vec<StaticSoundData> {
     for pack in packs.iter().rev() {
         let folder = pack.join("sounds");
-        let numbered = (1..=MAX_VARIANTS)
-            .map_while(|n| read(&folder.join(format!("{name}_{n}.wav"))))
-            .flatten();
-        let mut found: Vec<_> = numbered.collect();
+        let mut found = Vec::new();
+        for n in 1..=MAX_VARIANTS {
+            let Some(sound) = read(&folder.join(format!("{name}_{n}.wav")), left) else {
+                break;
+            };
+            found.extend(sound);
+            if found.len() == most {
+                break;
+            }
+        }
         if found.is_empty() {
-            found.extend(read(&folder.join(format!("{name}.wav"))).flatten());
+            found.extend(read(&folder.join(format!("{name}.wav")), left).flatten());
         }
         if !found.is_empty() {
             return found;
@@ -137,7 +151,7 @@ fn variants(packs: &[PathBuf], name: &str) -> Vec<StaticSoundData> {
 }
 
 /// `None` if there is no such file, `Some(None)` if it is no good.
-fn read(path: &Path) -> Option<Option<StaticSoundData>> {
+fn read(path: &Path, left: &mut usize) -> Option<Option<StaticSoundData>> {
     let file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == ErrorKind::NotFound => return None,
@@ -156,12 +170,19 @@ fn read(path: &Path) -> Option<Option<StaticSoundData>> {
         return Some(None);
     }
     Some(match wav::decode(&bytes) {
-        Ok((sample_rate, frames)) => Some(StaticSoundData {
-            sample_rate,
-            frames,
-            settings: StaticSoundSettings::new(),
-            slice: None,
-        }),
+        Ok((sample_rate, frames)) => {
+            let Some(rest) = left.checked_sub(size_of_val(&*frames)) else {
+                tracing::warn!(path = %path.display(), "the sounds take too much memory");
+                return Some(None);
+            };
+            *left = rest;
+            Some(StaticSoundData {
+                sample_rate,
+                frames,
+                settings: StaticSoundSettings::new(),
+                slice: None,
+            })
+        }
         Err(error) => {
             tracing::warn!(path = %path.display(), "not a sound: {error}");
             None
@@ -192,6 +213,19 @@ mod tests {
                 .all(|which| bank.looped(which).is_some())
         );
         assert!(bank.variants(SoundId::Step(Material::None)).is_empty());
+    }
+
+    #[test]
+    fn all_sounds_together_stay_within_the_memory_they_may_take() {
+        let taken = |bank: &Bank| {
+            let sounds = bank.sounds.values().flatten();
+            let all = sounds.chain(bank.loops.iter().flatten());
+            all.map(|sound| size_of_val(&*sound.frames)).sum::<usize>()
+        };
+        let whole = taken(&Bank::load(&[base_pack()]));
+        assert!(whole > 4 << 20 && whole < BUDGET / 4, "{whole}");
+        let cut = Bank::load_within(&[base_pack()], 100_000);
+        assert!(taken(&cut) <= 100_000 && taken(&cut) > 50_000);
     }
 
     #[test]

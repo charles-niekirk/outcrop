@@ -3,11 +3,13 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::sync::Arc;
 
 use glam::DVec3;
 use kira::{AudioManager, AudioManagerSettings};
 use outcrop_content::Material;
 
+use crate::device::Pace;
 use crate::probe::{Probe, mixer};
 use crate::{AudioEngine, Command, Group, Listener, Loop, SoundId, Speaker};
 
@@ -63,7 +65,7 @@ fn counted(work: impl FnOnce()) -> usize {
 #[test]
 fn the_game_allocates_nothing_once_warm() {
     // With an audio thread that takes the messages in as they come, to a device that is none.
-    let mut engine = AudioEngine::start(Vec::new(), || {
+    let mut engine = AudioEngine::start(Vec::new(), Pace::default(), || {
         AudioManager::<Probe>::new(AudioManagerSettings::default())
     });
     let frame = |engine: &mut AudioEngine| {
@@ -94,10 +96,12 @@ fn the_callback_of_the_device_neither_allocates_nor_frees() {
         mixer.handle(Command::Loop { which, level, at });
         let position = DVec3::X * f64::from(i) * 0.05;
         mixer.handle(Command::Listen(Listener { position, yaw: 0.0 }));
-        let renderer = mixer.backend().renderer.as_mut().expect("it was started");
-        callbacks += counted(|| {
-            renderer.on_start_processing();
-            renderer.process(&mut samples, 2);
+        let card = Arc::clone(&mixer.backend().expect("it is open").card);
+        card.with_renderer(|renderer| {
+            callbacks += counted(|| {
+                renderer.on_start_processing();
+                renderer.process(&mut samples, 2);
+            });
         });
     }
     assert_eq!(callbacks, 0);

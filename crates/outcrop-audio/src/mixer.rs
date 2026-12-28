@@ -27,6 +27,8 @@ const FOLLOW: Duration = Duration::from_millis(40);
 const FADE: Duration = Duration::from_millis(400);
 /// A voice that has to make room.
 const DROP: Duration = Duration::from_millis(15);
+/// Everything, when the world that is heard goes away.
+pub const HUSH: Duration = Duration::from_millis(60);
 
 fn over(duration: Duration) -> Tween {
     Tween {
@@ -79,7 +81,8 @@ struct Looped {
 }
 
 pub struct Mixer<B: Backend> {
-    manager: AudioManager<B>,
+    /// The open device. Without one, what is to go on is kept, and nothing is played.
+    manager: Option<AudioManager<B>>,
     bank: Bank,
     volumes: Arc<Volumes>,
     listener: Listener,
@@ -92,9 +95,9 @@ pub struct Mixer<B: Backend> {
 }
 
 impl<B: Backend> Mixer<B> {
-    pub fn new(manager: AudioManager<B>, bank: Bank, volumes: Arc<Volumes>) -> Self {
+    pub fn new(bank: Bank, volumes: Arc<Volumes>) -> Self {
         Self {
-            manager,
+            manager: None,
             bank,
             volumes,
             listener: Listener::default(),
@@ -105,9 +108,38 @@ impl<B: Backend> Mixer<B> {
         }
     }
 
-    #[cfg(test)]
-    pub fn backend(&mut self) -> &mut B {
-        self.manager.backend_mut()
+    /// Plays on `manager` from now on. The loops take up where they were.
+    pub fn connect(&mut self, manager: AudioManager<B>) {
+        self.disconnect();
+        self.manager = Some(manager);
+        self.follow();
+    }
+
+    /// Lets the device go, and with it all that was playing.
+    pub fn disconnect(&mut self) {
+        self.voices.retain(|_| false);
+        for looped in &mut self.loops {
+            looped.handle = None;
+        }
+        self.manager = None;
+    }
+
+    /// The device, if one is open.
+    pub fn backend(&mut self) -> Option<&mut B> {
+        self.manager.as_mut().map(AudioManager::backend_mut)
+    }
+
+    /// Ends everything, softly: for when the world that was heard goes away.
+    pub fn hush(&mut self) {
+        while let Some(mut voice) = self.voices.over(0) {
+            voice.handle.stop(over(HUSH));
+        }
+        for looped in &mut self.loops {
+            looped.level = 0.0;
+            if let Some(mut handle) = looped.handle.take() {
+                handle.stop(over(HUSH));
+            }
+        }
     }
 
     pub fn handle(&mut self, command: Command) {
@@ -128,6 +160,7 @@ impl<B: Backend> Mixer<B> {
                 self.follow_loop(which);
             }
             Command::Volumes => self.follow(),
+            Command::Hush => self.hush(),
         }
     }
 
@@ -139,7 +172,7 @@ impl<B: Backend> Mixer<B> {
     fn play(&mut self, id: SoundId, at: Option<DVec3>, level: f32) {
         let (gain, pan) = heard(&self.listener, &self.volumes, id, at, level);
         let count = self.bank.variants(id).len();
-        if gain <= AUDIBLE || count == 0 {
+        if gain <= AUDIBLE || count == 0 || self.manager.is_none() {
             return;
         }
         self.forget_the_finished();
@@ -160,7 +193,9 @@ impl<B: Backend> Mixer<B> {
             .panning(Panning(pan))
             .playback_rate(pitch);
         let limit = self.room_for_voices();
-        let manager = &mut self.manager;
+        let Some(manager) = &mut self.manager else {
+            return;
+        };
         let dropped = self.voices.admit(gain, limit, || {
             let handle = manager.play(data).ok()?;
             Some(Voice {
@@ -229,7 +264,7 @@ impl<B: Backend> Mixer<B> {
             }
             return;
         }
-        let Some(data) = data else {
+        let (Some(data), Some(manager)) = (data, &mut self.manager) else {
             return;
         };
         tracing::debug!(?which, gain, pan, "loop");
@@ -238,7 +273,7 @@ impl<B: Backend> Mixer<B> {
             .volume(decibels(gain))
             .panning(Panning(pan))
             .fade_in_tween(over(FADE));
-        looped.handle = self.manager.play(data).ok();
+        looped.handle = manager.play(data).ok();
         (looped.gain, looped.pan) = (gain, pan);
         let limit = self.room_for_voices();
         while let Some(mut voice) = self.voices.over(limit) {
@@ -272,8 +307,9 @@ mod tests {
     use outcrop_content::Material;
 
     use super::*;
+    use crate::bank::all_sounds;
     use crate::mix::NEAR;
-    use crate::probe::{RATE, mixer, render};
+    use crate::probe::{RATE, manager, mixer, mixer_at, render};
 
     const STONE: SoundId = SoundId::Break(Material::Stone);
 
@@ -409,6 +445,14 @@ mod tests {
         water(&mut mixer, 0.0, None);
         let _ = peaks::<2>(&mut mixer, 1.0);
         assert_eq!(peaks(&mut mixer, 0.5), [0.0, 0.0]);
+        // Hushed, it stays away until it is asked for again.
+        water(&mut mixer, 1.0, None);
+        play(&mut mixer, None);
+        mixer.handle(Command::Hush);
+        let _ = peaks::<2>(&mut mixer, 0.5);
+        listen(&mut mixer, 1.0);
+        assert_eq!(peaks(&mut mixer, 0.5), [0.0, 0.0]);
+        assert_eq!(mixer.voices.len(), 0);
         // Out of reach is as good as off, and it comes back when the listener does.
         water(&mut mixer, 1.0, Some(DVec3::NEG_Z * 100.0));
         assert!(mixer.loops[0].handle.is_none());
@@ -423,27 +467,61 @@ mod tests {
     fn no_sound_of_the_pack_reaches_full_scale() {
         let mut mixer = mixer();
         let east = Some(DVec3::X * NEAR);
-        let materials = [
-            Material::Stone,
-            Material::Gravel,
-            Material::Leaves,
-            Material::Glass,
-        ];
-        let ids = (materials.into_iter())
-            .flat_map(|m| [SoundId::Step(m), SoundId::Break(m), SoundId::Place(m)])
-            .chain([SoundId::Splash, SoundId::Drip]);
-        for id in ids {
+        for id in all_sounds() {
+            // The click is of the menus, and has no place.
+            let at = east.filter(|_| id != SoundId::Click);
             // Every variant comes up, each at some pitch.
             for _ in 0..12 {
-                mixer.handle(Command::Play {
-                    id,
-                    at: east,
-                    level: 1.0,
-                });
+                mixer.handle(Command::Play { id, at, level: 1.0 });
                 let [_, right] = peaks(&mut mixer, 1.0);
                 assert!(right > 0.05 && right < 0.99, "{id:?} peaks at {right}");
             }
         }
+    }
+
+    #[test]
+    fn a_device_at_another_rate_than_the_files_plays_them_as_long_and_as_loud() {
+        // The click has one variant and one pitch, and lasts 30 ms.
+        let click = |rate: u32| {
+            let mut mixer = mixer_at(rate);
+            mixer.handle(Command::Play {
+                id: SoundId::Click,
+                at: None,
+                level: 1.0,
+            });
+            let frames = render(&mut mixer, rate as usize / 2);
+            let heard = |frame: &[f32; 2]| frame[0].abs() > 0.001;
+            let first = frames.iter().position(heard).expect("it is heard");
+            let last = frames.iter().rposition(heard).expect("it is heard");
+            let seconds = (last - first) as f64 / f64::from(rate);
+            let peak = frames.iter().fold(0.0, |p: f32, f| p.max(f[0].abs()));
+            (seconds, peak)
+        };
+        let (seconds, peak) = click(RATE);
+        for rate in [48_000, 44_100, 8_000] {
+            let (other, other_peak) = click(rate);
+            assert!((other - seconds).abs() < 0.004, "{rate}: {other} {seconds}");
+            assert!(
+                (other_peak / peak - 1.0).abs() < 0.3,
+                "{rate}: {other_peak}"
+            );
+        }
+    }
+
+    #[test]
+    fn without_a_device_the_loops_wait_for_one() {
+        let mut mixer = mixer();
+        mixer.disconnect();
+        play(&mut mixer, None);
+        mixer.handle(Command::Loop {
+            which: Loop::Cave,
+            level: 1.0,
+            at: None,
+        });
+        assert_eq!(mixer.voices.len(), 0);
+        assert!(mixer.loops.iter().all(|looped| looped.handle.is_none()));
+        mixer.connect(manager(Default::default()));
+        assert!(peaks::<2>(&mut mixer, 1.0)[0] > 0.01);
     }
 
     #[test]

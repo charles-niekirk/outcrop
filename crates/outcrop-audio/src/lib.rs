@@ -3,13 +3,14 @@
 //! [`AudioEngine`] is what the game holds. It only posts small messages to a thread of its own,
 //! which opens the audio device, reads the sounds of the packs and keeps track of what is
 //! playing. So the game never waits for the device, not even while it opens, and calls that are
-//! made in every frame allocate nothing. Without a device, or with [`AudioEngine::silent`], all
-//! calls do nothing.
+//! made in every frame allocate nothing. While there is no device, or with
+//! [`AudioEngine::silent`], nothing is heard. A device that is lost is replaced when one is back.
 //!
 //! The mixing itself is kira's, in the callback of the device: that thread only ever reads the
 //! samples that are in memory already, and neither allocates nor locks.
 
 mod bank;
+mod device;
 mod mix;
 mod mixer;
 mod voices;
@@ -23,17 +24,15 @@ mod probe;
 use std::fmt::Display;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread;
 
 use glam::DVec3;
-use kira::backend::Backend;
 use kira::{AudioManager, AudioManagerSettings, DefaultBackend};
 use outcrop_content::Material;
 
-use bank::Bank;
-use mixer::Mixer;
+use device::{Device, Pace};
 
 pub use voices::MAX_VOICES;
 
@@ -138,6 +137,8 @@ enum Command {
     },
     /// A volume has changed.
     Volumes,
+    /// The world that was heard is gone.
+    Hush,
 }
 
 /// The volumes, apart from the messages so that no change of one can be lost.
@@ -177,6 +178,8 @@ pub struct AudioEngine {
     volumes: Arc<Volumes>,
     /// `None` if nothing will ever be heard.
     commands: Option<SyncSender<Command>>,
+    /// Whether the audio thread has a device open.
+    on: Arc<AtomicBool>,
 }
 
 impl AudioEngine {
@@ -185,42 +188,53 @@ impl AudioEngine {
         Self {
             volumes: Arc::default(),
             commands: None,
+            on: Arc::default(),
         }
     }
 
     /// Plays the sounds in the `sounds` folders of `packs`, where a later pack overrides an
     /// earlier one, on the default device. Returns at once: the device opens meanwhile. Without
-    /// one, a warning is logged and the game goes on in silence.
+    /// one, a warning is logged, the game goes on in silence, and it is tried again now and then.
     pub fn open(packs: &[PathBuf]) -> Self {
-        Self::start(packs.to_vec(), || {
+        Self::start(packs.to_vec(), Pace::default(), || {
             AudioManager::<DefaultBackend>::new(AudioManagerSettings::default())
         })
     }
 
-    fn start<B: Backend, E: Display>(
+    fn start<D: Device, E: Display>(
         packs: Vec<PathBuf>,
-        open: impl FnOnce() -> Result<AudioManager<B>, E> + Send + 'static,
+        pace: Pace,
+        open: impl FnMut() -> Result<AudioManager<D>, E> + Send + 'static,
     ) -> Self {
         let volumes = Arc::<Volumes>::default();
         let (commands, inbox) = sync_channel(QUEUE);
         let shared = Arc::clone(&volumes);
+        let on = Arc::<AtomicBool>::default();
+        let says_on = Arc::clone(&on);
         // Nobody waits for it: a device may take seconds to open, or hang.
         let thread = thread::Builder::new()
             .name("audio".into())
-            .spawn(move || run(&inbox, &packs, shared, open));
+            .spawn(move || device::run(&inbox, &packs, shared, &says_on, pace, open));
         if let Err(error) = &thread {
             tracing::warn!("no sound: the audio thread cannot start: {error}");
         }
         Self {
             volumes,
             commands: thread.is_ok().then_some(commands),
+            on,
         }
     }
 
-    /// Whether it is worth working out what to play: `false` for a silent engine. Whether a
-    /// device has opened is not known here.
+    /// Whether it is worth working out what to play: a device is open. `false` for a silent
+    /// engine, while the first device opens, and while there is none.
     pub fn is_on(&self) -> bool {
-        self.commands.is_some()
+        self.on.load(Ordering::Relaxed)
+    }
+
+    /// Ends everything that is playing, softly. For when the world that was heard goes away
+    /// and the engine stays. Dropping the engine does the same.
+    pub fn hush(&self) {
+        self.send(Command::Hush);
     }
 
     /// Plays a sound at a place in the world, or right in the ears with `None`.
@@ -238,8 +252,7 @@ impl AudioEngine {
         self.volumes.get(group)
     }
 
-    /// Never waits: what the thread has no room for is lost, and so is everything once the
-    /// thread has given up.
+    /// Never waits: what the thread has no room for is lost.
     fn send(&self, command: Command) {
         if let Some(commands) = &self.commands {
             let _ = commands.try_send(command);
@@ -258,34 +271,6 @@ impl Speaker for AudioEngine {
 
     fn set_loop(&mut self, which: Loop, level: f32, at: Option<DVec3>) {
         self.send(Command::Loop { which, level, at });
-    }
-}
-
-/// The audio thread: ends when the engine is dropped, or if there is no device.
-fn run<B: Backend, E: Display>(
-    inbox: &Receiver<Command>,
-    packs: &[PathBuf],
-    volumes: Arc<Volumes>,
-    open: impl FnOnce() -> Result<AudioManager<B>, E>,
-) {
-    let bank = Bank::load(packs);
-    let manager = match open() {
-        Ok(manager) => manager,
-        Err(error) => {
-            tracing::warn!("no sound: the audio device cannot be opened: {error}");
-            return;
-        }
-    };
-    tracing::info!("sound is on");
-    let mut mixer = Mixer::new(manager, bank, volumes);
-    // What was to be played while the device opened is old news. The rest still holds.
-    for command in inbox.try_iter() {
-        if !matches!(command, Command::Play { .. }) {
-            mixer.handle(command);
-        }
-    }
-    for command in inbox {
-        mixer.handle(command);
     }
 }
 
@@ -327,12 +312,13 @@ mod tests {
     #[test]
     fn without_a_device_the_game_goes_on_in_silence() {
         let (failed, has_failed) = channel();
-        let mut engine = AudioEngine::start(Vec::new(), move || {
-            failed.send(()).unwrap();
+        let mut engine = AudioEngine::start(Vec::new(), Pace::default(), move || {
+            let _ = failed.send(());
             Err::<AudioManager<Probe>, _>("no device here")
         });
         has_failed.recv_timeout(Duration::from_secs(10)).unwrap();
         use_everything(&mut engine);
+        assert!(!engine.is_on());
     }
 
     /// The device opens on the audio thread. Here it never does, until the test says so: every
@@ -342,7 +328,7 @@ mod tests {
         let (gate, shut) = channel::<()>();
         let (done, finished) = channel();
         thread::spawn(move || {
-            let mut engine = AudioEngine::start(Vec::new(), move || {
+            let mut engine = AudioEngine::start(Vec::new(), Pace::default(), move || {
                 let _ = shut.recv();
                 Err::<AudioManager<Probe>, _>("late")
             });

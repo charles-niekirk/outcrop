@@ -60,7 +60,7 @@ const BREAK: f64 = -18.0;
 const PLACE: f64 = -19.0;
 const SPLASH: f64 = -19.0;
 const WATER: f64 = -27.0;
-const CAVE: f64 = -32.0;
+const CAVE: f64 = -30.0;
 const DRIP: f64 = -22.0;
 const CLICK: f64 = -23.0;
 

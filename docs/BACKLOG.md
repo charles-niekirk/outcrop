@@ -63,5 +63,4 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - The mix has no limiter: each sound stays below full scale, but several loud ones at once can add up past it (`outcrop-audio/src/lib.rs`, PR-307).
 - Changes that the server makes are silent, such as sand landing or water pouring, and so will other players be: they would need a message that says why a block changed (`outcrop-client/src/sound.rs`, PR-307).
 - Loops go on at their last level while the window is hidden or minimised, as no frames are drawn then, and sounds go on in a window without focus (`app/outcrop/src/window.rs`, PR-307).
-- kira 0.12 follows a change of the default output device on macOS only when the old one is lost, so plugging in headphones may not move the sound until a restart (PR-307, not tried).
 - PR-602: on Windows the audio thread has normal priority, as kira's `cpal-realtime` is off. Try it if sound crackles while the workers are busy (PR-307, not tried).

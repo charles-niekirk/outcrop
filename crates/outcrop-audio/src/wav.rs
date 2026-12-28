@@ -1,5 +1,6 @@
 //! Reads the WAV files of packs: 16-bit PCM, mono or stereo. Files are not to be trusted, so
-//! nothing here panics or takes more memory than the file.
+//! nothing here panics, and a sound takes at most four times the memory of its file: each
+//! sample of a mono file is played to both ears as `f32`.
 
 use std::sync::Arc;
 

@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use outcrop_content::Content;
 use outcrop_types::BlockState;
 
+use super::dsp::{Filter, RATE, samples};
 use super::measure::{peak, trim};
 use super::*;
 
@@ -67,6 +68,67 @@ fn every_material_of_the_base_pack_has_its_sounds() {
     for material in used {
         let known = MATERIALS.iter().any(|(other, _)| *other == material);
         assert!(known, "{material:?} has no sounds");
+    }
+}
+
+/// The samples of the three variants of a sound, one after another.
+fn variants(sounds: &[Sound], name: &str) -> Vec<f64> {
+    let wanted = |sound: &&Sound| sound.name.starts_with(&format!("{name}_"));
+    let found = sounds.iter().filter(wanted);
+    found.flat_map(|sound| sound.samples.clone()).collect()
+}
+
+/// How often the wave crosses zero, as a pitch: a rough measure of how bright a noise is.
+fn brightness(sound: &[f64]) -> f64 {
+    let crossings = sound.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0));
+    crossings.count() as f64 / 2.0 / (sound.len() as f64 / f64::from(RATE))
+}
+
+/// Grass and sand are both swishes, gravel and snow both crunches. Each pair is kept far apart.
+#[test]
+fn materials_that_are_alike_are_an_octave_apart() {
+    let sounds = all();
+    let of = |name| brightness(&variants(&sounds, name));
+    for (bright, dark) in [("step_sand", "step_grass"), ("step_gravel", "step_snow")] {
+        let (high, low) = (of(bright), of(dark));
+        assert!(high > 2.0 * low, "{bright} {high} Hz, {dark} {low} Hz");
+    }
+}
+
+/// Small speakers give next to nothing below 200 Hz.
+#[test]
+fn the_cave_is_heard_on_small_speakers() {
+    let sounds = all();
+    let cave = sounds.iter().find(|sound| sound.name == "cave").unwrap();
+    let energy = |sound: &[f64]| sound.iter().map(|x| x * x).sum::<f64>();
+    let mut low_cut = [Filter::high(200.0, 0.7), Filter::high(200.0, 0.7)];
+    let above: Vec<f64> = (cave.samples.iter())
+        .map(|&x| low_cut.iter_mut().fold(x, |x, filter| filter.next(x)))
+        .collect();
+    let share = energy(&above) / energy(&cave.samples);
+    assert!(share > 0.5, "{share}");
+}
+
+#[test]
+fn a_step_on_glass_rings() {
+    for sound in all().iter().filter(|s| s.name.starts_with("step_glass")) {
+        let windows: Vec<f64> = (sound.samples.chunks(samples(0.005))).map(peak).collect();
+        let loudest = peak(&windows);
+        let last = windows.iter().rposition(|&w| w > loudest / 10.0).unwrap();
+        assert!(last * 5 >= 120, "{} rings for {} ms", sound.name, last * 5);
+    }
+}
+
+#[test]
+fn the_echoes_of_a_drip_do_not_come_evenly() {
+    for seed in 0..100 {
+        let echoes = world::echoes(&mut Rng::new(seed));
+        let gaps = [1, 2, 3].map(|i| echoes[i].0 - echoes[i - 1].0);
+        assert!(
+            gaps[1] > 1.4 * gaps[0] && gaps[1] > 1.1 * gaps[2],
+            "{gaps:?}"
+        );
+        assert!(gaps[2] > 1.1 * gaps[0], "{gaps:?}");
     }
 }
 

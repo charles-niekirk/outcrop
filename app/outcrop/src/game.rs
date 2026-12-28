@@ -248,6 +248,8 @@ impl Game {
         self.client.interact(actions, dt)?;
         if self.audio.is_on() {
             (self.soundscape).update(&mut self.client, dt, &mut self.audio);
+        } else {
+            self.soundscape.rest(&mut self.client);
         }
         if self.timing == Timing::Live && !self.client.world.has_shown_edits() {
             // Now, so that the workers have the rest of the frame to be done in time for it.
@@ -396,8 +398,15 @@ impl Game {
     /// for those in the queue.
     pub fn close(self) -> Result<()> {
         let Self {
-            client, host, jobs, ..
+            audio,
+            client,
+            host,
+            jobs,
+            ..
         } = self;
+        // First: the world's sounds must not go on while it is saved and let go.
+        audio.hush();
+        drop(audio);
         client.leave();
         let stopped = host.stop();
         jobs.shutdown();

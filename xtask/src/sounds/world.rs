@@ -42,21 +42,33 @@ pub fn water(rng: &mut Rng) -> Vec<f64> {
     sound.0
 }
 
-/// The air of a cave: a low drone that breathes, and a faint moan of wind.
+/// The air of a cave: a low drone that breathes, and wind that moans above it, where small
+/// speakers can still be heard.
 pub fn cave(rng: &mut Rng) -> Vec<f64> {
     let length = samples(6.0);
     let mut sound = Track(vec![0.0; length]);
     for (filter, waves, low, gain) in [
-        (Filter::low(130.0, 0.8), 1, 0.55, 1.0),
-        (Filter::band(95.0, 2.0), 3, 0.3, 0.5),
-        (Filter::band(380.0, 7.0), 2, 0.0, 0.13),
-        (Filter::band(610.0, 9.0), 3, 0.0, 0.06),
+        (Filter::low(130.0, 0.8), 1, 0.55, 0.36),
+        (Filter::band(95.0, 2.0), 3, 0.3, 0.18),
+        (Filter::band(330.0, 6.0), 2, 0.3, 0.62),
+        (Filter::band(540.0, 8.0), 3, 0.0, 0.48),
+        (Filter::band(820.0, 2.0), 1, 0.3, 0.09),
     ] {
         let air = looped_noise(rng, filter, length);
         let level = swell(length, waves, rng.unit(), low);
         sound.wrap(0.0, gain, air.into_iter().zip(level).map(|(x, l)| x * l));
     }
     sound.0
+}
+
+/// When a drop is heard, and how loud: at once, and then from walls at uneven distances, a short
+/// way, a long one and a middling one.
+pub fn echoes(rng: &mut Rng) -> [(f64, f64); 4] {
+    let mut at = 0.0;
+    [(0.0, 1.0), (0.07, 0.34), (0.17, 0.15), (0.11, 0.06)].map(|(way, gain)| {
+        at += rng.about(way, 0.15);
+        (at, rng.about(gain, 0.25).min(1.0))
+    })
 }
 
 /// A drop into a puddle somewhere in the dark, and its echoes.
@@ -67,11 +79,10 @@ pub fn drip(rng: &mut Rng) -> Vec<f64> {
     let tick = Filter::band(rng.range(2800.0, 4200.0), 2.0);
     drop.add(0.0, 0.25, burst(rng, tick, 0.001, 0.003));
     let mut sound = Track::default();
-    let gap = rng.range(0.10, 0.15);
-    // Each echo comes later, fainter and duller than the last.
-    for (i, gain) in [1.0, 0.32, 0.13, 0.05].into_iter().enumerate() {
+    // Each echo is fainter and duller than the last.
+    for (i, (at, gain)) in echoes(rng).into_iter().enumerate() {
         let mut dull = Filter::low(5000.0 / (1.0 + i as f64), 0.7);
-        sound.add(gap * i as f64, gain, drop.0.iter().map(|&x| dull.next(x)));
+        sound.add(at, gain, drop.0.iter().map(|&x| dull.next(x)));
     }
     sound.0
 }
