@@ -4,7 +4,9 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
-use outcrop_content::{Content, MAX_TEXTURES, Material, Property, RenderLayer, Shape, Tint};
+use outcrop_content::{
+    Content, MAX_SURFACE_DEPTH, MAX_TEXTURES, Material, Property, RenderLayer, Shape, Tint,
+};
 use outcrop_types::{BlockState, Direction, Error, ItemId};
 use tempfile::TempDir;
 
@@ -594,4 +596,104 @@ fn behaviours_that_make_no_sense() {
         assert_mentions(&message, &["block `stone`"]);
         assert_mentions(&message, &parts);
     }
+}
+
+const BIOME_BLOCKS: (&str, &str) = (
+    "blocks/a.ron",
+    r#"{ "rock": (), "turf": (), "sea": (shape: Fluid) }"#,
+);
+
+/// A biome with these fields after those that it has to have.
+fn biome(fields: &str) -> String {
+    format!(
+        r#"{{ "moor": (
+            colours: (grass: (1, 2, 3), foliage: (4, 5, 6), water: (7, 8, 9)),
+            ground: (floor: "rock", rock: "rock", sea: "sea"),
+            {fields}
+        ) }}"#
+    )
+}
+
+#[test]
+fn a_biome_says_where_it_is_and_what_it_is_made_of() {
+    let fields = r#"
+        climate: (temperature: (max: -0.5), erosion: (min: 0.0, max: 0.25)),
+        relief: (crags: 0.5),
+        surface: [
+            (block: "rock", depth: 3, slope: (min: 2)),
+            (block: "turf", height: (max: 90), noise: (min: 0.1), shore: (max: 8)),
+        ],
+    "#;
+    let content = load(&[BIOME_BLOCKS, ("biomes/a.ron", &biome(fields))]).unwrap();
+    let state = |name| content.blocks.state(name).unwrap();
+    let moor = content
+        .biomes
+        .get(content.biomes.id("moor").unwrap())
+        .unwrap();
+    assert!(moor.climate.temperature.contains(-0.9));
+    assert_eq!(moor.climate.temperature.distance(0.0), 0.5);
+    assert!(moor.climate.humidity.is_all());
+    assert_eq!((moor.relief.hills, moor.relief.crags), (1.0, 0.5));
+    assert_eq!(moor.colours.foliage, [4, 5, 6]);
+    assert_eq!(moor.ground.sea, state("sea"));
+    let [cliff, turf] = &moor.surface[..] else {
+        panic!("two rules");
+    };
+    assert_eq!((cliff.block, cliff.depth), (state("rock"), 3));
+    assert!(!cliff.slope.contains(1.9) && cliff.shore.is_all());
+    assert_eq!((turf.block, turf.depth), (state("turf"), 1));
+    assert!(turf.shore.contains(8.0) && !turf.shore.contains(f32::INFINITY));
+
+    // Without any, there is nothing wrong until terrain is asked for.
+    assert!(load(&[BIOME_BLOCKS]).unwrap().biomes.is_empty());
+}
+
+#[test]
+fn bad_biomes() {
+    let too_deep = format!(
+        "surface: [(block: \"rock\", depth: {})]",
+        MAX_SURFACE_DEPTH + 1
+    );
+    let too_many = format!("surface: [{}]", "(block: \"rock\"),".repeat(65));
+    for (fields, parts) in [
+        ("wind: 3", &["wind"][..]),
+        (
+            "climate: (temperature: (min: 0.5, max: 0.2))",
+            &["temperature", "min"],
+        ),
+        ("climate: (humidity: (min: NaN))", &["humidity"]),
+        ("climate: (erosion: (min: inf))", &["erosion"]),
+        ("relief: (hills: 1.5)", &["hills", "0 to 1"]),
+        ("relief: (crags: NaN)", &["crags"]),
+        (
+            "surface: [(block: \"mud\")]",
+            &["unknown block state `mud`"],
+        ),
+        (
+            "surface: [(block: \"rock\"), (block: \"rock\", depth: 0)]",
+            &["rule 2", "depth"],
+        ),
+        (
+            "surface: [(block: \"rock\", shore: (max: 40))]",
+            &["rule 1", "shore"],
+        ),
+        (
+            "surface: [(block: \"rock\", slope: (min: 3, max: 2))]",
+            &["rule 1", "slope"],
+        ),
+        (&too_deep, &["rule 1", "depth"]),
+        (&too_many, &["at most 64"]),
+    ] {
+        let files = [BIOME_BLOCKS, ("biomes/a.ron", &biome(fields))];
+        let message = refuse(&files, "biomes/a.ron");
+        assert_mentions(&message, &["biome `moor`"]);
+        assert_mentions(&message, parts);
+    }
+    let twice = [
+        BIOME_BLOCKS,
+        ("biomes/a.ron", &biome("")),
+        ("biomes/b.ron", &biome("")),
+    ];
+    let message = refuse(&twice, "biomes/b.ron");
+    assert_mentions(&message, &["biome `moor`", "already defined", "a.ron"]);
 }

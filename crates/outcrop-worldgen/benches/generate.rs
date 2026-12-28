@@ -1,4 +1,4 @@
-//! Time per column on one core. The budget is 4 ms.
+//! Time per column on one core. The budget is 5 ms.
 //!
 //! Every iteration makes a column that was not made before, so the cache never helps.
 

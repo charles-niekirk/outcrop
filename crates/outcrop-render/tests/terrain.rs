@@ -173,7 +173,7 @@ fn moving_blocks_match_golden() {
         MovingBlock {
             position: corner + DVec3::from(position),
             textures: props.textures,
-            tint: props.tint,
+            tint: props.tint as u8,
             light,
         }
     };

@@ -60,6 +60,7 @@ impl Default for FluidScratch {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Top {
     state: BlockState,
+    tint: u8,
     heights: [u8; 4],
     depths: [u8; 4],
     light: [u8; 4],
@@ -264,8 +265,10 @@ fn find_top(
         let at = |(ax, az)| (z + dz + az + 1) as usize * PADDED + (x + dx + ax + 1) as usize;
         around.map(|a| depths[at(a)]).iter().sum()
     });
+    let props = models.registry.props(state);
     Some(Top {
         state,
+        tint: models.tint(props, [x, y, z].map(|c| c as usize)),
         heights,
         depths,
         light: light.to_le_bytes(),
@@ -321,7 +324,7 @@ fn merge_tops(
             }
         });
         // Also seen from below.
-        list(props, mesh).push(quad(props, corners, Direction::Up, true));
+        list(props, mesh).push(quad(props, top.tint, corners, Direction::Up, true));
     }
 }
 
@@ -364,11 +367,12 @@ fn add_side(
     });
     // From inside it is seen against the open. Glass has a face there already.
     let open = models.props(front).shape != Shape::Cube;
-    list(props, mesh).push(quad(props, corners, side, open));
+    list(props, mesh).push(quad(props, models.tint(props, block), corners, side, open));
 }
 
 fn quad(
     props: &StateProps,
+    tint: u8,
     corners: [ModelCorner; 4],
     side: Direction,
     double_sided: bool,
@@ -376,7 +380,7 @@ fn quad(
     ModelQuad::new(&ModelFields {
         corners,
         texture: props.textures[side.index()],
-        tint: props.tint as u8,
+        tint,
         side: Some(side),
         cutout: props.render == RenderLayer::Cutout,
         double_sided,

@@ -4,10 +4,11 @@ mod common;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::sync::Arc;
 
 use common::World;
 use outcrop_mesh::{Scratch, SectionMesh, mesh_section};
-use outcrop_types::BlockState;
+use outcrop_types::{BiomeId, BlockState, COLUMN_AREA};
 
 thread_local! {
     /// Per thread, so that the test harness does not count.
@@ -63,7 +64,15 @@ fn a_warm_call_allocates_nothing() {
         common::checkerboard(registry),
         common::harbour(registry, 2),
     ]
-    .map(|world| world.neighbourhood());
+    .map(|world| {
+        // Two biomes in stripes, so that every kind of tint is blended.
+        let stripes: Arc<[_]> = (0..COLUMN_AREA)
+            .map(|i| BiomeId((i / 7 % 2) as u8))
+            .collect();
+        let biomes = std::array::from_fn(|_| Arc::clone(&stripes));
+        let tints = Arc::clone(content.biomes.tints());
+        world.neighbourhood().with_biomes(biomes, tints)
+    });
     let mut scratch = Scratch::default();
     let mut mesh = SectionMesh::default();
     let mut round = || {

@@ -41,7 +41,7 @@ pub fn column(content: &Content, pos: ColumnPos, seed: u32) -> Column {
         *height = (i as u32).wrapping_add(seed) as i16 % 300;
     }
     for (i, biome) in column.biomes_mut().iter_mut().enumerate() {
-        *biome = BiomeId((i as u32 / 64 + seed) as u8);
+        *biome = BiomeId(((i as u32 / 64 + seed) % content.biomes.len() as u32) as u8);
     }
     column.stage = ColumnStage::Features;
     column

@@ -8,13 +8,13 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use common::{Screen, camera, content, expected, settle, solid, square, terrain};
-use glam::DVec3;
+use glam::{DVec3, Vec3};
 use outcrop_client::ClientWorld;
 use outcrop_content::{Content, Tint};
 use outcrop_jobs::{JobCounts, JobPool};
 use outcrop_mesh::{FaceLinks, connectivity};
 use outcrop_types::{
-    BlockPos, BlockState, ColumnPos, LocalPos, MIN_Y, SECTION_VOLUME, SECTIONS_PER_COLUMN,
+    BiomeId, BlockPos, BlockState, ColumnPos, LocalPos, MIN_Y, SECTION_VOLUME, SECTIONS_PER_COLUMN,
     SectionPos,
 };
 use outcrop_world::{Column, Light, LightSection, Section};
@@ -516,7 +516,10 @@ fn the_fluid_around_the_eye_ends_at_its_surface_and_is_as_bright_as_there() {
 
     let top = at(16.0, 60.5).expect("in the lake");
     assert_eq!(top.surface, 60.875);
-    assert_eq!(top.tint, Tint::Water);
+    // Of the first biome, as the columns say nothing else.
+    let colour = content.biomes.tints().colour(Tint::Water, BiomeId(0));
+    let colour = Vec3::from(colour.map(|c| f32::from(c) / 255.0));
+    assert!((top.tint - colour).length() < 1e-6);
     assert!((top.sky - 1.0).abs() < 1e-6 && (top.block - 0.2).abs() < 1e-6);
     // The same surface from the bottom, and from so little above it that the picture dips in.
     assert_eq!(at(16.0, 41.2).expect("in the lake").surface, 60.875);
@@ -526,6 +529,75 @@ fn the_fluid_around_the_eye_ends_at_its_surface_and_is_as_bright_as_there() {
     // Dark under the roof, and nothing where no world is known.
     assert_eq!(at(48.0, 50.0).expect("in the other").sky, 0.0);
     assert_eq!(at(-16.0, 50.0), None);
+}
+
+/// From one biome into another the colour of the water around the eye changes evenly, over the five
+/// blocks that a block at the border sees too.
+#[test]
+fn the_colour_around_the_eye_goes_over_from_one_biome_to_the_next() {
+    let content = &*CONTENT;
+    let water = content.blocks.state("water").expect("in the base pack");
+    let biome = |name| content.biomes.id(name).expect("in the base pack");
+    let (west, east) = (biome("desert"), biome("ocean"));
+    let mut world = ClientWorld::new(Arc::clone(content), Arc::clone(&JOBS));
+    for x in [0, 1] {
+        let mut column = Column::empty(ColumnPos::new(x, 0));
+        column.sections[8] = Arc::new(Section::uniform(water));
+        column.biomes_mut().fill(if x == 0 { west } else { east });
+        world.load(Arc::new(column));
+    }
+    let y = f64::from(ColumnPos::new(0, 0).section(8).origin().y) + 9.0;
+    let mut at = |x: f64| {
+        let view = world.fluid_around(&camera(DVec3::new(x, y, 16.3)));
+        view.expect("in the water").tint * 255.0
+    };
+    let colour = |biome| {
+        let colour = content.biomes.tints().colour(Tint::Water, biome);
+        Vec3::from(colour.map(f32::from))
+    };
+    let (from, to) = (colour(west), colour(east));
+    for (x, share) in [
+        (20.0, 0.0),
+        (29.4, 0.0),
+        (30.5, 0.2),
+        (32.0, 0.5),
+        (32.25, 0.55),
+        (34.6, 1.0),
+    ] {
+        let off = (at(x) - from.lerp(to, share)).abs().max_element();
+        assert!(off < 1e-3, "{x}: {off}");
+    }
+}
+
+/// The same blocks in another biome: the colours change, also those next door.
+#[test]
+fn a_column_with_other_biomes_is_meshed_again_with_its_neighbours() {
+    let content = &*CONTENT;
+    let grass = content
+        .blocks
+        .state("grass_block")
+        .expect("in the base pack");
+    let biome = |name| content.biomes.id(name).expect("in the base pack");
+    let mut world = ClientWorld::new(Arc::clone(content), Arc::clone(&JOBS));
+    let mut screen = Screen::default();
+    let column = |pos, biome| {
+        let mut column = Column::empty(pos);
+        column.sections[4] = Arc::new(Section::uniform(grass));
+        column.biomes_mut().fill(biome);
+        Arc::new(column)
+    };
+    square(2).for_each(|pos| world.load(column(pos, biome("plains"))));
+    settle(&mut world, &camera(EYE), &mut screen);
+    let before = screen.meshes.clone();
+
+    let changed = ColumnPos::new(0, 0);
+    world.load(column(changed, biome("desert")));
+    settle(&mut world, &camera(EYE), &mut screen);
+    check(&world, content, &screen);
+    for pos in square(1) {
+        let section = pos.section(4);
+        assert!(screen.meshes[&section] != before[&section], "{pos:?}");
+    }
 }
 
 #[test]

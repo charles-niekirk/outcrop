@@ -148,6 +148,11 @@ impl Column {
         self.biomes[column_index(x, z)]
     }
 
+    /// All biomes in [`column_index`] order. Cheap to clone.
+    pub fn biomes(&self) -> &Arc<[BiomeId]> {
+        &self.biomes
+    }
+
     /// Mutable biomes in [`column_index`] order. Copies if shared.
     pub fn biomes_mut(&mut self) -> &mut [BiomeId] {
         Arc::make_mut(&mut self.biomes)

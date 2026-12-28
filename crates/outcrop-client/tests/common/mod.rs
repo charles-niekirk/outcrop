@@ -11,7 +11,7 @@ use outcrop_content::Content;
 use outcrop_mesh::{FaceLinks, Neighbourhood, Scratch, SectionMesh, mesh_section};
 use outcrop_protocol::ColumnGenerator;
 use outcrop_render::Camera;
-use outcrop_types::{BlockState, ColumnPos, SectionPos};
+use outcrop_types::{BiomeId, BlockState, COLUMN_AREA, ColumnPos, SectionPos};
 use outcrop_world::{Column, ColumnStage};
 use outcrop_worldgen::TerrainGenerator;
 
@@ -111,6 +111,16 @@ pub fn expected(world: &ClientWorld, content: &Content, pos: SectionPos) -> Sect
             Arc::clone(&column.light[i]),
         ))
     });
+    // Of sections at the edge of what is known only what they have is compared.
+    let biomes = std::array::from_fn(|i| {
+        let i = i as i32;
+        let near = pos.column().offset(i % 3 - 1, i / 3 - 1);
+        world.column(near).map_or_else(
+            || vec![BiomeId::UNKNOWN; COLUMN_AREA].into(),
+            |column| Arc::clone(column.biomes()),
+        )
+    });
+    let around = around.with_biomes(biomes, Arc::clone(content.biomes.tints()));
     let mut mesh = SectionMesh::default();
     mesh_section(&around, &content.blocks, &mut Scratch::default(), &mut mesh);
     mesh

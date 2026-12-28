@@ -1,0 +1,22 @@
+{
+    // Also its islands.
+    "ocean": (
+        climate: (continentalness: (max: -0.04)),
+        colours: (
+            grass: (0x7E, 0xAE, 0x60),
+            foliage: (0x62, 0x96, 0x4C),
+            water: (0x3A, 0x72, 0xC2),
+        ),
+        ground: (floor: "bedrock", rock: "stone", sea: "water"),
+        surface: [
+            (block: "gravel", depth: 4, height: (max: 48), noise: (min: 0.15)),
+            (block: "clay", depth: 3, height: (min: 50, max: 61), noise: (max: -0.4)),
+            (block: "sand", depth: 4, height: (max: 63)),
+            (block: "sand", depth: 4, height: (max: 66), shore: (max: 8)),
+            (block: "sand", depth: 4, height: (max: 68), shore: (max: 12), noise: (min: 0.1)),
+            (block: "stone", depth: 4, slope: (min: 2.2)),
+            (block: "grass_block"),
+            (block: "dirt", depth: 4),
+        ],
+    ),
+}

@@ -6,7 +6,7 @@ use std::f32::consts::TAU;
 
 use common::{base_content, draw, lit_meshes, mesh_of, renderer, state, terrain};
 use glam::{DVec3, Vec3};
-use outcrop_content::{BlockRegistry, Content, Tint};
+use outcrop_content::{BlockRegistry, Content, DEFAULT_TINTS, Tint};
 use outcrop_mesh::SectionMesh;
 use outcrop_render::{
     Camera, FluidView, Fog, FrameInput, Gpu, Image, Offscreen, Renderer, Sky, SkyInput,
@@ -360,7 +360,7 @@ fn an_eye_under_water_sees_no_moon() {
     // Close below the surface, where the water itself hides next to nothing.
     let fluid = FluidView {
         surface: 0.2,
-        tint: Tint::Water,
+        tint: Vec3::from(DEFAULT_TINTS[Tint::Water as usize].map(|c| f32::from(c) / 255.0)),
         sky: 1.0,
         block: 0.0,
     };

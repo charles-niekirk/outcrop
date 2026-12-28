@@ -2,10 +2,9 @@ use std::time::Duration;
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
-use outcrop_content::Tint;
 use smallvec::SmallVec;
 
-use crate::{Camera, SkyInput, pass::MAX_TIMED_PASSES, sky::Atmosphere, terrain::tint};
+use crate::{Camera, SkyInput, pass::MAX_TIMED_PASSES, sky::Atmosphere, terrain::linear_of};
 
 /// Everything the renderer needs to know about one frame.
 #[derive(Clone, Copy, Debug)]
@@ -66,8 +65,9 @@ impl Default for Fog {
 pub struct FluidView {
     /// The height of its surface in the world, above or around the camera.
     pub surface: f64,
-    /// The tint that it is drawn with.
-    pub tint: Tint,
+    /// The colour that its surface takes on here, sRGB from 0 to 1. Not a number in the palette, so
+    /// that it can change evenly.
+    pub tint: Vec3,
     /// The light at the camera, 0 to 1.
     pub sky: f32,
     pub block: f32,
@@ -85,7 +85,7 @@ impl FluidView {
         let seen = |level: f32| level / (4.0 - 3.0 * level);
         let from_sky = seen(self.sky * atmosphere.daylight) * atmosphere.sky_light;
         let brightness = from_sky.max(Vec3::splat(seen(self.block).max(DARKEST)));
-        tint(self.tint) * FLUID_DEEP * brightness
+        Vec3::from(self.tint.to_array().map(linear_of)) * FLUID_DEEP * brightness
     }
 }
 

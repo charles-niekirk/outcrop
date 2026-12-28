@@ -8,8 +8,8 @@
 @group(1) @binding(1) var<storage, read> origins: array<vec4<i32>>;
 @group(1) @binding(2) var textures: texture_2d_array<f32>;
 @group(1) @binding(3) var texture_sampler: sampler;
-// Linear RGB by tint number. 0 is white.
-@group(1) @binding(4) var<uniform> tints: array<vec4<f32>, 5>;
+// Linear RGB by tint number, the palette of the biomes. 0 is white.
+@group(1) @binding(4) var<uniform> tints: array<vec4<f32>, 256>;
 
 // How far each quad reaches beyond its edges, as a share of the depth: 0.0001 is a tenth of a
 // pixel at 1440p. Where the edge of one quad ends in the middle of another's, the
@@ -90,7 +90,7 @@ fn vs_main(@builtin(vertex_index) index: u32, @builtin(instance_index) instance:
     );
     out.surface = vec2<u32>(
         field(surface, TEXTURE_SHIFT, TEXTURE_BITS),
-        min(field(surface, TINT_SHIFT, TINT_BITS), 4u),
+        field(surface, TINT_SHIFT, TINT_BITS),
     );
     return out;
 }

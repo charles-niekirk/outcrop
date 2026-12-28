@@ -1,5 +1,7 @@
 //! Slow 2D fields that say what kind of land a place has, and the splines that turn them into
-//! the shape of the terrain.
+//! the shape of the terrain. Which biome a place has follows from the same fields, see `biome`.
+
+use outcrop_content::Relief;
 
 use crate::noise::{Fractal, Seeds};
 use crate::spline::Spline;
@@ -17,6 +19,10 @@ pub struct Climate {
     pub hills: f32,
     /// Above 0 the ground breaks up into cliffs and overhangs.
     pub crags: f32,
+    /// -1 is the coldest. This and humidity only decide about the biome.
+    pub temperature: f32,
+    /// -1 is the driest.
+    pub humidity: f32,
 }
 
 /// What the terrain does at one point.
@@ -37,6 +43,8 @@ pub struct ClimateNoise {
     ridges: Fractal<4>,
     hills: Fractal<3>,
     crags: Fractal<2>,
+    temperature: Fractal<4>,
+    humidity: Fractal<4>,
 }
 
 /// How far the domain warp moves a point, in blocks. It bends coasts and ranges.
@@ -44,7 +52,9 @@ const WARP: f64 = 70.0;
 
 impl ClimateNoise {
     pub fn new(seed: u64) -> Self {
-        // The stream numbers are part of the terrain: changing one changes the world.
+        // The stream numbers are part of the terrain: changing one changes the world. 8 is the
+        // roughness in `density`, and 9 the patches in `surface`. 19 was picked so that seed 1, the
+        // default, starts on a plain.
         Self {
             warp_x: Fractal::flat(Seeds::new(seed, 1), 380.0),
             warp_z: Fractal::flat(Seeds::new(seed, 2), 380.0),
@@ -53,6 +63,8 @@ impl ClimateNoise {
             ridges: Fractal::flat(Seeds::new(seed, 5), 620.0),
             hills: Fractal::flat(Seeds::new(seed, 6), 170.0),
             crags: Fractal::flat(Seeds::new(seed, 7), 420.0),
+            temperature: Fractal::flat(Seeds::new(seed, 19), 1700.0),
+            humidity: Fractal::flat(Seeds::new(seed, 11), 1300.0),
         }
     }
 
@@ -66,12 +78,16 @@ impl ClimateNoise {
         let ridges = self.ridges.sample2(&warped_x, &warped_z);
         let hills = self.hills.sample2(x, z);
         let crags = self.crags.sample2(x, z);
+        let temperature = self.temperature.sample2(&warped_x, &warped_z);
+        let humidity = self.humidity.sample2(&warped_x, &warped_z);
         std::array::from_fn(|i| Climate {
             continentalness: continentalness[i],
             erosion: erosion[i],
             ridges: crest(ridges[i]),
             hills: hills[i],
             crags: crags[i],
+            temperature: temperature[i],
+            humidity: humidity[i],
         })
     }
 }
@@ -125,16 +141,18 @@ impl Shaper {
                 (0.6, 0.0),
             ]),
             hills: Spline::new([(-0.6, 16.0), (-0.1, 13.0), (0.25, 6.0), (0.7, 3.0)]),
-            rough: Spline::new([(-0.6, 58.0), (-0.1, 44.0), (0.25, 26.0), (0.7, 6.0)]),
+            rough: Spline::new([(-0.6, 66.0), (-0.1, 47.0), (0.25, 26.0), (0.7, 6.0)]),
             broken: Spline::new([(0.05, 0.0), (0.45, 1.0)]),
         }
     }
 
-    pub fn shape(&self, climate: &Climate) -> Shape {
+    /// The shape of the land. `relief` is how much of the hills and crags the biomes there leave.
+    /// It may only take away, so that the splines alone say how high and how rough land can get.
+    pub fn shape(&self, climate: &Climate, relief: &Relief) -> Shape {
         let inland = self.inland.at(climate.continentalness);
         let mountains = self.mountains.at(climate.erosion) * climate.ridges * inland;
-        let hills = self.hills.at(climate.erosion) * climate.hills;
-        let broken = self.broken.at(climate.crags);
+        let hills = self.hills.at(climate.erosion) * climate.hills * relief.hills;
+        let broken = self.broken.at(climate.crags) * relief.crags;
         Shape {
             base: self.land.at(climate.continentalness) + mountains + hills,
             // The sea floor stays calm, or it would break the surface everywhere.

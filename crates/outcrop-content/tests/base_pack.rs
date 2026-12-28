@@ -3,8 +3,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use outcrop_content::{Behaviour, Content, Fluid, Hardens, RenderLayer, Shape, Spreads, Tint};
-use outcrop_types::{BlockId, BlockState, Direction, ItemId};
+use outcrop_content::{
+    Behaviour, Content, DEFAULT_TINTS, Fluid, Hardens, RenderLayer, Shape, Spreads, Tint,
+};
+use outcrop_types::{BiomeId, BlockId, BlockState, Direction, ItemId};
 
 fn base() -> Arc<Content> {
     let pack = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/base"));
@@ -342,4 +344,59 @@ fn what_blocks_do_by_themselves() {
         assert_eq!(of(name), None, "{name}");
     }
     assert_eq!(blocks.behaviour(BlockState(u16::MAX)), None);
+}
+
+#[test]
+fn holds_the_first_biomes() {
+    let content = base();
+    let names = [
+        "desert",
+        "forest",
+        "mountains",
+        "ocean",
+        "plains",
+        "snowy_taiga",
+    ];
+    assert_eq!(content.biomes.len(), names.len());
+    for (i, name) in (0..).zip(names) {
+        assert_eq!(content.biomes.id(name), Some(BiomeId(i)));
+        assert_eq!(content.biomes.name(BiomeId(i)), Some(name));
+    }
+    assert!(content.biomes.get(BiomeId::UNKNOWN).is_none());
+    // The colours that things have where no biome is known.
+    let plains = content.biomes.id("plains").unwrap();
+    let tints = content.biomes.tints();
+    for tint in [
+        Tint::None,
+        Tint::Grass,
+        Tint::Foliage,
+        Tint::Water,
+        Tint::Lava,
+    ] {
+        assert_eq!(tints.number(tint, plains), tint as u8);
+        assert_eq!(tints.colour(tint, plains), DEFAULT_TINTS[tint as usize]);
+    }
+}
+
+/// Between any two biomes, no step of the blend is far from a colour that the palette has.
+#[test]
+fn blended_colours_are_close() {
+    let content = base();
+    let tints = content.biomes.tints();
+    let ids = || (0..content.biomes.len() as u8).map(BiomeId);
+    for tint in [Tint::Grass, Tint::Foliage, Tint::Water] {
+        for (a, b) in ids().flat_map(|a| ids().map(move |b| (a, b))) {
+            let [from, to] = [a, b].map(|id| tints.colour(tint, id));
+            for step in 0..=25 {
+                let sum: [u32; 3] = std::array::from_fn(|c| {
+                    u32::from(from[c]) * (25 - step) + u32::from(to[c]) * step
+                });
+                let shown = tints.palette()[usize::from(tints.blended(sum, 25))];
+                for (shown, sum) in shown.into_iter().zip(sum) {
+                    let off = (f64::from(shown) - f64::from(sum) / 25.0).abs();
+                    assert!(off <= 4.0, "{tint:?} from {a:?} to {b:?}: {off}");
+                }
+            }
+        }
+    }
 }

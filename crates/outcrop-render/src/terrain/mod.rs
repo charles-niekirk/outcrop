@@ -20,13 +20,15 @@ mod store;
 mod tests;
 mod textures;
 
+pub(crate) use textures::linear_of;
+
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
 
 use glam::DVec3;
-use outcrop_content::{Content, Tint};
+use outcrop_content::{Content, PALETTE};
 use outcrop_mesh::{FaceLinks, Quad, SectionMesh, layout, model_layout};
 use outcrop_types::{Axis, BlockPos, Direction, Result, SectionPos};
 use wgpu::util::{DeviceExt as _, DrawIndexedIndirectArgs, StagingBelt};
@@ -82,20 +84,6 @@ impl CullingView {
             Self::Off => Self::On,
         }
     }
-}
-
-/// sRGB by tint number: none, grass, foliage, water, lava. Fixed until PR-301.
-const TINTS: [[u8; 3]; 5] = [
-    [0xFF, 0xFF, 0xFF],
-    [0x8E, 0xB5, 0x57],
-    [0x6C, 0x9C, 0x46],
-    [0x4A, 0x7F, 0xC4],
-    [0xFF, 0x7A, 0x24],
-];
-
-/// Linear RGB of a tint.
-pub(crate) fn tint(tint: Tint) -> glam::Vec3 {
-    TINTS[tint as usize].map(textures::linear).into()
 }
 
 /// Draws sections of blocks. Hand it meshes with [`Self::upload`] through
@@ -200,7 +188,7 @@ impl Terrain {
         let indices: Vec<u16> = (0..DRAW_QUADS)
             .flat_map(|quad| layout::INDICES.map(|vertex| (quad * 4 + vertex) as u16))
             .collect();
-        let tints = TINTS.map(|[r, g, b]| {
+        let tints = content.biomes.tints().palette().map(|[r, g, b]| {
             let [r, g, b] = [r, g, b].map(textures::linear);
             [r, g, b, 1.0]
         });
@@ -689,7 +677,7 @@ fn group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         multisampled: false,
     };
     let sampler = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
-    let tints = size_of::<[[f32; 4]; TINTS.len()]>() as u64;
+    let tints = size_of::<[[f32; 4]; PALETTE]>() as u64;
     let (vertex, fragment) = (wgpu::ShaderStages::VERTEX, wgpu::ShaderStages::FRAGMENT);
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("terrain"),

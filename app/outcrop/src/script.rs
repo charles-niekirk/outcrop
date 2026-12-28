@@ -524,9 +524,10 @@ pub fn make_folder(folder: &Path) -> Result<()> {
 mod tests {
     use std::sync::Arc;
 
-    use outcrop_protocol::ColumnGenerator;
+    use outcrop_protocol::{ColumnGenerator, WorldStore};
     use outcrop_render::testing;
-    use outcrop_types::ColumnPos;
+    use outcrop_save::RedbStore;
+    use outcrop_types::{BiomeId, ColumnPos};
     use outcrop_world::Column;
 
     use super::*;
@@ -608,7 +609,7 @@ mod tests {
                 Look(yaw: 35.0, pitch: -10.0),
                 Screenshot("start"),
                 Fly(seconds: 3.0, sprint: true, climb: 0.3),
-                Expect(Near(x: 152.2, y: 145.8, z: -213.7, within: 0.5)),
+                Expect(Near(x: 152.2, y: 146.8, z: -213.7, within: 0.5)),
                 Expect(Columns(100)),
                 Expect(Quads(1000)),
                 Expect(Corrections(0)),
@@ -706,6 +707,10 @@ mod tests {
             column
         }
 
+        fn fill_biomes(&self, column: &mut Column) {
+            self.0.fill_biomes(column);
+        }
+
         fn spawn_point(&self) -> BlockPos {
             self.0.spawn_point()
         }
@@ -767,6 +772,44 @@ mod tests {
         }
     }
 
+    /// Old worlds do not say which biomes they have. The generator does, also from inside of what
+    /// is put around it here and for every script.
+    #[test]
+    fn an_old_world_gets_its_biomes_in_a_script_too() {
+        let Some(gpu) = testing::gpu() else { return };
+        let pos = ColumnPos::new(0, 0);
+        let mark = BlockPos::new(3, 200, 5);
+        for moody in [false, true] {
+            for transport in [TransportKind::Local, TransportKind::Serialized] {
+                let folder = tempfile::tempdir().unwrap();
+                let mut setup = setup();
+                setup.transport = transport;
+                setup.view = ViewDistance::new(2);
+                let bricks = setup.content.blocks.state("bricks").unwrap();
+                let new = setup.generator.generate(pos);
+                assert!(!new.biomes().contains(&BiomeId::UNKNOWN));
+                let mut old = new.clone();
+                old.set(mark, bricks);
+                old.biomes_mut().fill(BiomeId::UNKNOWN);
+                let mut store = RedbStore::open(folder.path(), &setup.content).unwrap();
+                store.save_columns(&[Arc::new(old)]).unwrap();
+                drop(store);
+
+                setup.keep_in(folder.path(), None).unwrap();
+                if moody {
+                    setup.generator = Arc::new(Moody(setup.generator));
+                }
+                let mut player = Player::new(&gpu, (32, 18), setup, Pace::Simulated).unwrap();
+                player.play(&[Step::WaitLoaded], None).unwrap();
+                let world = &player.game.client().world;
+                assert_eq!(world.block(mark), Some(bricks), "not the saved column");
+                let biomes = world.column(pos).unwrap().biomes();
+                assert!(biomes == new.biomes(), "moody: {moody}, {transport:?}");
+                player.close().unwrap();
+            }
+        }
+    }
+
     /// A new world in a script begins at noon, and goes wherever the script sends it.
     #[test]
     fn a_script_sets_the_time() {
@@ -800,23 +843,23 @@ mod tests {
         let steps = parse(
             r#"[
                 WaitLoaded,
-                Teleport(4.5, 68.0, 1.5),
+                Teleport(4.5, 69.0, 1.5),
                 Take("bricks"),
                 Look(yaw: -90.0, pitch: -52.6), Place, WaitTicks(1),
                 Look(yaw: -90.0, pitch: -39.0), Place, WaitTicks(1),
                 Look(yaw: -90.0, pitch: -17.2), Place, WaitTicks(1),
-                Expect(Block(x: 2, y: 69, z: 1, is: "bricks")),
+                Expect(Block(x: 2, y: 70, z: 1, is: "bricks")),
                 Take("sand"),
-                Teleport(2.5, 68.0, 4.5),
+                Teleport(2.5, 69.0, 4.5),
                 Look(yaw: 0.0, pitch: -2.7),
                 Place, WaitTicks(4),
-                Expect(Block(x: 2, y: 67, z: 2, is: "air")),
-                Expect(Block(x: 2, y: 69, z: 2, is: "air")),
+                Expect(Block(x: 2, y: 68, z: 2, is: "air")),
+                Expect(Block(x: 2, y: 70, z: 2, is: "air")),
                 Reload,
                 WaitLoaded,
                 WaitTicks(40),
-                Expect(Block(x: 2, y: 67, z: 2, is: "sand")),
-                Expect(Block(x: 2, y: 68, z: 2, is: "air")),
+                Expect(Block(x: 2, y: 68, z: 2, is: "sand")),
+                Expect(Block(x: 2, y: 69, z: 2, is: "air")),
                 Expect(Refused(0)),
             ]"#,
         )

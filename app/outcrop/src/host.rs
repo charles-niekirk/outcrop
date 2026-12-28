@@ -104,6 +104,10 @@ impl ColumnGenerator for Gated {
         self.generator.generate(pos)
     }
 
+    fn fill_biomes(&self, column: &mut Column) {
+        self.generator.fill_biomes(column);
+    }
+
     fn spawn_point(&self) -> BlockPos {
         self.generator.spawn_point()
     }

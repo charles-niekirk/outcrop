@@ -11,7 +11,7 @@ use std::thread;
 
 use outcrop_content::Content;
 use outcrop_protocol::ColumnGenerator;
-use outcrop_types::{BlockPos, BlockState, ColumnPos, SECTION_SIZE, SECTION_VOLUME};
+use outcrop_types::{BiomeId, BlockPos, BlockState, ColumnPos, SECTION_SIZE, SECTION_VOLUME};
 use outcrop_world::Column;
 use outcrop_worldgen::TerrainGenerator;
 use xxhash_rust::xxh3::{Xxh3, xxh3_64};
@@ -21,10 +21,12 @@ fn content() -> Arc<Content> {
     Content::load(&[pack]).expect("the base pack loads")
 }
 
-/// Hashes blocks by name, so that adding a block to the packs changes nothing here. Nor does a new
-/// property of a block that is there: its default state goes by the name alone.
+/// Hashes blocks and biomes by name, so that adding one to the packs changes nothing here unless it
+/// is in the terrain. Nor does a new property of a block that is there: its default state goes by the
+/// name alone.
 struct Hasher {
     names: Vec<u32>,
+    biomes: Vec<u32>,
 }
 
 impl Hasher {
@@ -42,6 +44,10 @@ impl Hasher {
         Self {
             names: (0..content.blocks.len())
                 .map(|i| xxh3_64(name(i).as_bytes()) as u32)
+                .collect(),
+            biomes: (0..content.biomes.len())
+                .map(|i| content.biomes.name(BiomeId(i as u8)).unwrap_or_default())
+                .map(|name| xxh3_64(name.as_bytes()) as u32)
                 .collect(),
         }
     }
@@ -64,7 +70,7 @@ impl Hasher {
         }
         for z in 0..SECTION_SIZE {
             for x in 0..SECTION_SIZE {
-                hash.update(&[column.biome(x, z).0]);
+                hash.update(&self.biomes[column.biome(x, z).index()].to_le_bytes());
             }
         }
         hash.digest()
@@ -86,45 +92,45 @@ const HASHES: [(u64, [u64; PLACES.len()]); 3] = [
     (
         1,
         [
-            0x0379_3584_25B0_D70C,
-            0x6FF0_55D8_6255_52EA,
-            0xA952_64F5_F580_E7A6,
-            0x3A28_C1A5_82F8_4729,
-            0xBAB5_7807_E662_A25C,
-            0x61B1_E567_A2E3_31DA,
-            0x6EA0_00B3_443E_BAFB,
+            0xD108_B78D_DD35_B5CE,
+            0x8F9E_87F2_56CE_CD84,
+            0x5063_2C08_BD83_B6FE,
+            0xA8E6_20C3_736C_F108,
+            0xB848_D10E_7C3E_318A,
+            0xE286_3DE0_16CC_2CFC,
+            0xE954_6BB7_84F4_BCDA,
         ],
     ),
     (
         0,
         [
-            0x4185_E016_EACB_F3AF,
-            0x5DEF_A914_D2D2_6A5D,
-            0xCC92_8E59_9348_CBB5,
-            0x2F3C_10ED_F39F_7A2D,
-            0x91F2_C7D8_6BB6_9BB0,
-            0x4D6A_E374_799F_195E,
-            0x83F4_489C_29D0_7FB8,
+            0x5FB0_9406_5E74_C28C,
+            0x0B81_FD02_D2E6_C976,
+            0x8F02_CAE2_6C2B_175E,
+            0x448D_11F2_99ED_41A9,
+            0xAAF6_459B_76C8_4998,
+            0x4D0C_AEA5_5DF5_0785,
+            0x8E96_897A_F669_19EE,
         ],
     ),
     (
         0xFEDC_BA98_7654_3210,
         [
-            0x7C0F_B5AE_2EBD_4549,
-            0xAE6A_F2D8_CDE7_077B,
-            0x7D16_AF84_0CE7_3E45,
-            0xC346_6956_91E8_3DDB,
-            0x25E6_07F9_427D_0379,
-            0xDBB3_54E6_D79C_6601,
-            0xA82E_05B3_EC1B_F7CA,
+            0xF36D_A8E5_01FC_C551,
+            0x8C2D_27AF_22DB_E625,
+            0xA193_ECD1_58CB_3100,
+            0x0327_AA3A_A9C7_CF42,
+            0x4DCB_45BC_995A_86AF,
+            0xA9FF_210D_79B9_04BA,
+            0x7476_9371_9ADB_564D,
         ],
     ),
 ];
 
 const SPAWNS: [(u64, BlockPos); 3] = [
-    (1, BlockPos::new(1, 67, 1)),
-    (3, BlockPos::new(-316, 68, 321)),
-    (0xFEDC_BA98_7654_3210, BlockPos::new(-58, 96, -63)),
+    (1, BlockPos::new(1, 68, 1)),
+    (3, BlockPos::new(-319, 69, 321)),
+    (0xFEDC_BA98_7654_3210, BlockPos::new(1, 106, 33)),
 ];
 
 #[test]

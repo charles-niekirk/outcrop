@@ -20,6 +20,8 @@ use redb::{Database, TableDefinition};
 
 use common::{base_pack, column, content};
 
+const BLOCKS: TableDefinition<u16, &str> = TableDefinition::new("blocks");
+const BIOMES: TableDefinition<u8, &str> = TableDefinition::new("biomes");
 const COLUMNS: TableDefinition<(i32, i32), &[u8]> = TableDefinition::new("columns");
 const DAMAGED: TableDefinition<(i32, i32), &[u8]> = TableDefinition::new("damaged");
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
@@ -210,12 +212,14 @@ fn blocks_keep_their_names_when_content_changes() {
     assert_saved(&back, &with_heights(&more, expected));
 }
 
-/// Gives a name of the world's table another, as if the pack had said so.
-fn rename(dir: &Path, from: &str, to: &str) {
-    const BLOCKS: TableDefinition<u16, &str> = TableDefinition::new("blocks");
+/// Gives a name in a table of the world another, as if the pack had said so.
+fn rename<K>(dir: &Path, table: TableDefinition<K, &str>, from: &str, to: &str)
+where
+    K: redb::Key + for<'a> redb::Value<SelfType<'a> = K> + 'static,
+{
     let db = Database::open(dir.join(FILE_NAME)).unwrap();
     let transaction = db.begin_write().unwrap();
-    let mut table = transaction.open_table(BLOCKS).unwrap();
+    let mut table = transaction.open_table(table).unwrap();
     let number = (redb::ReadableTable::iter(&table).unwrap())
         .map(|entry| entry.unwrap())
         .find(|(_, name)| name.value() == from)
@@ -241,7 +245,7 @@ fn a_property_that_no_pack_has_is_kept() {
     drop(store);
 
     // As a world of a pack in which logs could also be wet.
-    rename(dir.path(), "log[axis=x]", "log[axis=x,wet=yes]");
+    rename(dir.path(), BLOCKS, "log[axis=x]", "log[axis=x,wet=yes]");
     let mut store = open(dir.path());
     let mut without = store.load_column(pos).unwrap().unwrap();
     assert_eq!(without.get(at), state("log"));
@@ -250,7 +254,7 @@ fn a_property_that_no_pack_has_is_kept() {
     drop(store);
 
     // With that pack again, it is what it was.
-    rename(dir.path(), "log[axis=x,wet=yes]", "log[axis=x]");
+    rename(dir.path(), BLOCKS, "log[axis=x,wet=yes]", "log[axis=x]");
     let back = open(dir.path()).load_column(pos).unwrap().unwrap();
     assert_eq!(back.get(at), state("log[axis=x]"));
     assert_eq!(back.get(BlockPos::new(2, 100, 3)), state("stone"));
@@ -272,7 +276,7 @@ fn water_from_before_it_had_levels_is_a_source() {
     store.save_columns(&[Arc::new(column.clone())]).unwrap();
     drop(store);
 
-    rename(dir.path(), "water[level=0]", "water");
+    rename(dir.path(), BLOCKS, "water[level=0]", "water");
     // Also when it has been saved again since.
     for _ in 0..2 {
         let mut store = open(dir.path());
@@ -309,8 +313,13 @@ fn stairs_from_before_they_had_corners_are_straight() {
     store.save_columns(&[Arc::new(column.clone())]).unwrap();
     drop(store);
 
-    rename(dir.path(), new, old);
-    rename(dir.path(), north, "cobble_stairs[facing=north,half=top]");
+    rename(dir.path(), BLOCKS, new, old);
+    rename(
+        dir.path(),
+        BLOCKS,
+        north,
+        "cobble_stairs[facing=north,half=top]",
+    );
     // Also when it has been saved again since.
     for _ in 0..2 {
         let mut store = open(dir.path());
@@ -358,7 +367,7 @@ fn newer_formats_are_refused_by_name() {
     drop(store);
 
     // A value of a newer version, in a file of this one.
-    tamper(dir.path(), COLUMNS, (1, -1), &[3, 0, 0]);
+    tamper(dir.path(), COLUMNS, (1, -1), &[4, 0, 0]);
     tamper(dir.path(), META, "world", &[2]);
     let mut store = open(dir.path());
     assert!(too_new(store.load_column(pos)));
@@ -609,19 +618,20 @@ fn version_1_column() -> Column {
     column.set(BlockPos::new(1, MIN_Y + 40, 2), state("sand"));
     column.set(BlockPos::new(3, MAX_Y - 1, 4), state("log[axis=z]"));
     column.heights_mut()[5] = -7;
-    column.biomes_mut()[6] = BiomeId(3);
+    // It says 3 in one place and 0 in all others, which was never the number of a biome.
+    column.biomes_mut().fill(BiomeId::UNKNOWN);
     column
 }
 
 const VERSION_1_NAMES: [&str; 4] = ["air", "stone", "sand", "log[axis=z]"];
 
-/// Opens a world of an earlier format that holds `value`, and returns the column in it.
-fn from_an_old_world(format: u32, value: &[u8]) -> Column {
+/// Opens a world of an earlier format that holds `value`, and returns the column in it. Formats
+/// before the third had no table of biomes.
+fn from_an_old_world(format: u32, biomes: Option<&[&str]>, value: &[u8]) -> Column {
     let dir = tempfile::tempdir().unwrap();
     // A world whose table holds the names above, under their numbers.
     drop(open(dir.path()));
     {
-        const BLOCKS: TableDefinition<u16, &str> = TableDefinition::new("blocks");
         let db = Database::open(dir.path().join(FILE_NAME)).unwrap();
         let transaction = db.begin_write().unwrap();
         transaction.delete_table(BLOCKS).unwrap();
@@ -630,6 +640,13 @@ fn from_an_old_world(format: u32, value: &[u8]) -> Column {
             table.insert(number as u16, *name).unwrap();
         }
         drop(table);
+        transaction.delete_table(BIOMES).unwrap();
+        if let Some(names) = biomes {
+            let mut table = transaction.open_table(BIOMES).unwrap();
+            for (number, name) in names.iter().enumerate() {
+                table.insert(number as u8, *name).unwrap();
+            }
+        }
         transaction.commit().unwrap();
     }
     tamper(dir.path(), COLUMNS, (0, 0), value);
@@ -641,7 +658,7 @@ fn from_an_old_world(format: u32, value: &[u8]) -> Column {
 
 #[test]
 fn the_first_format_still_reads() {
-    let loaded = from_an_old_world(1, VERSION_1);
+    let loaded = from_an_old_world(1, None, VERSION_1);
     // The table lacks most of the names, so the heights of the file are not taken.
     let expected = with_heights(&content(), version_1_column());
     assert_saved(&loaded, &expected);
@@ -665,10 +682,86 @@ const VERSION_2: &[u8] = &[
 
 #[test]
 fn the_second_format_still_reads() {
-    let loaded = from_an_old_world(2, VERSION_2);
+    let loaded = from_an_old_world(2, None, VERSION_2);
     assert_saved(&loaded, &with_heights(&content(), version_1_column()));
     let sand = content().blocks.state("sand").unwrap();
     assert_eq!(loaded.pending, Some(Arc::new(pending(loaded.pos, sand))));
+}
+
+/// The same column as version 3 wrote it, with biomes. See [`VERSION_1`].
+#[rustfmt::skip]
+const VERSION_3: &[u8] = &[
+    0x03, 0x28, 0xb5, 0x2f, 0xfd, 0x64, 0x3b, 0x2b, 0x55, 0x04, 0x00, 0x94,
+    0x03, 0x02, 0x01, 0x01, 0x00, 0x02, 0x00, 0x02, 0x80, 0x20, 0x00, 0x02,
+    0x00, 0x01, 0x02, 0x00, 0x03, 0x08, 0x80, 0x08, 0xff, 0x01, 0x0d, 0x80,
+    0x01, 0x02, 0xff, 0x00, 0x01, 0x02, 0xff, 0x00, 0x01, 0x02, 0xff, 0x00,
+    0x01, 0x02, 0xff, 0x00, 0x01, 0x02, 0xff, 0x00, 0x01, 0x02, 0xff, 0x00,
+    0x01, 0x02, 0xff, 0x00, 0x01, 0x02, 0xff, 0x00, 0x00, 0x00, 0x29, 0x20,
+    0xb0, 0xc3, 0xd4, 0xb3, 0x01, 0x8d, 0x34, 0xd7, 0x30, 0x8d, 0x34, 0xd7,
+    0xb0, 0x8d, 0x34, 0xd7, 0x30, 0x8d, 0x34, 0xd7, 0xb0, 0x46, 0x34, 0xd7,
+    0xb0, 0x46, 0x36, 0xd7, 0xb0, 0x46, 0x34, 0xd7, 0xb0, 0x46, 0x9a, 0xd3,
+    0xb0, 0x46, 0x9a, 0xdb, 0xb0, 0x46, 0x9a, 0xa3, 0x86, 0x61, 0x8d, 0xd4,
+    0xe1, 0x78, 0xe9, 0x8f, 0x1f, 0xa4, 0x77, 0xeb, 0x97, 0x18, 0xe3, 0xd2,
+    0x2b, 0x9c, 0xf7, 0xc3, 0x01, 0x2f, 0x90, 0xff, 0xf4, 0xb9, 0xf3, 0xe3,
+    0x63, 0x02, 0x7e, 0x81, 0x04, 0x32, 0x9f, 0x6c, 0xda,
+];
+
+const VERSION_3_BIOMES: [&str; 3] = ["ocean", "gone", "desert"];
+
+#[test]
+fn the_third_format_still_reads() {
+    let loaded = from_an_old_world(3, Some(&VERSION_3_BIOMES), VERSION_3);
+    let content = content();
+    let biome = |name: &str| content.biomes.id(name).unwrap();
+    let mut expected = version_1_column();
+    // By rows: the names of the table in turn, and then a biome that was not known.
+    for (i, out) in expected.biomes_mut().iter_mut().enumerate() {
+        *out = match i / 32 % 4 {
+            0 => biome("ocean"),
+            2 => biome("desert"),
+            _ => BiomeId::UNKNOWN,
+        };
+    }
+    assert_saved(&loaded, &with_heights(&content, expected));
+}
+
+/// A biome of a pack that is not there reads as unknown, and what the generator says instead does
+/// not take its place in the file.
+#[test]
+fn biomes_keep_their_names_when_content_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let content = content();
+    let biome = |name: &str| content.biomes.id(name).unwrap();
+    let pos = ColumnPos::new(4, -4);
+    let mut column = column(&content, pos, 2);
+    column.biomes_mut().fill(biome("plains"));
+    column.biomes_mut()[7] = biome("ocean");
+    column.biomes_mut()[8] = BiomeId::UNKNOWN;
+    let mut store = open(dir.path());
+    store.save_columns(&[Arc::new(column.clone())]).unwrap();
+    drop(store);
+
+    rename(dir.path(), BIOMES, "plains", "moor");
+    // The place that had none has one once it was saved with what the generator says.
+    for unknown in [1023, 1022] {
+        let mut store = open(dir.path());
+        let mut without = store.load_column(pos).unwrap().unwrap();
+        assert_eq!(without.biomes()[7], biome("ocean"));
+        let is_unknown = |biome: &&BiomeId| **biome == BiomeId::UNKNOWN;
+        assert_eq!(without.biomes().iter().filter(is_unknown).count(), unknown);
+        for biome in without.biomes_mut() {
+            if *biome == BiomeId::UNKNOWN {
+                *biome = BiomeId(0);
+            }
+        }
+        store.save_columns(&[Arc::new(without)]).unwrap();
+    }
+
+    rename(dir.path(), BIOMES, "plains", "heath");
+    rename(dir.path(), BIOMES, "moor", "plains");
+    let back = open(dir.path()).load_column(pos).unwrap().unwrap();
+    column.biomes_mut()[8] = BiomeId(0);
+    assert_saved(&back, &column);
 }
 
 /// Something of everything that can be pending.
@@ -728,6 +821,11 @@ fn section() -> impl Strategy<Value = Arc<Section>> {
     prop_oneof![uniform, paletted]
 }
 
+fn biome() -> impl Strategy<Value = BiomeId> {
+    let known = (0..content().biomes.len() as u8).prop_map(BiomeId);
+    prop_oneof![9 => known, 1 => Just(BiomeId::UNKNOWN)]
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(16))]
 
@@ -735,7 +833,7 @@ proptest! {
     fn columns_come_back_as_they_went(
         sections in prop::collection::vec(section(), SECTIONS_PER_COLUMN),
         heights in prop::collection::vec(any::<i16>(), 1024),
-        biomes in prop::collection::vec(any::<u8>(), 1024),
+        biomes in prop::collection::vec(biome(), 1024),
         pos in (-1000..1000, -1000..1000),
     ) {
         let dir = tempfile::tempdir().unwrap();
@@ -746,7 +844,7 @@ proptest! {
         column.sections = sections.try_into().unwrap();
         column.heights_mut().copy_from_slice(&heights);
         for (out, biome) in column.biomes_mut().iter_mut().zip(biomes) {
-            *out = BiomeId(biome);
+            *out = biome;
         }
         store.save_columns(&[Arc::new(column.clone())]).unwrap();
         assert_saved(&store.load_column(pos).unwrap().unwrap(), &column);

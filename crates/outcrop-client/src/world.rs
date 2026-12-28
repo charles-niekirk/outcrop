@@ -2,13 +2,13 @@
 
 use std::sync::Arc;
 
-use glam::DVec3;
-use outcrop_content::{BlockRegistry, Content, Shape};
+use glam::{DVec3, Vec3};
+use outcrop_content::{BiomeTints, BlockRegistry, Content, Shape, Tint};
 use outcrop_jobs::{JobId, JobPool};
 use outcrop_mesh::{FLUID_REACH, FaceLinks, Neighbourhood, connectivity, fluid_surface};
 use outcrop_render::{Camera, FluidView};
 use outcrop_types::{
-    BlockPos, BlockState, ColumnPos, Direction, LocalPos, MAX_Y, MIN_Y, SECTION_SIZE,
+    BiomeId, BlockPos, BlockState, ColumnPos, Direction, LocalPos, MAX_Y, MIN_Y, SECTION_SIZE,
     SECTIONS_PER_COLUMN, SectionPos,
 };
 use outcrop_world::{Column, Light, LightSection};
@@ -24,6 +24,9 @@ const OUT_OF_VIEW: i64 = 4;
 
 /// How soon the light in open water gets weaker, per block below the surface.
 const SKY_LOST: f64 = 0.03;
+
+/// How many block columns further on a biome shows in the colours of blocks, as in the mesher.
+const TINT_REACH: i32 = 2;
 
 /// The columns that the server sent, and their meshes on the way to the screen.
 ///
@@ -231,10 +234,64 @@ impl ClientWorld {
         let above = opening.map_or(0.0, |opening| opening.light);
         Some(FluidView {
             surface: height + lift,
-            tint: blocks.props(surface.state).tint,
+            tint: self.colour_around(blocks.props(surface.state).tint, eye),
             sky: level(sky).max(above / (1.0 + SKY_LOST * down)) as f32,
             block: level(block) as f32,
         })
+    }
+
+    fn biome(&self, x: i32, z: i32) -> Option<BiomeId> {
+        let column = self.column(BlockPos::new(x, MIN_Y, z).column())?;
+        Some(column.biome(x, z))
+    }
+
+    /// The number of a tint for something at `pos`: the one that a block there would have.
+    pub(crate) fn tint_at(&self, tint: Tint, pos: BlockPos) -> u8 {
+        if !BiomeTints::is_by_biome(tint) {
+            return tint as u8;
+        }
+        let tints = self.content.biomes.tints();
+        let (mut sum, mut count) = ([0; 3], 0);
+        for (dx, dz) in (-TINT_REACH..=TINT_REACH)
+            .flat_map(|dz| (-TINT_REACH..=TINT_REACH).map(move |dx| (dx, dz)))
+        {
+            // The server may say any position.
+            let (x, z) = (pos.x.saturating_add(dx), pos.z.saturating_add(dz));
+            let biome = self.biome(x, z).unwrap_or(BiomeId::UNKNOWN);
+            let colour = tints.colour(tint, biome).map(u32::from);
+            sum = std::array::from_fn(|i| sum[i] + colour[i]);
+            count += 1;
+        }
+        tints.blended(sum, count)
+    }
+
+    /// The colour of a tint around a point, sRGB from 0 to 1. In the middle of a block it is that
+    /// of the block, and it changes evenly in between, unlike the numbers of the palette.
+    fn colour_around(&self, tint: Tint, at: DVec3) -> Vec3 {
+        let tints = self.content.biomes.tints();
+        let reach = f64::from(TINT_REACH) + 0.5;
+        // How much of a block is within reach along one axis.
+        let share = |block: i32, at: f64| {
+            let low = f64::from(block).max(at - reach);
+            (f64::from(block + 1).min(at + reach) - low).max(0.0)
+        };
+        let ends = |at: f64| (at - reach).floor() as i32..=(at + reach).floor() as i32;
+        let (mut sum, mut total) = (DVec3::ZERO, 0.0);
+        for z in ends(at.z) {
+            for x in ends(at.x) {
+                let Some(biome) = self.biome(x, z) else {
+                    continue;
+                };
+                let weight = share(x, at.x) * share(z, at.z);
+                sum += weight * DVec3::from(tints.colour(tint, biome).map(f64::from));
+                total += weight;
+            }
+        }
+        if total > 0.0 {
+            (sum / total / 255.0).as_vec3()
+        } else {
+            Vec3::from(tints.colour(tint, BiomeId::UNKNOWN).map(f32::from)) / 255.0
+        }
     }
 
     /// Takes in a column, also in place of an older one.
@@ -484,7 +541,9 @@ impl ClientWorld {
             let Some(around) = Around::find(&self.columns, pos.column()) else {
                 continue;
             };
-            let (request, job) = self.mesher.request(around.neighbourhood(pos), rank);
+            let (request, job) = self
+                .mesher
+                .request(around.neighbourhood(pos, &self.content), rank);
             started += 1;
             if let Some(state) = self.state(pos) {
                 state.mesh = MeshState::Meshing { request, job };
@@ -654,7 +713,7 @@ impl<'a> Around<'a> {
         self.columns[((dz + 1) * 3 + dx + 1) as usize]
     }
 
-    fn neighbourhood(&self, pos: SectionPos) -> Neighbourhood {
+    fn neighbourhood(&self, pos: SectionPos, content: &Content) -> Neighbourhood {
         Neighbourhood::gather(pos, |at| {
             let i = at.index_in_column()?;
             let column = self.column(at.column());
@@ -663,6 +722,10 @@ impl<'a> Around<'a> {
                 Arc::clone(&column.light[i]),
             ))
         })
+        .with_biomes(
+            self.columns.map(|column| Arc::clone(column.biomes())),
+            Arc::clone(content.biomes.tints()),
+        )
     }
 
     /// Whether it is plain without a look at single blocks that a section has no faces: all air,

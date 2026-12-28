@@ -14,7 +14,7 @@ use outcrop_world::Light;
 /// | 0 | 28..32 | zero |
 /// | 1 | 0..12 | texture layer |
 /// | 1 | 12..20 | ambient occlusion, 2 bits per corner, corner 0 lowest: 0 darkest, 3 open |
-/// | 1 | 20..28 | tint, until PR-301: 0 none, 1 grass, 2 foliage, 3 water |
+/// | 1 | 20..28 | tint: a number in the palette of `outcrop_content::BiomeTints` |
 /// | 1 | 28 | flip: the diagonal joins corners 1 and 3 instead of 0 and 2 |
 /// | 1 | 29..32 | zero |
 /// | 2 | 0..32 | light, one byte per corner, corner 0 lowest: block in bits 0..4, sky in 4..8 |

@@ -2,7 +2,7 @@
 
 use bytemuck::{Pod, Zeroable};
 use glam::DVec3;
-use outcrop_content::{TextureId, Tint};
+use outcrop_content::TextureId;
 use outcrop_types::BlockPos;
 
 use crate::{Pass, Prepare, Stage};
@@ -21,7 +21,8 @@ pub struct MovingBlock {
     pub position: DVec3,
     /// By direction.
     pub textures: [TextureId; 6],
-    pub tint: Tint,
+    /// As in a [`Quad`](outcrop_mesh::Quad): a number in the palette of the content's biomes.
+    pub tint: u8,
     /// Sky light and block light around it, 0 to 15.
     pub light: (u8, u8),
 }
@@ -99,7 +100,7 @@ impl MovingBlocks {
             });
             let (sky, lamp) = block.light;
             let light = i32::from(sky.min(15)) | i32::from(lamp.min(15)) << 4;
-            let light = light | (block.tint as i32) << 8;
+            let light = light | i32::from(block.tint) << 8;
             self.origins.push([origin.x, origin.y, origin.z, light]);
         }
     }

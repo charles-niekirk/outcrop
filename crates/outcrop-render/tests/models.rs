@@ -4,7 +4,7 @@ mod common;
 
 use common::{Voxel, base_content, camera, draw, mesh_of, renderer, state, terrain};
 use glam::{DVec3, Vec3};
-use outcrop_content::{BlockRegistry, Corner, Shape, Tint};
+use outcrop_content::{BlockRegistry, Corner, DEFAULT_TINTS, Shape, Tint};
 use outcrop_render::{
     FluidView, Fog, FrameInput, Gpu, Image, Renderer, Translucent,
     testing::{self, Tolerance},
@@ -265,6 +265,12 @@ fn lake(blocks: &BlockRegistry, BlockPos { x, y, z }: BlockPos) -> Voxel {
 
 const LAKE: [[i32; 3]; 2] = [[-2, -1, -2], [1, 0, 1]];
 
+/// sRGB of water where no biome is known.
+fn water() -> Vec3 {
+    let colour = DEFAULT_TINTS[Tint::Water as usize];
+    Vec3::from(colour.map(|c| f32::from(c) / 255.0))
+}
+
 fn lake_frame(position: DVec3, yaw: f32, pitch: f32) -> FrameInput<'static> {
     let depth = (SURFACE - position.y).max(0.0) as f32;
     FrameInput {
@@ -275,7 +281,7 @@ fn lake_frame(position: DVec3, yaw: f32, pitch: f32) -> FrameInput<'static> {
         },
         fluid: (position.y < SURFACE + 0.15).then_some(FluidView {
             surface: SURFACE,
-            tint: Tint::Water,
+            tint: water(),
             sky: (1.0 - depth / 15.0).max(0.0),
             block: 0.0,
         }),
