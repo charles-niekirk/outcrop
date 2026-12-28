@@ -371,7 +371,7 @@ impl ClientWorld {
     /// Blocks or light are not what they were between two sections, both included.
     fn changed(&mut self, low: SectionPos, high: SectionPos) {
         let last = |pos: SectionPos| {
-            let (low, most) = (pos.origin(), SECTION_SIZE as i32 - 1);
+            let (low, most) = (pos.origin(), SECTION_SIZE - 1);
             BlockPos::new(low.x + most, low.y + most, low.z + most)
         };
         self.openings.changed(low.origin(), last(high));
