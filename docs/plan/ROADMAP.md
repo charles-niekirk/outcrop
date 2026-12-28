@@ -33,6 +33,7 @@ Outcrop v0.1.0 in six phases after the bootstrap. Each PR has a brief in [`prs/`
 | [206](prs/PR-206.md) | Falling blocks and fluids | 203 | **O** | merged |
 | [207](prs/PR-207.md) | Saving and loading worlds | P1 | **S** | merged |
 | [208](prs/PR-208.md) | Cave culling | P1 | **S** | merged |
+| [209](prs/PR-209.md) | Stairs that join at corners | 205, 206 | **O** | |
 
 **Demo:** Dig a cave, light it with torches, flood it, drop sand into it, watch night fall, quit and reload.
 

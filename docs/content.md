@@ -38,7 +38,7 @@ entry. `Some(...)` may be left out around optional values.
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `properties` | list of `Axis`, `Facing`, `Half`, `Mount`, `Level` | `[]` | What tells the states of the block apart. See below |
+| `properties` | list of `Axis`, `Facing`, `Half`, `Mount`, `Level`, `Corner` | `[]` | What tells the states of the block apart. See below |
 | `shape` | `Cube`, `Cross`, `Slab`, `Stairs`, `Torch`, `Fluid`, `None` | `Cube` | Geometry. `None` draws nothing |
 | `render` | `Opaque`, `Cutout`, `Translucent` | `Opaque` | How the texture is drawn: solid, with holes, or blended |
 | `collision` | `true`, `false` | `false` for `None`, `Cross`, `Torch`, `Fluid`, else `true` | Whether bodies collide with the shape |
@@ -88,9 +88,19 @@ accepts properties in any order and fills in missing ones with their default;
 | `Half` (`half`) | `bottom`, `top` | `Slab` and `Stairs` only. The half that is filled; upper stairs are upside down |
 | `Mount` (`mount`) | `floor`, `north`, `south`, `west`, `east` | `Torch` only. Whether it stands on the floor or leans from the wall on that side of it |
 | `Level` (`level`) | `0` to `7` | `Fluid` only. 0 is a source; the higher the number, the lower the surface |
+| `Corner` (`corner`) | `straight`, `outer_left`, `outer_right`, `inner_left`, `inner_right` | `Stairs` only. How they join the stairs next to them, to the left or the right of somebody who walks up. The game sets it, see below |
 
 A property that means nothing for the block's shape is an error. `BlockRegistry::with` gives the
 same block with another value, for example to place stairs that face away from the player.
+
+Stairs with the property `Corner` join others that meet them at a right angle, whatever those are
+made of, as long as both are of the same `Half`. Turned stairs on the side towards which these rise
+make an outer corner, of which only one quarter is raised; on the side behind, an inner one, of
+which three are. With both, the one ahead counts. A flight that goes on past the corner stays
+straight. `BlockRegistry::joined` is the rule. It looks at `Facing` and `Half` of the four
+neighbours only, so stairs without `Corner` bend others and stay straight themselves. Nobody chooses
+a corner: the server sets it when stairs are placed and whenever something next to them changes.
+Stairs from a world without corners are `straight` until then.
 
 ### Shapes
 
@@ -99,7 +109,7 @@ same block with another value, for example to place stairs that face away from t
 | `Cube` | The whole block |
 | `Cross` | Two upright planes along the diagonals, seen from both sides, for plants. Use `Cutout` |
 | `Slab` | Half a block |
-| `Stairs` | Half a block and half of the other half |
+| `Stairs` | Half a block and half of the other half, or a quarter or three quarters of it in a corner |
 | `Torch` | A stick with a head, cut out of one texture. See `xtask/src/textures/torch.rs` for where its parts lie. Use `Cutout` |
 | `Fluid` | A surface whose corners follow the levels around it. A fluid with the same fluid above it fills its block. A `Translucent` one is coloured by its depth and tint, and hides what is behind it the more the deeper it is; the texture gives only its waves |
 | `None` | Nothing |
