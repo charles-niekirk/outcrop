@@ -57,4 +57,5 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - One run in about 40 of `demos/sky.ron` has one pixel of `sunrise` off by 1 of 255, so something in the drawing depends on timing (review of PR-205). Too little to see.
 - Rivers and swamps: rivers need a field of their own that cuts valleys, and swamps a relief that presses ground down to the sea (`outcrop-worldgen/src/climate.rs`, PR-301).
 - The sea does not freeze in cold biomes: a surface rule only lays ground, so ice on water needs a rule for the top of the sea (`outcrop-worldgen/src/surface.rs`, PR-301).
-- Terrain of another generator version meets the old at a cliff where a world was explored before. Worlds keep their columns; nothing blends the two (PR-301).
+- Terrain of another generator version can meet the old at a step where a world was explored before. Worlds keep their columns; nothing blends the two (PR-301).
+- Very rough ground still leaves a few large islands in the air: 4 of 1,800 to 4,800 blocks in the wildest 512×512 blocks looked at on seed 1, none in two other places. Pieces up to 5 cells wide are dropped (`outcrop-worldgen/src/floating.rs`, PR-301).

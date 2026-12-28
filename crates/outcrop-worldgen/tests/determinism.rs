@@ -92,10 +92,10 @@ const HASHES: [(u64, [u64; PLACES.len()]); 3] = [
     (
         1,
         [
-            0xB56D_6CE6_2FC1_0869,
-            0xDF09_0371_39EB_7A7B,
-            0xBC50_1E7C_40DE_53FD,
-            0x2F12_FB72_8320_C26A,
+            0xD108_B78D_DD35_B5CE,
+            0x8F9E_87F2_56CE_CD84,
+            0x5063_2C08_BD83_B6FE,
+            0xA8E6_20C3_736C_F108,
             0xB848_D10E_7C3E_318A,
             0xE286_3DE0_16CC_2CFC,
             0xE954_6BB7_84F4_BCDA,
@@ -109,18 +109,18 @@ const HASHES: [(u64, [u64; PLACES.len()]); 3] = [
             0x8F02_CAE2_6C2B_175E,
             0x448D_11F2_99ED_41A9,
             0xAAF6_459B_76C8_4998,
-            0x04D0_F6F3_AA29_7E05,
-            0x2C7C_0279_AF4D_56F8,
+            0x4D0C_AEA5_5DF5_0785,
+            0x8E96_897A_F669_19EE,
         ],
     ),
     (
         0xFEDC_BA98_7654_3210,
         [
-            0xE656_3F48_62D0_54C9,
-            0xB7EE_AE46_E896_DDC5,
+            0xF36D_A8E5_01FC_C551,
+            0x8C2D_27AF_22DB_E625,
             0xA193_ECD1_58CB_3100,
             0x0327_AA3A_A9C7_CF42,
-            0xECCF_3A54_508B_BB94,
+            0x4DCB_45BC_995A_86AF,
             0xA9FF_210D_79B9_04BA,
             0x7476_9371_9ADB_564D,
         ],
@@ -128,9 +128,9 @@ const HASHES: [(u64, [u64; PLACES.len()]); 3] = [
 ];
 
 const SPAWNS: [(u64, BlockPos); 3] = [
-    (1, BlockPos::new(1, 67, 1)),
+    (1, BlockPos::new(1, 68, 1)),
     (3, BlockPos::new(-319, 69, 321)),
-    (0xFEDC_BA98_7654_3210, BlockPos::new(-58, 96, -63)),
+    (0xFEDC_BA98_7654_3210, BlockPos::new(1, 106, 33)),
 ];
 
 #[test]

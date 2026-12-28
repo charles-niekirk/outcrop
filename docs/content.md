@@ -153,7 +153,7 @@ A block does at most one of these. Names in them are blocks or states of any pac
 
 A biome says in which climate it lies, what the ground is made of there, and which colours grass,
 leaves and water take on. It does not make the land: height follows from the climate, the same for
-all biomes, so that no border between two is a cliff.
+all biomes, so that a border between two never makes a cliff.
 
 ```ron
 {

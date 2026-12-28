@@ -3,7 +3,7 @@
 //! A biome is the one whose climate, as its pack gives it, is nearest to that of the place. So
 //! mountains are not made by a biome: they are where erosion is low, and the biome for that is
 //! there too. All that a biome changes is how much of the hills and crags is left, and that goes
-//! over from one biome to the next, so no border can have a cliff.
+//! over from one biome to the next, so no border makes a cliff that would not be there anyway.
 //!
 //! Everything here is worked out on the lattice of `density`, whose points have the same values
 //! for every column that asks.

@@ -310,9 +310,9 @@ mod tests {
             // A hole in the ground, a log that stands and one that lies against it.
             let there = |[hole, standing, lying]: [&str; 3]| {
                 [
-                    block(1, 66, 0, hole),
-                    block(2, 67, 1, standing),
-                    block(1, 67, 1, lying),
+                    block(1, 67, 0, hole),
+                    block(2, 68, 1, standing),
+                    block(1, 68, 1, lying),
                 ]
             };
             let built = there(["air", "log[axis=y]", "log[axis=x]"]);
@@ -320,7 +320,7 @@ mod tests {
             let mut steps = vec![Step::WaitLoaded];
             steps.extend(there(["grass_block", "air", "air"]));
             steps.extend([
-                Step::Teleport(1.5, 68.0, 1.5),
+                Step::Teleport(1.5, 69.0, 1.5),
                 look(0.0, -65.0),
                 Step::Break,
                 Step::Take("log".into()),

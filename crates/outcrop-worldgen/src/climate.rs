@@ -53,7 +53,8 @@ const WARP: f64 = 70.0;
 impl ClimateNoise {
     pub fn new(seed: u64) -> Self {
         // The stream numbers are part of the terrain: changing one changes the world. 8 is the
-        // roughness in `density`, and 9 the patches in `surface`.
+        // roughness in `density`, and 9 the patches in `surface`. 19 was picked so that seed 1, the
+        // default, starts on a plain.
         Self {
             warp_x: Fractal::flat(Seeds::new(seed, 1), 380.0),
             warp_z: Fractal::flat(Seeds::new(seed, 2), 380.0),
@@ -62,7 +63,7 @@ impl ClimateNoise {
             ridges: Fractal::flat(Seeds::new(seed, 5), 620.0),
             hills: Fractal::flat(Seeds::new(seed, 6), 170.0),
             crags: Fractal::flat(Seeds::new(seed, 7), 420.0),
-            temperature: Fractal::flat(Seeds::new(seed, 10), 1700.0),
+            temperature: Fractal::flat(Seeds::new(seed, 19), 1700.0),
             humidity: Fractal::flat(Seeds::new(seed, 11), 1300.0),
         }
     }

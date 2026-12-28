@@ -86,8 +86,9 @@
         ],
     ),
     "mountains": (
+        // Not right at the coast: the land has hardly risen there.
         climate: (
-            continentalness: (min: -0.04),
+            continentalness: (min: 0.1),
             erosion: (max: -0.2),
         ),
         colours: (
@@ -99,11 +100,17 @@
         surface: [
             (block: "gravel", depth: 4, height: (max: 63)),
             (block: "gravel", depth: 4, height: (max: 66), shore: (max: 6)),
-            // Snow lies where it is high and not too steep, and lower down in patches.
-            (block: "snow_block", depth: 3, height: (min: 172), slope: (max: 2.0)),
-            (block: "snow_block", depth: 2, height: (min: 156), slope: (max: 1.3), noise: (min: 0.0)),
-            (block: "stone", height: (min: 140)),
-            (block: "stone", slope: (min: 1.5)),
+            // Snow lies where it is high and not too steep, and lower down in patches. Grass gives way
+            // to rock in the same manner. In steps, so that neither ends in a line.
+            (block: "snow_block", depth: 3, height: (min: 178), slope: (max: 2.0)),
+            (block: "snow_block", depth: 3, height: (min: 168), slope: (max: 1.6), noise: (min: -0.12)),
+            (block: "snow_block", depth: 2, height: (min: 158), slope: (max: 1.3), noise: (min: 0.08)),
+            (block: "snow_block", depth: 2, height: (min: 150), slope: (max: 1.0), noise: (min: 0.25)),
+            (block: "stone", depth: 4, height: (min: 156)),
+            (block: "stone", depth: 4, height: (min: 146), noise: (max: 0.12)),
+            (block: "stone", depth: 4, height: (min: 136), noise: (max: -0.05)),
+            (block: "stone", depth: 4, height: (min: 126), noise: (max: -0.2)),
+            (block: "stone", depth: 4, slope: (min: 1.5)),
             (block: "gravel", depth: 3, height: (min: 110), noise: (min: 0.4)),
             (block: "grass_block"),
             (block: "dirt", depth: 3),
