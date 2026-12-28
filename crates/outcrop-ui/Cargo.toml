@@ -12,3 +12,23 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+outcrop-types.workspace = true
+bytemuck.workspace = true
+png.workspace = true
+ron.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+proptest.workspace = true
+tempfile.workspace = true
+
+[lib]
+# The benchmark's own arguments would confuse the default harness.
+bench = false
+
+[[bench]]
+name = "gallery"
+harness = false

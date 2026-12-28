@@ -52,7 +52,10 @@ fn painted_textures_are_exactly_those_the_content_names() {
 
     let folder = base_pack().join("textures");
     let on_disk: BTreeSet<PathBuf> = files(&folder).unwrap().into_iter().collect();
-    let wanted: BTreeSet<PathBuf> = named.iter().map(|name| file(&folder, name)).collect();
+    let interface = outcrop_ui::art::FILES.map(|file| file.name);
+    let wanted: BTreeSet<PathBuf> = (named.iter().copied().chain(interface))
+        .map(|name| file(&folder, name))
+        .collect();
     assert_eq!(on_disk, wanted);
 }
 
@@ -103,6 +106,15 @@ fn every_frame_of_a_fluid_has_the_same_colours() {
             assert_ne!(*frame, frames[i - 1], "{name} frame {i} stands still");
         }
         assert_ne!(frames[0], frames[frames.len() - 1], "{name}");
+    }
+}
+
+#[test]
+fn interface_pictures_have_the_sizes_that_the_toolkit_expects() {
+    for ((name, picture), file) in ui::paint_all().iter().zip(outcrop_ui::art::FILES) {
+        assert_eq!(*name, file.name);
+        let expected = (u32::from(file.width), u32::from(file.height));
+        assert_eq!((picture.width, picture.height), expected, "{name}");
     }
 }
 
@@ -200,7 +212,8 @@ fn noise_has_no_seam_across_the_edges() {
 #[test]
 fn check_names_changed_missing_and_stray_files() {
     let folder = tempfile::tempdir().unwrap();
-    assert_eq!(write(folder.path()).unwrap(), count());
+    let count = PAINTERS.len() + ANIMATED.len() + outcrop_ui::art::FILES.len();
+    assert_eq!(write(folder.path()).unwrap(), count);
     assert_eq!(write(folder.path()).unwrap(), 0, "nothing left to write");
     check(folder.path()).unwrap();
 

@@ -12,6 +12,7 @@ registries for properties and never names a block, item or biome. The shipped pa
     items/*.ron
     biomes/*.ron
     animations/*.ron
+  lang/*.ron
   textures/**/*.png
   sounds/*.wav
 ```
@@ -267,6 +268,38 @@ The colour of a block with a tint is the mean of the biomes in the 5×5 block co
 Quads name colours by a number of 8 bits in a palette that all content shares
 (`BiomeRegistry::tints`): first the colours where no biome is known, then those of all biomes,
 exactly, then as many as fit of those between any two. What is blended gets the nearest.
+
+## Text
+
+Every text on the screen has a key, and `lang/en.ron` says what it reads. It is one RON map:
+
+```ron
+{
+    "menu.play": "Play",
+    "menu.players": "{0} of {1} players",
+}
+```
+
+A key is 1 to 128 of `a`-`z`, `0`-`9`, `_` and `.`; a text is at most 4096 bytes, and a file at most
+1 MiB. The game fills in `{0}` to `{9}`. Where it has nothing to fill in they stay as they are, as
+does any other brace. `\n` begins a new line. A key with two texts is an error, also across packs.
+
+Another language is a file of its own, such as `lang/de.ron`, and takes what it lacks from `en.ron`.
+A key without any text shows itself on the screen, and the log mentions it once.
+
+`Lang::load` in `outcrop-ui/src/text.rs` reads the files. A pack need not have any, but the base pack
+has every text of the game.
+
+### The font
+
+The interface writes the printable characters of Latin-1, and `€ … ‘ ’ “ ” • – —`. Everything else
+is a box. The letters are drawn as text in `xtask/src/textures/ui_font.txt`, and `cargo xtask
+textures` paints them into `textures/ui/font.png`: 16×16 cells of 8×12 pixels, white on nothing. A
+letter begins at the left edge of its cell and is as wide as what is drawn of it.
+
+`textures/ui/widgets.png` has the panels, buttons and everything else. `outcrop-ui/src/art.rs` says
+where each picture lies and how wide its border is. A pack that replaces one of the two files keeps
+its size and these places.
 
 ## Numbering
 

@@ -36,6 +36,7 @@ mod sheet;
 mod soil;
 mod storage;
 mod torch;
+mod ui;
 mod water;
 mod wood;
 mod wool;
@@ -54,7 +55,8 @@ use canvas::{Canvas, SIZE};
 
 type Painter = fn() -> Canvas;
 
-/// Every still texture of the base pack, by name.
+/// Every still block texture of the base pack, by name.
+/// Those of the interface have sizes of their own and are in [`ui::paint_all`].
 const PAINTERS: &[(&str, Painter)] = &[
     ("block/basalt_glass", crystal::basalt_glass),
     ("block/bedrock", rock::bedrock),
@@ -142,12 +144,13 @@ pub struct Args {
 
 pub fn run(args: &Args) -> Result<()> {
     let folder = base_pack().join("textures");
+    let count = encode_all()?.len();
     if args.check {
         check(&folder)?;
-        println!("{} textures are up to date", count());
+        println!("{count} textures are up to date");
     } else {
         let written = write(&folder)?;
-        println!("{written} of {} textures written", count());
+        println!("{written} of {count} textures written");
     }
     if let Some(path) = &args.sheet {
         let content = Content::load(&[base_pack()])?;
@@ -171,10 +174,6 @@ pub struct Texture {
     pub frames: Vec<Canvas>,
 }
 
-fn count() -> usize {
-    PAINTERS.len() + ANIMATED.len()
-}
-
 /// All textures, by name.
 fn paint_all() -> Vec<Texture> {
     let still = PAINTERS.iter().map(|&(name, paint)| Texture {
@@ -190,6 +189,19 @@ fn paint_all() -> Vec<Texture> {
     all
 }
 
+/// The bytes of every file, by name: blocks and interface.
+fn encode_all() -> Result<Vec<(&'static str, Vec<u8>)>> {
+    let mut files = Vec::new();
+    for Texture { name, frames } in paint_all() {
+        files.push((name, encode(&frames)?));
+    }
+    for (name, picture) in ui::paint_all() {
+        let bytes = encode_pixels(picture.width, picture.height, picture.bytes())?;
+        files.push((name, bytes));
+    }
+    Ok(files)
+}
+
 /// The file of a texture below the `textures` folder.
 fn file(folder: &Path, name: &str) -> PathBuf {
     let mut path = folder.to_owned();
@@ -198,22 +210,27 @@ fn file(folder: &Path, name: &str) -> PathBuf {
     path
 }
 
-/// A texture as the bytes of its file: its frames below each other.
+/// A block texture as the bytes of its file: its frames below each other.
+fn encode(frames: &[Canvas]) -> Result<Vec<u8>> {
+    let height = SIZE as u32 * u32::try_from(frames.len())?;
+    let pixels: Vec<u8> = frames.iter().flat_map(Canvas::bytes).copied().collect();
+    encode_pixels(SIZE as u32, height, &pixels)
+}
+
+/// An image as the bytes of its file.
 ///
 /// The data is stored rather than compressed: a compressor may make different bytes after a
 /// dependency changes or with other cargo features, and these files are a few hundred bytes of
 /// pixels anyway.
-fn encode(frames: &[Canvas]) -> Result<Vec<u8>> {
+fn encode_pixels(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    let height = SIZE as u32 * u32::try_from(frames.len())?;
-    let mut encoder = png::Encoder::new(&mut bytes, SIZE as u32, height);
+    let mut encoder = png::Encoder::new(&mut bytes, width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.set_compression(png::Compression::NoCompression);
     encoder.set_filter(png::Filter::NoFilter);
     let mut writer = encoder.write_header()?;
-    let pixels: Vec<u8> = frames.iter().flat_map(Canvas::bytes).copied().collect();
-    writer.write_image_data(&pixels)?;
+    writer.write_image_data(rgba)?;
     writer.finish()?;
     Ok(bytes)
 }
@@ -221,9 +238,8 @@ fn encode(frames: &[Canvas]) -> Result<Vec<u8>> {
 /// Writes the files that differ and returns how many there were.
 fn write(folder: &Path) -> Result<usize> {
     let mut written = 0;
-    for Texture { name, frames } in paint_all() {
+    for (name, bytes) in encode_all()? {
         let path = file(folder, name);
-        let bytes = encode(&frames)?;
         if fs::read(&path).is_ok_and(|old| old == bytes) {
             continue;
         }
@@ -244,10 +260,10 @@ fn save(path: &Path, bytes: &[u8]) -> Result<()> {
 fn check(folder: &Path) -> Result<()> {
     let mut problems = Vec::new();
     let mut expected = Vec::new();
-    for Texture { name, frames } in paint_all() {
+    for (name, painted) in encode_all()? {
         let path = file(folder, name);
         match fs::read(&path) {
-            Ok(bytes) if bytes == encode(&frames)? => {}
+            Ok(bytes) if bytes == painted => {}
             Ok(_) => problems.push(format!("differs: {}", path.display())),
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 problems.push(format!("missing: {}", path.display()));
