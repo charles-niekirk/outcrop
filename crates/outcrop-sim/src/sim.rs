@@ -161,10 +161,19 @@ impl Sim {
     /// Whether jobs of this server are waiting or running. Once they are not, the next tick takes
     /// in everything that was asked for up to the last one. For those who drive a `Sim` by hand
     /// and need every run to be the same: any new kind of job of the server belongs in here.
+    pub fn is_working(&self) -> bool {
+        self.world.resource::<Chunks>().is_working()
+            || self.world.resource::<Lighting>().is_working()
+            || self.world.resource::<Storage>().is_working()
+    }
+
+    /// Whether jobs are waiting or running, or a tick has yet to take in what they made. Only
+    /// ticks end this, so whoever waits without them asks [`is_working`](Self::is_working).
     pub fn is_busy(&self) -> bool {
-        self.world.resource::<Chunks>().is_busy()
+        // The I/O thread first, as some of its answers wait in `Chunks`.
+        self.world.resource::<Storage>().is_busy()
+            || self.world.resource::<Chunks>().is_busy()
             || self.world.resource::<Lighting>().is_busy()
-            || self.world.resource::<Storage>().is_busy()
     }
 
     #[cfg(test)]

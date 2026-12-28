@@ -288,9 +288,15 @@ impl Chunks {
         rank(&self.tickets, pos)
     }
 
-    /// Whether columns are being made, or answers wait to be taken in.
-    pub fn is_busy(&self) -> bool {
+    /// Whether columns are being made.
+    pub fn is_working(&self) -> bool {
         self.loader.jobs.counts(self.loader.kind) != JobCounts::default()
+    }
+
+    /// Whether columns are being made, or answers wait to be taken in, also those of the I/O
+    /// thread.
+    pub fn is_busy(&self) -> bool {
+        self.is_working() || !self.loader.answers.1.is_empty()
     }
 
     /// How many columns are loaded, and how many are on their way.

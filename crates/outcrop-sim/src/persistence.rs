@@ -276,10 +276,17 @@ impl Storage {
         self.io.is_some()
     }
 
-    /// Whether the thread is at work, or answers wait to be taken in.
+    /// Whether the thread is at work. Not if it panicked, though requests are open for ever then.
+    pub fn is_working(&self) -> bool {
+        let working = |io: &Io| io.open.load(Ordering::Acquire) > 0 && !io.thread.is_finished();
+        self.io.as_ref().is_some_and(working)
+    }
+
+    /// Whether the thread is at work, or answers wait to be taken in. Those to reads of columns
+    /// wait in [`Chunks`].
     pub fn is_busy(&self) -> bool {
-        let busy = |io: &Io| io.open.load(Ordering::Acquire) > 0;
-        self.io.as_ref().is_some_and(busy)
+        // In this order: once the thread is done, all its answers are there to be seen.
+        self.is_working() || self.io.as_ref().is_some_and(|io| !io.answers.is_empty())
     }
 
     pub fn save_meta(&self, meta: &WorldMeta) {
@@ -1038,6 +1045,95 @@ mod tests {
         assert!(saving.try_recv().is_err());
     }
 
+    /// Waits without a tick, as a stepped game does.
+    fn let_work(sim: &Sim) {
+        let start = Instant::now();
+        while sim.is_working() {
+            assert!(start.elapsed() < LONG, "still at work");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn the_server_is_busy_until_it_has_taken_in_the_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, saving, go_on) = slow(dir.path());
+        let mut sim = sim(TransportKind::Local, store);
+        let mut player = Player::join(&mut sim);
+        // The player is looked up.
+        sim.tick();
+        let_work(&sim);
+        assert!(sim.world_mut().resource::<Storage>().is_busy());
+        settle(&mut sim, &mut player);
+
+        // A write.
+        set_block(&mut sim, HERE, state("sand"));
+        save_next_tick(&mut sim);
+        sim.tick();
+        saving.recv_timeout(LONG).unwrap();
+        assert!(sim.is_working() && sim.is_busy());
+        go_on.send(true).unwrap();
+        let_work(&sim);
+        assert!(sim.is_busy());
+        assert_eq!(unsaved(&mut sim), 1);
+        sim.tick();
+        assert!(!sim.is_busy());
+        assert_eq!(unsaved(&mut sim), 0);
+
+        // A column that is read again, and those around it that are made again.
+        player.move_to(DVec3::new(2000.0, 90.0, 0.0), 0.0);
+        tick_until(&mut sim, &mut player, |sim, player| {
+            !sim.is_busy() && player.block(HERE).is_none()
+        });
+        player.move_to(DVec3::new(0.5, 90.0, 0.5), 0.0);
+        sim.tick();
+        let_work(&sim);
+        assert!(sim.world_mut().resource::<Chunks>().is_busy());
+        settle(&mut sim, &mut player);
+        assert_eq!(player.block(HERE), Some(state("sand")));
+        sim.stop().unwrap();
+    }
+
+    /// A store that panics when it is to save columns.
+    struct Panics(RedbStore);
+
+    impl WorldStore for Panics {
+        fn load_meta(&mut self) -> Result<Option<WorldMeta>> {
+            self.0.load_meta()
+        }
+
+        fn save_meta(&mut self, meta: &WorldMeta) -> Result<()> {
+            self.0.save_meta(meta)
+        }
+
+        fn load_column(&mut self, pos: ColumnPos) -> Result<Option<Column>> {
+            self.0.load_column(pos)
+        }
+
+        fn save_columns(&mut self, _: &[Arc<Column>]) -> Result<()> {
+            panic!("a test made this store panic");
+        }
+    }
+
+    #[test]
+    fn nobody_waits_for_an_io_thread_that_panicked() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sim = sim(TransportKind::Local, Panics(open(dir.path())));
+        let mut player = Player::join(&mut sim);
+        settle(&mut sim, &mut player);
+        set_block(&mut sim, HERE, state("sand"));
+        // The second time it is gone already.
+        for _ in 0..2 {
+            save_next_tick(&mut sim);
+            sim.tick();
+            let_work(&sim);
+            sim.tick();
+            assert!(!sim.is_busy());
+        }
+        let message = sim.stop().unwrap_err().to_string();
+        assert!(message.contains("panicked"), "{message}");
+    }
+
     #[test]
     fn a_write_that_fails_is_tried_again_and_reported() {
         let dir = tempfile::tempdir().unwrap();
@@ -1077,13 +1173,11 @@ mod tests {
         (store, faults)
     }
 
-    /// Saves everything, and waits until the disk has answered and the server knows.
+    /// Saves everything, and waits until the disk has answered.
     fn save_now(sim: &mut Sim, player: &mut Player) {
         save_next_tick(sim);
         sim.tick();
         tick_until(sim, player, |sim, _| !sim.is_busy());
-        // The answer may have come after the last tick, and the next one takes it in.
-        sim.tick();
     }
 
     fn unsaved(sim: &mut Sim) -> usize {

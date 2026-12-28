@@ -86,7 +86,7 @@ impl Stepped {
         drop(closed);
         // Over only when the answers have been sent. Light needs no gate: a tick takes in light
         // before it asks for more.
-        while self.sim.is_busy() {
+        while self.sim.is_working() {
             std::thread::sleep(Duration::from_micros(50));
         }
     }
