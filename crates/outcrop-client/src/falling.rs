@@ -57,3 +57,76 @@ fn light(world: &ClientWorld, position: DVec3) -> (u8, u8) {
     let (here, above) = (at(middle), at(middle.step(Direction::Up)));
     (here.sky().max(above.sky()), here.block().max(above.block()))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{path::PathBuf, sync::Arc};
+
+    use glam::Vec3;
+    use outcrop_content::Content;
+    use outcrop_jobs::JobPool;
+    use outcrop_types::{ColumnPos, SectionPos};
+    use outcrop_world::{Column, LightSection};
+
+    use super::*;
+
+    /// Two ticks of a fall, in frames of a quarter of a tick: evenly, without a jump where the
+    /// second word comes, and no further than the server has said.
+    #[test]
+    fn blocks_fall_evenly_between_the_words_of_the_server() {
+        let pack = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/base");
+        let content = Content::load(&[pack]).unwrap();
+        let jobs = Arc::new(JobPool::new(1).unwrap());
+        let mut world = ClientWorld::new(Arc::clone(&content), jobs);
+        // The upper section is lit, and the lower is not.
+        let mut column = Column::empty(ColumnPos::new(0, 0));
+        for (i, light) in column.light.iter_mut().enumerate() {
+            let y = ColumnPos::new(0, 0).section(i).y;
+            let sky = if y >= SectionPos::new(0, 2, 0).y {
+                15
+            } else {
+                0
+            };
+            *light = Arc::new(LightSection::uniform(Light::new(sky, 3)));
+        }
+        world.load(Arc::new(column));
+        let sand = content.blocks.state("sand").unwrap();
+        let mut falling = Falling::default();
+        let at = |y: f64, moved: f32| FallingBlock {
+            state: sand,
+            position: DVec3::new(5.5, y, 5.5),
+            moved: Vec3::new(0.0, moved, 0.0),
+        };
+        let mut heights = Vec::new();
+        for word in [at(69.0, -1.0), at(68.0, -1.0)] {
+            falling.hear(vec![word]);
+            for _ in 0..4 {
+                let shown: Vec<_> = falling.shown(&world, &content.blocks).collect();
+                assert_eq!(shown.len(), 1);
+                assert_eq!(shown[0].textures, content.blocks.props(sand).textures);
+                assert_eq!(shown[0].light, (15, 3));
+                heights.push(shown[0].position.y);
+                falling.advance(TICK_SECONDS / 4.0);
+            }
+        }
+        let evenly: Vec<_> = (0..8).map(|i| 70.0 - f64::from(i) / 4.0).collect();
+        for (shown, expected) in heights.iter().zip(&evenly) {
+            assert!((shown - expected).abs() < 1e-9, "{heights:?}");
+        }
+        // Silence, and then the word that all is over.
+        falling.advance(10.0);
+        let last = falling.shown(&world, &content.blocks).next().unwrap();
+        assert_eq!(last.position.y, 68.0);
+        falling.hear(vec![]);
+        assert_eq!(falling.shown(&world, &content.blocks).count(), 0);
+
+        // Where the block that is about to be there makes its own place dark, the light above it
+        // counts.
+        falling.hear(vec![at(63.0, 0.0)]);
+        let lit = falling.shown(&world, &content.blocks).next().unwrap().light;
+        assert_eq!(lit, (15, 3));
+        falling.hear(vec![at(60.0, 0.0)]);
+        let dark = falling.shown(&world, &content.blocks).next().unwrap().light;
+        assert_eq!(dark, (0, 3));
+    }
+}

@@ -741,9 +741,9 @@ fn history(transport: TransportKind) -> u64 {
     let mut hasher = DefaultHasher::new();
     for pos in common::sorted(other.columns.keys().copied()) {
         let column = &other.columns[&pos];
-        for i in 0..column.sections.len() {
+        for section in &column.sections {
             for local in (0..SECTION_VOLUME).filter_map(LocalPos::from_index) {
-                hasher.write_u16(column.sections[i].get(local).0);
+                hasher.write_u16(section.get(local).0);
             }
         }
     }

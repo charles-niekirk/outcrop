@@ -45,10 +45,11 @@ entry. `Some(...)` may be left out around optional values.
 | `light_emission` | 0 to 15 | `0` | Block light given off |
 | `light_filter` | 0 to 15 | `15` if the block occludes or is an opaque slab or stairs, else `0` | Light lost on the way in, but always at least 1. Through 0 (clear) sky light falls without loss. A block that gives light shines whatever its own filter is |
 | `textures` | list of 1, 3 or 6 names | `["block/<name>"]` | See below. Not allowed with shape `None` |
-| `tint` | `None`, `Grass`, `Foliage`, `Water` | `None` | Which colour of the surroundings the block takes on |
+| `tint` | `None`, `Grass`, `Foliage`, `Water`, `Lava` | `None` | Which colour of the surroundings the block takes on |
 | `replaceable` | `true`, `false` | `false` | Placing a block here replaces this one |
 | `hardness` | 0 or more, or `inf` | `1.0` | How hard it is to break, relative to other blocks. `inf` cannot be broken; a number too large to hold is an error, not `inf` |
 | `material` | `None`, `Stone`, `Dirt`, `Grass`, `Sand`, `Gravel`, `Wood`, `Leaves`, `Glass`, `Snow`, `Water` | `Stone` | Which sounds it makes. `None` is silent |
+| `behaviour` | `falls`, `fluid(...)`, `spreads(...)` | nothing | What the block does by itself. See below |
 | `placeholder` | `true`, `false` | `false` | This block stands in for blocks that a save names and no pack defines any more. At most one block in all packs |
 
 A block **occludes** (hides its neighbours' faces) when its shape is `Cube` and its render layer
@@ -104,6 +105,31 @@ same block with another value, for example to place stairs that face away from t
 | `None` | Nothing |
 
 Slabs and stairs take the part of the texture that a whole block would show there.
+
+### Behaviours
+
+A block does at most one of these. Names in them are blocks or states of any pack.
+
+| Behaviour | Fields | What it does |
+| --- | --- | --- |
+| `falls` | | Falls when what is below gives way, that is, when it is air or `replaceable`. Lands on what is solid, and breaks on what is neither, such as a torch. Only for the shape `Cube` |
+| `fluid(...)` | `ticks`: 1 to 1200, how long it takes from one block to the next. `renews` (`false`): two sources next to a place make a third there. `hardens` (nothing): `(by, source, flowing)`, what its sources and the rest of it become where they touch the fluid `by` | Flows down, else sideways, towards the nearest drop within 4 blocks. Needs the shape `Fluid` and the property `Level` |
+| `spreads(...)` | `over`: a state | Now and then turns `over` nearby into itself, in light of 9 or more. Turns into `over` where a block on top keeps the light off |
+
+```ron
+{
+    "sand": (material: Sand, behaviour: falls),
+    "lava": (
+        shape: Fluid,
+        properties: [Level],
+        behaviour: fluid(ticks: 30, hardens: (by: "water", source: "stone", flowing: "cobble")),
+    ),
+    "grass_block": (behaviour: spreads(over: "dirt")),
+}
+```
+
+`outcrop-sim/src/blocks` carries them out. For a new kind, add a variant to `Behaviour` in
+`outcrop-content/src/behaviour.rs` and a type with the trait `Behaviour` there.
 
 ## Items
 

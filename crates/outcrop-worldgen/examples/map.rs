@@ -175,6 +175,7 @@ fn slice(
                 let color = match props.tint {
                     _ if state.is_air() => [196, 222, 240],
                     Tint::Water => [52, 104, 176],
+                    Tint::Lava => [226, 96, 24],
                     Tint::Grass | Tint::Foliage => [84, 164, 60],
                     Tint::None if props.hardness.is_infinite() => [20, 20, 20],
                     // Softer blocks are drawn in warmer colours.

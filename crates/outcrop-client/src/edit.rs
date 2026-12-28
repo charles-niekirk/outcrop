@@ -640,7 +640,9 @@ mod tests {
         let first = hand.item();
         let mut seen = Vec::new();
         for _ in 0..count {
-            assert!(is_breakable(content.blocks.props(hand.state().unwrap())));
+            // The next block takes the place of what cannot be broken, such as water.
+            let props = content.blocks.props(hand.state().unwrap());
+            assert!(is_breakable(props) || props.replaceable);
             seen.push(hand.item().unwrap());
             hand.choose(&press(Action::NextBlock));
         }

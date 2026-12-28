@@ -10,12 +10,14 @@ use common::{Screen, content, expected, solid};
 use glam::{DVec3, Vec3};
 use outcrop_client::{Action, ActionState, Client, ViewDistance};
 use outcrop_jobs::JobPool;
-use outcrop_protocol::{ClientMsg, ClientTransport, MoveInput, PROTOCOL_VERSION, ServerMsg};
+use outcrop_protocol::{
+    ClientMsg, ClientTransport, FallingBlock, MoveInput, PROTOCOL_VERSION, ServerMsg,
+};
 use outcrop_render::Camera;
 use outcrop_sim::{ServerConfig, Sim, TransportKind};
 use outcrop_types::{
-    BlockPos, ColumnPos, Error, GameMode, PlayerId, Result, SECTIONS_PER_COLUMN, TICK_SECONDS,
-    WorldTime,
+    BlockPos, BlockState, ColumnPos, Error, GameMode, PlayerId, Result, SECTIONS_PER_COLUMN,
+    TICK_SECONDS, WorldTime,
 };
 use outcrop_world::Column;
 use outcrop_worldgen::TerrainGenerator;
@@ -303,6 +305,14 @@ fn a_position_that_is_no_number_ends_the_connection() {
         position,
         velocity,
     };
+    let falling = |position, moved| {
+        let state = BlockState::AIR;
+        ServerMsg::FallingBlocks(vec![FallingBlock {
+            state,
+            position,
+            moved,
+        }])
+    };
     let mut askew = welcome(DVec3::ZERO);
     if let ServerMsg::Welcome { yaw, .. } = &mut askew {
         *yaw = f32::NAN;
@@ -312,6 +322,8 @@ fn a_position_that_is_no_number_ends_the_connection() {
         (false, askew),
         (true, correction(DVec3::splat(f64::INFINITY), Vec3::ZERO)),
         (true, correction(DVec3::ZERO, Vec3::new(0.0, f32::NAN, 0.0))),
+        (true, falling(DVec3::new(0.0, f64::NAN, 0.0), Vec3::ZERO)),
+        (true, falling(DVec3::ZERO, Vec3::splat(f32::INFINITY))),
     ] {
         let mut screen = Screen::default();
         let (mut client, sent, server) = scripted(100);
