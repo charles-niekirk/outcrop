@@ -74,7 +74,7 @@ fn boxes_fill_the_eighths_that_are_drawn() {
     std::fs::create_dir_all(&blocks).unwrap();
     let pack = r#"{
         "slab": (shape: Slab, properties: [Half]),
-        "stairs": (shape: Stairs, properties: [Facing, Half]),
+        "stairs": (shape: Stairs, properties: [Facing, Half, Corner]),
     }"#;
     std::fs::write(blocks.join("test.ron"), pack).unwrap();
     let content = Content::load(&[dir.path().to_path_buf()]).unwrap();
@@ -82,7 +82,7 @@ fn boxes_fill_the_eighths_that_are_drawn() {
         .map(|i| content.blocks.props(BlockState(i as u16)))
         .filter(|props| matches!(props.shape, Shape::Slab | Shape::Stairs))
         .collect();
-    assert_eq!(states.len(), 2 + 8);
+    assert_eq!(states.len(), 2 + 2 * 4 * 5);
     for props in states {
         for i in 0..8 {
             let at = DVec3::new(f64::from(i & 1), f64::from(i >> 2), f64::from(i >> 1 & 1));
@@ -90,7 +90,9 @@ fn boxes_fill_the_eighths_that_are_drawn() {
             let inside =
                 |part: &&Aabb| middle.cmpgt(part.min).all() && middle.cmplt(part.max).all();
             let filled = boxes_of(props).iter().filter(inside).count();
-            assert_eq!(filled > 0, props.octants() >> i & 1 == 1, "{props:?}, {i}");
+            // Once at most: a player who is in one box must not be held by another.
+            let expected = usize::from(props.octants() >> i & 1);
+            assert_eq!(filled, expected, "{props:?}, {i}");
         }
     }
 }

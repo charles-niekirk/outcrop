@@ -58,9 +58,9 @@ fn holds_the_first_blocks() {
     for name in BLOCKS {
         assert!(content.blocks.state(name).is_some(), "{name}");
     }
-    // 21 blocks of one state, the log of 3, two slabs of 2, two stairs of 8, 5 of the torch and 8
-    // levels each of water and lava.
-    assert_eq!(content.blocks.len(), 21 + 3 + 2 * 2 + 2 * 8 + 5 + 2 * 8);
+    // 21 blocks of one state, the log of 3, two slabs of 2, two stairs of 40, 5 of the torch and
+    // 8 levels each of water and lava.
+    assert_eq!(content.blocks.len(), 21 + 3 + 2 * 2 + 2 * 40 + 5 + 2 * 8);
     assert_eq!(content.blocks.state("air"), Some(BlockState::AIR));
 }
 

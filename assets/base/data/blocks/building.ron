@@ -9,7 +9,7 @@
     ),
     "planks_stairs": (
         shape: Stairs,
-        properties: [Facing, Half],
+        properties: [Facing, Half, Corner],
         textures: ["block/planks"],
         hardness: 2.5,
         material: Wood,
@@ -22,7 +22,7 @@
     ),
     "cobble_stairs": (
         shape: Stairs,
-        properties: [Facing, Half],
+        properties: [Facing, Half, Corner],
         textures: ["block/cobble"],
         hardness: 4.5,
     ),
