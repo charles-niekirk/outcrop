@@ -58,3 +58,5 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - The outline of the block under the cross is a dark line that all but disappears at night, on logs above all. It could get lighter with the dark (`outline.wgsl`, PR-203).
 - Windows CI crashed once in `outcrop-render --test terrain` with `STATUS_ACCESS_VIOLATION` (run 52030174391, review of PR-207). Not seen again, cause unknown.
 - One run in about 40 of `demos/sky.ron` has one pixel of `sunrise` off by 1 of 255, so something in the drawing depends on timing (review of PR-205). Too little to see.
+- The test `the_list_of_what_falls_is_used_again` (`outcrop-sim/src/blocks/tests.rs`) sometimes sees fewer than its 30 lists on a busy machine: 4 of 60 runs with 28 busy loops beside it, on `main` as well (found in PR-209). Cause not looked for.
+- Stairs that another player places next to a block which the server has not yet confirmed to this client may show their final corner a round trip late (`Edits::rejoin` in `outcrop-client/src/edit.rs`, PR-209). The end state is right.
