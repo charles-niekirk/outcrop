@@ -8,7 +8,10 @@ use std::sync::Arc;
 
 use common::{camera, content, solid, square, terrain};
 use glam::DVec3;
-use outcrop_client::{Action, ActionState, Client, ClientWorld, Fly, MeshSink, ViewDistance};
+use outcrop_audio::{Listener, Loop, SoundId, Speaker};
+use outcrop_client::{
+    Action, ActionState, Client, ClientWorld, Fly, MeshSink, Soundscape, ViewDistance,
+};
 use outcrop_jobs::JobPool;
 use outcrop_mesh::{FaceLinks, SectionMesh};
 use outcrop_protocol::{ClientMsg, ClientTransport, PROTOCOL_VERSION, ServerMsg};
@@ -115,6 +118,17 @@ fn frames_without_news_allocate_nothing_and_a_mesh_only_its_job() {
     assert!(allocations <= 2 * 8, "{allocations} for {meshes} meshes");
 }
 
+/// Ears that take everything and keep nothing.
+struct Deaf;
+
+impl Speaker for Deaf {
+    fn listen(&mut self, _: Listener) {}
+
+    fn play_at(&mut self, _: SoundId, _: Option<DVec3>, _: f32) {}
+
+    fn set_loop(&mut self, _: Loop, _: f32, _: Option<DVec3>) {}
+}
+
 /// A server that says where the player is, and takes whatever is said after that.
 struct Sink(Option<ServerMsg>);
 
@@ -152,9 +166,11 @@ fn walking_and_telling_the_server_allocate_nothing() {
     let mut actions = ActionState::default();
     actions.press(Action::MoveForward);
     actions.press(Action::Jump);
+    let mut soundscape = Soundscape::new(Arc::clone(&content));
     let mut walk = |frames: u32| {
         for _ in 0..frames {
             client.steer(&actions, 1.0 / 60.0);
+            soundscape.update(&mut client, 1.0 / 60.0, &mut Deaf);
             client.send_move().unwrap();
         }
         client.player.position

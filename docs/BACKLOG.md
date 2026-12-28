@@ -59,3 +59,9 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - The sea does not freeze in cold biomes: a surface rule only lays ground, so ice on water needs a rule for the top of the sea (`outcrop-worldgen/src/surface.rs`, PR-301).
 - Terrain of another generator version can meet the old at a step where a world was explored before. Worlds keep their columns; nothing blends the two (PR-301).
 - Very rough ground still leaves a few large islands in the air: 4 of 1,800 to 4,800 blocks in the wildest 512×512 blocks looked at on seed 1, none in two other places. Pieces up to 5 cells wide are dropped (`outcrop-worldgen/src/floating.rs`, PR-301).
+- Sounds pass through walls unmuffled: there is no occlusion (`outcrop-audio/src/mixer.rs`, PR-307).
+- Lava has no sound of its own and no `material`, so placing it sounds like stone (`assets/base/data/blocks/fluids.ron`, PR-307).
+- The mix has no limiter: each sound stays below full scale, but several loud ones at once can add up past it (`outcrop-audio/src/lib.rs`, PR-307).
+- Changes that the server makes are silent, such as sand landing or water pouring, and so will other players be: they would need a message that says why a block changed (`outcrop-client/src/sound.rs`, PR-307).
+- Loops go on at their last level while the window is hidden or minimised, as no frames are drawn then, and sounds go on in a window without focus (`app/outcrop/src/window.rs`, PR-307).
+- PR-602: on Windows the audio thread has normal priority, as kira's `cpal-realtime` is off. Try it if sound crackles while the workers are busy (PR-307, not tried).

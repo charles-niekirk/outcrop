@@ -56,7 +56,8 @@ crossbeam-channel = "0.5"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
 # Audio and input devices
-kira = "0.12"
+# No decoders and no D-Bus: we read our own WAV files and hand kira the samples.
+kira = { version = "0.12", default-features = false, features = ["cpal"] }
 gilrs = "0.11"
 
 # CPU time of a thread, for benchmarks, without unsafe code of our own.

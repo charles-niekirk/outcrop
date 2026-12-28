@@ -15,6 +15,7 @@ use outcrop_world::RayHit;
 use crate::clock::Clock;
 use crate::edit::{Aim, Edit, Edits, Tool, look_at};
 use crate::falling::Falling;
+use crate::sound::Noises;
 use crate::{ActionState, ClientWorld, Hand, MeshSink, Player, ViewDistance};
 
 /// The player, the world around them, and the connection to the server that both come from.
@@ -28,6 +29,8 @@ pub struct Client {
     /// Those that the server has not answered.
     edits: Edits,
     falling: Falling,
+    /// Of the player's edits, for [`Soundscape`](crate::Soundscape).
+    pub(crate) noises: Noises,
     content: Arc<Content>,
     view: ViewDistance,
     joined: bool,
@@ -59,6 +62,7 @@ impl Client {
             hand: Hand::new(&content),
             edits: Edits::default(),
             falling: Falling::default(),
+            noises: Noises::default(),
             content,
             view,
             joined: false,
@@ -255,6 +259,8 @@ impl Client {
             self.send_move()?;
             match self.transport.send(edit.message(self.edits.next())) {
                 Ok(()) => {
+                    let before = self.world.block(edit.pos);
+                    (self.noises).note(&self.content.blocks, edit.pos, before, edit.state);
                     self.edits
                         .predict(&mut self.world, &self.content.blocks, &edit);
                     self.hand.acted(tool, actions);

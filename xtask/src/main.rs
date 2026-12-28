@@ -4,6 +4,7 @@
 
 mod bench;
 mod check;
+mod sounds;
 mod textures;
 
 use anyhow::Result;
@@ -18,6 +19,8 @@ enum Task {
     Bench(bench::Args),
     /// Paints the textures of the base pack.
     Textures(textures::Args),
+    /// Makes the sounds of the base pack.
+    Sounds(sounds::Args),
 }
 
 fn main() -> Result<()> {
@@ -25,5 +28,6 @@ fn main() -> Result<()> {
         Task::Check(args) => check::run(&args),
         Task::Bench(args) => bench::run(&args),
         Task::Textures(args) => textures::run(&args),
+        Task::Sounds(args) => sounds::run(&args),
     }
 }

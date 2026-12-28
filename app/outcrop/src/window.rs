@@ -6,6 +6,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, anyhow};
+use outcrop_audio::AudioEngine;
 use outcrop_client::{Action, ActionState, Button, Input};
 use outcrop_render::{Gpu, WindowSurface};
 use winit::{
@@ -118,7 +119,9 @@ fn open(event_loop: &ActiveEventLoop, setup: Setup) -> Result<View> {
         size.width,
         size.height,
     )?;
+    let packs = setup.packs.clone();
     let mut game = Game::open(&gpu, surface.format(), surface.size(), setup)?;
+    game.set_audio(AudioEngine::open(&packs));
     game.show_overlay(true);
     game.show_aim(true);
     // Whoever plays begins on foot. Scripts and benchmarks begin flying.

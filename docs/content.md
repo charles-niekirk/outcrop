@@ -12,12 +12,15 @@ for properties and never names a block, item or biome. The shipped pack is `asse
     items/*.ron
     biomes/*.ron
   textures/**/*.png
+  sounds/*.wav
 ```
 
 `data` must exist; its folders are optional, but terrain needs at least one biome. The loader refuses what it would otherwise
 ignore: any other file or folder in `data`, and any file in one of these folders that does not
 end in `.ron`. Hidden files (starting with `.`) are skipped. A file is at most 1 MiB of UTF-8, and a
 folder holds at most 1024 files.
+
+`sounds` is read by `outcrop-audio`, which describes the names: see `crates/outcrop-audio/src/bank.rs`.
 
 Every file is one RON map from name to definition:
 

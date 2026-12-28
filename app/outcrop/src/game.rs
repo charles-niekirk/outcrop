@@ -11,7 +11,8 @@ use std::{
 
 use anyhow::{Context as _, Error, Result, ensure};
 use glam::Vec3;
-use outcrop_client::{Action, ActionState, Client, Player, ViewDistance};
+use outcrop_audio::AudioEngine;
+use outcrop_client::{Action, ActionState, Client, Player, Soundscape, ViewDistance};
 use outcrop_content::Content;
 use outcrop_jobs::JobPool;
 use outcrop_physics::{FULL, outline_of};
@@ -125,6 +126,9 @@ pub struct Game {
     content: Arc<Content>,
     /// Whether the picture shows what the player points at.
     aim: bool,
+    /// Silent until [`Self::set_audio`].
+    audio: AudioEngine,
+    soundscape: Soundscape,
 }
 
 /// What a frame cost.
@@ -196,8 +200,10 @@ impl Game {
             until_tick: 0.0,
             fog: view.fog(),
             overlay: Overlay::new(view),
+            soundscape: Soundscape::new(Arc::clone(&content)),
             content,
             aim: false,
+            audio: AudioEngine::silent(),
         })
     }
 
@@ -240,6 +246,11 @@ impl Game {
         // wait for the light that comes after it.
         self.client.world.finish_meshes(terrain(&mut self.renderer));
         self.client.interact(actions, dt)?;
+        if self.audio.is_on() {
+            (self.soundscape).update(&mut self.client, dt, &mut self.audio);
+        } else {
+            self.soundscape.rest(&mut self.client);
+        }
         if self.timing == Timing::Live && !self.client.world.has_shown_edits() {
             // Now, so that the workers have the rest of the frame to be done in time for it.
             let camera = camera(&self.client.player, aspect);
@@ -366,6 +377,11 @@ impl Game {
         self.renderer.set_gpu_timing(on);
     }
 
+    /// Makes the game heard. Only a game in a window is: it opens a device.
+    pub fn set_audio(&mut self, audio: AudioEngine) {
+        self.audio = audio;
+    }
+
     pub fn show_overlay(&mut self, on: bool) {
         self.overlay.visible = on;
     }
@@ -382,8 +398,15 @@ impl Game {
     /// for those in the queue.
     pub fn close(self) -> Result<()> {
         let Self {
-            client, host, jobs, ..
+            audio,
+            client,
+            host,
+            jobs,
+            ..
         } = self;
+        // First: the world's sounds must not go on while it is saved and let go.
+        audio.hush();
+        drop(audio);
         client.leave();
         let stopped = host.stop();
         jobs.shutdown();

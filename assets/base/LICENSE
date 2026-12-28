@@ -1,6 +1,7 @@
 Everything in this pack (the data files, textures and any other asset under assets/base) is
 dedicated to the public domain under CC0 1.0 Universal (SPDX: CC0-1.0). The textures are
-original work, painted by `cargo xtask textures`.
+original work, painted by `cargo xtask textures`. The sounds are original work too, made by
+`cargo xtask sounds` from noise and simple notes, with no samples.
 
 --------------------------------------------------------------------------------
 
