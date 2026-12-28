@@ -410,8 +410,9 @@ fn terrain(renderer: &mut Renderer) -> &mut Terrain {
 
 #[cfg(test)]
 mod tests {
+    use glam::DVec3;
     use outcrop_render::{Offscreen, testing};
-    use outcrop_types::{BlockState, TICKS_PER_SECOND};
+    use outcrop_types::{BlockPos, BlockState, TICKS_PER_SECOND};
 
     use super::*;
     use crate::assets;
@@ -583,6 +584,83 @@ mod tests {
             }
             game.close().unwrap();
         }
+    }
+
+    /// A torch lights up the night, and goes out again: every pixel gets brighter or darker once,
+    /// while the client guesses and until the server's light is there.
+    #[test]
+    fn a_torch_by_night_does_not_flicker() {
+        let Some(gpu) = testing::gpu() else { return };
+        let target = Offscreen::new(&gpu, SIZE.0, SIZE.1);
+        let still = ActionState::default();
+        let mut game = loaded(&gpu, &target, TransportKind::Local);
+        game.client_mut().set_time(WorldTime(18_000)).unwrap();
+        let from = game.client().player.position + DVec3::Y * 2.0;
+        game.client_mut().player.set_flying(true);
+        game.client_mut().player.teleport(from);
+        game.client_mut().player.look(0.3, -0.9);
+        assert!(game.client_mut().take("torch"));
+        for _ in 0..10 {
+            game.frame(target.view(), &still, TICK_SECONDS, 1.0)
+                .unwrap();
+        }
+        let mut before = target.read(&gpu).unwrap();
+        for action in [Action::Place, Action::Break] {
+            if action == Action::Break {
+                // At the torch, which is on top of what was clicked.
+                let hit = torch_in_view(&game).expect("it was placed");
+                let way = hit - game.client().player.eye();
+                let yaw = way.x.atan2(-way.z) as f32;
+                let pitch = way.normalize().y.asin() as f32;
+                game.client_mut().player.look(yaw, pitch);
+                game.frame(target.view(), &still, 0.0, 1.0).unwrap();
+                before = target.read(&gpu).unwrap();
+            }
+            let mut click = ActionState::default();
+            click.press(action);
+            click.release(action);
+            game.frame(target.view(), &click, 0.0, 1.0).unwrap();
+            assert_eq!(game.client().unanswered_edits(), 1);
+            let mut frames = vec![target.read(&gpu).unwrap()];
+            for _ in 0..10 {
+                game.frame(target.view(), &still, TICK_SECONDS, 1.0)
+                    .unwrap();
+                frames.push(target.read(&gpu).unwrap());
+            }
+            assert_eq!(game.client().refused_edits(), 0);
+            let green = |rgba: &[u8], i: usize| i32::from(rgba[4 * i + 1]);
+            let last = &frames[frames.len() - 1];
+            let pixels = last.rgba.len() / 4;
+            let changed =
+                (0..pixels).filter(|i| (green(&last.rgba, *i) - green(&before.rgba, *i)).abs() > 6);
+            assert!(changed.count() * 20 > pixels, "{action:?} lights nothing");
+            // Pixels that go up and down by more than anybody would see.
+            let back_and_forth = (0..pixels).filter(|i| {
+                let steps = frames
+                    .windows(2)
+                    .map(|w| green(&w[1].rgba, *i) - green(&w[0].rgba, *i));
+                let (up, down) = steps.fold((0, 0), |(up, down), step| {
+                    (up + step.max(0), down - step.min(0))
+                });
+                up.min(down) > 6
+            });
+            let flicker = back_and_forth.count() * 1000 / pixels;
+            assert!(flicker < 5, "{action:?} flickers in {flicker}");
+        }
+        game.close().unwrap();
+    }
+
+    /// The middle of the stick of a torch near the player.
+    fn torch_in_view(game: &Game) -> Option<DVec3> {
+        let world = &game.client().world;
+        let torch = game.content().blocks.state("torch[mount=floor]").unwrap();
+        let at = BlockPos::containing(game.client().player.position);
+        let range = || -6..=6;
+        let mut places = range()
+            .flat_map(|y| range().flat_map(move |z| range().map(move |x| (x, y, z))))
+            .map(|(x, y, z)| BlockPos::new(at.x + x, at.y + y, at.z + z));
+        let place = places.find(|pos| world.block(*pos) == Some(torch))?;
+        Some(place.min_corner() + DVec3::new(0.5, 0.3, 0.5))
     }
 
     /// A whole day, a second of it a frame: the sun goes round, and nothing is meshed or sent to

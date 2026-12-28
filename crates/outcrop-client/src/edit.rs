@@ -11,7 +11,9 @@ use std::sync::Arc;
 
 use glam::DVec3;
 use outcrop_content::{BlockRegistry, Content, Property, StateProps};
-use outcrop_physics::{Aabb, REACH, is_breakable, is_in_the_way, is_target, place_at};
+use outcrop_physics::{
+    Aabb, FULL, REACH, enter, is_breakable, is_in_the_way, is_target, looks_of, place_at,
+};
 use outcrop_protocol::ClientMsg;
 use outcrop_types::{Axis, BlockPos, BlockState, Direction, ItemId, LocalPos, SectionPos};
 use outcrop_world::{Column, Light, LightSection, RayHit, raycast};
@@ -119,15 +121,37 @@ impl Hand {
     }
 }
 
-/// What the player looks at, if it is within reach.
+/// What the player looks at, if it is within reach. A look goes past what a block does not fill.
 pub(crate) fn look_at(
     world: &ClientWorld,
     blocks: &BlockRegistry,
     eye: DVec3,
     forward: DVec3,
 ) -> Option<RayHit> {
-    raycast(eye, forward, REACH, |pos| {
-        (world.block(pos)).is_some_and(|state| is_target(blocks.props(state)))
+    let dir = forward.try_normalize()?;
+    let mut nearest = None;
+    let hit = raycast(eye, dir, REACH, |pos| {
+        let props = world.block(pos).map(|state| blocks.props(state));
+        let Some(props) = props.filter(|props| is_target(props)) else {
+            return false;
+        };
+        let parts = looks_of(props);
+        // The walk itself is exact at the edges of whole blocks.
+        if *parts == FULL {
+            return true;
+        }
+        let from = eye - pos.min_corner();
+        nearest = (parts.iter())
+            .filter_map(|part| enter(part, from, dir))
+            .filter(|(distance, _)| *distance <= REACH)
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        nearest.is_some()
+    })?;
+    let (distance, face) = nearest.unwrap_or((hit.distance, hit.face));
+    Some(RayHit {
+        pos: hit.pos,
+        face,
+        distance,
     })
 }
 

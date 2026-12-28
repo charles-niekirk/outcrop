@@ -2,7 +2,7 @@
 //!
 //! What lies over the eye alone does not say that: one block in the sea is no surface, and a few
 //! steps into a cave it is not yet dark. So this looks for the nearest place where the fluid has
-//! nothing solid over it, along ways through the fluid. All that comes of it changes evenly while
+//! nothing at all over it, along ways through the fluid. All that comes of it changes evenly while
 //! the eye moves.
 
 use outcrop_content::{BlockRegistry, Shape};
@@ -240,8 +240,9 @@ impl<W: Blocks> Search<'_, W> {
         }
         let top = self.top(pos);
         let over = BlockPos::new(top.x, top.y + 1, top.z);
-        let is_closed =
-            (self.world.block(over)).is_some_and(|state| self.registry.props(state).occludes);
+        // By the same rule as `FluidSurface::open`, or the surface would jump where they differ.
+        let is_closed = (self.world.block(over))
+            .is_some_and(|state| self.registry.props(state).shape != Shape::None);
         let what = if is_closed {
             CLOSED
         } else {

@@ -1,43 +1,74 @@
-// Placing slabs, stairs and torches (PR-205), for the world with seed 1, which is the default:
+// Placing slabs, stairs, torches and plants (PR-205), for the world with seed 1, which is the
+// default:
 //
 //     cargo run --release -p outcrop -- --headless --script demos/shapes.ron --screenshot out/
 //
 // Which state is placed follows from the side that is clicked and from where the player looks.
 [
     WaitLoaded,
-    // Stairs rise away from whoever puts them down.
-    Teleport(1.5, 67.0, -4.5),
+    // Stairs rise away from whoever puts them down: up to a block from all four sides.
     Take("planks_stairs"),
+    Teleport(1.5, 67.0, -3.5),
     Look(yaw: 0.0, pitch: -52.6), Place, WaitTicks(1),
-    Expect(Block(x: 1, y: 66, z: -7, is: "planks_stairs[facing=north,half=bottom]")),
+    Expect(Block(x: 1, y: 66, z: -6, is: "planks_stairs[facing=north,half=bottom]")),
     Teleport(4.5, 67.0, -6.5),
     Look(yaw: -90.0, pitch: -52.6), Place, WaitTicks(1),
     Expect(Block(x: 2, y: 66, z: -7, is: "planks_stairs[facing=west,half=bottom]")),
-
-    // A wall, and a slab as a shelf high on its side.
-    Teleport(1.5, 67.0, -4.5),
+    Teleport(1.5, 67.0, -9.5),
+    Look(yaw: 180.0, pitch: -52.6), Place, WaitTicks(1),
+    Expect(Block(x: 1, y: 66, z: -8, is: "planks_stairs[facing=south,half=bottom]")),
+    Teleport(-1.5, 67.0, -6.5),
+    Look(yaw: 90.0, pitch: -52.6), Place, WaitTicks(1),
+    Expect(Block(x: 0, y: 66, z: -7, is: "planks_stairs[facing=east,half=bottom]")),
     Take("bricks"),
-    Look(yaw: -18.4, pitch: -39.6), Place, WaitTicks(1),
-    Look(yaw: -18.4, pitch: -27.1), Place, WaitTicks(1),
-    Expect(Block(x: 0, y: 67, z: -8, is: "bricks")),
-    Take("cobble_slab"),
-    Look(yaw: -21.8, pitch: -16.9), Place, WaitTicks(1),
-    Expect(Block(x: 0, y: 67, z: -7, is: "cobble_slab[half=top]")),
+    Teleport(1.5, 68.0, -6.3),
+    Look(yaw: 0.0, pitch: -86.8), Place, WaitTicks(1),
+    Look(yaw: 0.0, pitch: -85.6), Place, WaitTicks(1),
+    Expect(Block(x: 1, y: 67, z: -7, is: "bricks")),
 
-    // A torch on the wall, a slab on the ground, and a torch before it.
-    Teleport(3.5, 67.0, -5.5),
+    // A slab high on the side of a block, and stairs upside down on another.
+    Teleport(4.0, 67.0, -5.0),
+    Take("cobble_slab"),
+    Look(yaw: -53.1, pitch: -18.2), Place, WaitTicks(1),
+    Expect(Block(x: 2, y: 67, z: -7, is: "cobble_slab[half=top]")),
+    Teleport(1.5, 67.0, -3.5),
+    Take("cobble_stairs"),
+    Look(yaw: 0.0, pitch: -18.2), Place, WaitTicks(1),
+    Expect(Block(x: 1, y: 67, z: -6, is: "cobble_stairs[facing=north,half=top]")),
+
+    // Torches on top and on the wall.
+    Teleport(-1.5, 67.5, -6.5),
     Take("torch"),
-    Look(yaw: -51.3, pitch: -19.3), Place, WaitTicks(1),
-    Expect(Block(x: 1, y: 67, z: -8, is: "torch[mount=west]")),
+    Look(yaw: 90.0, pitch: -32.9), Place, WaitTicks(1),
+    Expect(Block(x: 0, y: 67, z: -7, is: "torch[mount=east]")),
+    Teleport(1.5, 69.0, -9.0),
+    Look(yaw: 180.0, pitch: -46.3), Place, WaitTicks(1),
+    Expect(Block(x: 1, y: 68, z: -7, is: "torch[mount=floor]")),
+
+    // On the ground a slab, a torch, a plant, and a log in the place of some grass.
+    Teleport(3.5, 67.0, -2.5),
     Take("cobble_slab"),
     Look(yaw: 0.0, pitch: -52.6), Place, WaitTicks(1),
-    Expect(Block(x: 3, y: 66, z: -8, is: "cobble_slab[half=bottom]")),
+    Expect(Block(x: 3, y: 66, z: -5, is: "cobble_slab[half=bottom]")),
     Take("torch"),
+    Look(yaw: -26.6, pitch: -49.5), Place, WaitTicks(1),
+    Expect(Block(x: 2, y: 66, z: -5, is: "torch[mount=floor]")),
+    Take("emberbell"),
+    Look(yaw: -56.3, pitch: -36.0), Place, WaitTicks(1),
+    Expect(Block(x: 0, y: 66, z: -5, is: "emberbell")),
+    Take("grass_tuft"),
     Look(yaw: 0.0, pitch: -69.1), Place, WaitTicks(1),
-    Expect(Block(x: 3, y: 66, z: -7, is: "torch[mount=floor]")),
+    Expect(Block(x: 3, y: 66, z: -4, is: "grass_tuft")),
+    Take("log"),
+    Look(yaw: -6.3, pitch: -67.8), Place, WaitTicks(1),
+    Expect(Block(x: 3, y: 66, z: -4, is: "log[axis=y]")),
 
     Expect(Refused(0)),
-    Teleport(4.6, 66.6, -3.2),
-    Look(yaw: -38.0, pitch: -14.0),
+    Teleport(4.8, 67.0, -1.6),
+    Look(yaw: -40.0, pitch: -20.0),
     Screenshot("shapes"),
+    SetTime(18000),
+    Teleport(-2.2, 67.2, -3.0),
+    Look(yaw: 40.0, pitch: -20.0),
+    Screenshot("shapes-night"),
 ]

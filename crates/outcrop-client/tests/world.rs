@@ -263,7 +263,7 @@ fn waiting_gives_the_meshes_in_the_order_they_were_asked_for() {
 }
 
 /// The pool may be busy with something else for long.
-/// The sea with its top block at 60, one stone in it, a ledge and a cave that goes far into rock,
+/// The sea with its top block at 60, a stone, a slab, a pane of glass and a torch in it, a ledge and a cave that goes far into rock,
 /// both in water. Nothing jumps when the eye comes under them: neither how much water it sees above
 /// itself, nor how bright that is.
 #[test]
@@ -273,13 +273,18 @@ fn a_roof_over_the_eye_is_not_the_surface() {
     let mut states = (0..content.blocks.len()).map(|i| BlockState(i as u16));
     let water = states.find(is_fluid).expect("in the base pack");
     let stone = solid(content);
+    let single = [
+        (5, stone),
+        (8, content.blocks.state("cobble_slab").unwrap()),
+        (10, content.blocks.state("glass").unwrap()),
+        (20, content.blocks.state("torch").unwrap()),
+    ];
     let mut world = ClientWorld::new(Arc::clone(content), Arc::clone(&JOBS));
     for x in 0..2 {
         let mut column = Column::empty(ColumnPos::new(x, 0));
         for (bx, z, y) in (0..32 * 32 * 32).map(|i| (i % 32, i / 32 % 32, 32 + i / 1024)) {
             let pos = BlockPos::new(32 * x + bx, y, z);
             let is_rock = match (pos.x, y, z) {
-                (5, 52, 16) => true,
                 (12..=14, 53, _) => true,
                 // The cave, 3 high and wide.
                 (30.., 50..=52, 15..=17) => false,
@@ -291,6 +296,9 @@ fn a_roof_over_the_eye_is_not_the_surface() {
             } else if y <= 60 {
                 column.set(pos, water);
             }
+        }
+        for (x, state) in single.into_iter().filter(|_| x == 0) {
+            column.set(BlockPos::new(x, 52, 16), state);
         }
         // As dark as can be below, so that nothing hides what the search gets wrong.
         for section in 0..column.light.len() {
@@ -315,8 +323,8 @@ fn a_roof_over_the_eye_is_not_the_surface() {
         let xs = (0..).map(|i| 1.0 + 0.03 * f64::from(i));
         let mut before: Option<(f64, f64)> = None;
         for x in xs.take_while(|x| *x < 60.0) {
-            if y > 52.0 && (4.9..6.1).contains(&x) {
-                // In the stone.
+            let is_in = |at: i32| (f64::from(at) - 0.1..f64::from(at) + 1.1).contains(&x);
+            if y > 52.0 && single.iter().any(|(at, _)| is_in(*at)) {
                 before = None;
                 continue;
             }

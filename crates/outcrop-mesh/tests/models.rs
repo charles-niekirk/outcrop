@@ -99,6 +99,64 @@ fn each_state_of_a_shape_fills_its_eighths() {
     }
 }
 
+/// The server takes any state of a block that can be placed, wherever that is. So each has to be
+/// drawn also in the corners of a section and with anything around it, such as a torch on a wall
+/// of water.
+#[test]
+fn any_state_can_stand_anywhere() {
+    let around = [
+        "stone",
+        "glass",
+        "water",
+        "slab[half=top]",
+        "stairs",
+        "torch",
+    ];
+    for state in (0..registry().len()).map(|i| BlockState(i as u16)) {
+        let shape = registry().props(state).shape;
+        if matches!(shape, Shape::Cube | Shape::None) {
+            continue;
+        }
+        for (block, beside) in [[0; 3], [31; 3]]
+            .into_iter()
+            .zip([around; 2])
+            .flat_map(|(block, around)| around.map(|name| (block, name)))
+        {
+            let mut world = World::empty();
+            for side in Direction::ALL {
+                let (x, y, z) = side.offset();
+                let at = [block[0] + x, block[1] + y, block[2] + z];
+                world.states[common::index(at.map(|c| c + MIDDLE))] = self::state(beside);
+            }
+            let alone = mesh(&world.neighbourhood());
+            world.states[common::index(block.map(|c| c + MIDDLE))] = state;
+            let mesh = mesh(&world.neighbourhood());
+            let own = match shape {
+                Shape::Cross => 2,
+                Shape::Torch => 11,
+                // These join with what is around them, which other tests check.
+                _ => continue,
+            };
+            let name = registry().name(state);
+            assert_eq!(mesh.blended, alone.blended, "{name} in {beside}");
+            let inside = |quad: &ModelFields| {
+                let within = |at: [u16; 3]| {
+                    (0..3).all(|i| (0..=16).contains(&(i32::from(at[i]) - 16 * block[i])))
+                };
+                quad.corners.iter().all(|corner| within(corner.at))
+            };
+            let count = fields(&mesh.models).iter().filter(|q| inside(q)).count();
+            assert!(count >= own, "{name} in {beside}: {count}");
+            // It hides nothing of what is around it.
+            assert_eq!(
+                mesh.models.len(),
+                alone.models.len() + own,
+                "{name} in {beside}"
+            );
+        }
+    }
+}
+
 #[test]
 fn sides_that_touch_are_left_out() {
     let sides = |blocks: &[([i32; 3], &str)]| {

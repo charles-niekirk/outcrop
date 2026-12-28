@@ -391,7 +391,7 @@ pub struct FluidSurface {
     /// The height of the surface in the world. Where the fluid goes on further up than was looked,
     /// that is how far it goes at least.
     pub height: f64,
-    /// Whether nothing solid lies on it.
+    /// Whether nothing at all lies on it, not even glass or a slab.
     pub open: bool,
 }
 
@@ -425,7 +425,7 @@ pub fn fluid_surface(
         pos = up(pos);
     }
 
-    let open = !props(up(pos)).is_some_and(|p| p.occludes);
+    let open = props(up(pos)).is_none_or(|p| p.shape == Shape::None);
 
     let corner = |x: i32, z: i32| {
         let blocks = [(-1, -1), (0, -1), (-1, 0), (0, 0)].map(|(dx, dz)| {
