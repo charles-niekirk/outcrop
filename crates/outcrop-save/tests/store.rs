@@ -14,7 +14,7 @@ use outcrop_types::{
     BiomeId, BlockPos, BlockState, ColumnPos, Error, GameMode, MAX_Y, MIN_Y, Result,
     SECTION_VOLUME, SECTIONS_PER_COLUMN, WorldTime,
 };
-use outcrop_world::{Column, ColumnStage, Section};
+use outcrop_world::{Column, ColumnStage, Pending, PendingFall, PendingTick, Section};
 use proptest::prelude::*;
 use redb::{Database, TableDefinition};
 
@@ -318,7 +318,7 @@ fn newer_formats_are_refused_by_name() {
     drop(store);
 
     // A value of a newer version, in a file of this one.
-    tamper(dir.path(), COLUMNS, (1, -1), &[2, 0, 0]);
+    tamper(dir.path(), COLUMNS, (1, -1), &[3, 0, 0]);
     tamper(dir.path(), META, "world", &[2]);
     let mut store = open(dir.path());
     assert!(too_new(store.load_column(pos)));
@@ -353,11 +353,40 @@ fn damaged_values_are_refused_and_kept_aside() {
     // holds a hundred times as much as a column may.
     let mut flipped = value.clone();
     flipped[value.len() / 2] ^= 4;
-    let framed = |raw: &[u8]| {
-        let mut value = vec![1];
+    let framed_as = |version, raw: &[u8]| {
+        let mut value = vec![version];
         value.extend(zstd::bulk::compress(raw, 3).unwrap());
         value
     };
+    let framed = |raw: &[u8]| framed_as(1, raw);
+    // An empty column of version 2, up to what is pending in it.
+    let empty = [
+        &[2][..],
+        &[1, 0, 0].repeat(SECTIONS_PER_COLUMN),
+        &[0x80, 8],
+        &[0; 1024],
+        &[0x80, 8],
+        &[0; 1024],
+    ]
+    .concat();
+    let pending = |raw: &[u8]| framed_as(2, &[&empty[..], raw].concat());
+    let fall = |position: [f64; 3], speed: f64| {
+        let numbers = [position[0], position[1], position[2], speed];
+        let numbers = numbers.into_iter().flat_map(f64::to_le_bytes);
+        [0, 0, 1, 0].into_iter().chain(numbers).collect::<Vec<_>>()
+    };
+    // The bytes above are right, so that the ones below fail for what is wrong with them.
+    // A block may also be on its way through the highest and the lowest place there is.
+    let (top, bottom) = (f64::from(MAX_Y) - 1.0, f64::from(MIN_Y) - 1e-7);
+    for good in [
+        vec![0; 3],
+        fall([1.0, 2.0, 3.0], -1.0),
+        fall([1.0, top, 3.0], 0.0),
+        fall([1.0, bottom, 3.0], -60.0),
+    ] {
+        tamper(dir.path(), COLUMNS, (0, 0), &pending(&good));
+        assert!(open(dir.path()).load_column(pos).unwrap().is_some());
+    }
     let bad = [
         value[..value.len() / 2].to_vec(),
         flipped,
@@ -367,6 +396,19 @@ fn damaged_values_are_refused_and_kept_aside() {
         framed(&vec![0; 100 * MAX_COLUMN_BYTES]),
         // A column with sixteen sections and then a list that claims to be endless.
         framed(&[&[2][..], &[1, 0, 0].repeat(SECTIONS_PER_COLUMN), &[0xFF; 9]].concat()),
+        // A list of changed places that claims to be endless, and one outside of the column.
+        pending(&[0xFF; 9]),
+        pending(&[1, 0x80, 0x80, 0x20, 0, 0]),
+        // Falling blocks outside of the column, on each side, nowhere, and infinitely fast.
+        pending(&fall([33.0, 2.0, 3.0], 0.0)),
+        pending(&fall([1.0, 1e12, 3.0], 0.0)),
+        pending(&fall([1.0, f64::from(MAX_Y), 3.0], 0.0)),
+        pending(&fall([1.0, f64::from(MIN_Y) - 1.0, 3.0], 0.0)),
+        pending(&fall([1.0, -f64::MAX, 3.0], 0.0)),
+        pending(&fall([1.0, f64::NAN, 3.0], 0.0)),
+        pending(&fall([1.0, 2.0, 3.0], f64::INFINITY)),
+        // Without what is pending.
+        framed_as(2, &empty),
     ];
     for bytes in &bad {
         tamper(dir.path(), COLUMNS, (0, 0), bytes);
@@ -533,8 +575,8 @@ fn version_1_column() -> Column {
 
 const VERSION_1_NAMES: [&str; 4] = ["air", "stone", "sand", "log[axis=z]"];
 
-#[test]
-fn the_first_format_still_reads() {
+/// Opens a world of an earlier format that holds `value`, and returns the column in it.
+fn from_an_old_world(format: u32, value: &[u8]) -> Column {
     let dir = tempfile::tempdir().unwrap();
     // A world whose table holds the names above, under their numbers.
     drop(open(dir.path()));
@@ -550,11 +592,85 @@ fn the_first_format_still_reads() {
         drop(table);
         transaction.commit().unwrap();
     }
-    tamper(dir.path(), COLUMNS, (0, 0), VERSION_1);
-    let loaded = open(dir.path()).load_column(ColumnPos::new(0, 0)).unwrap();
+    tamper(dir.path(), COLUMNS, (0, 0), value);
+    tamper(dir.path(), META, "format", &format.to_le_bytes());
+    let mut store = open(dir.path());
+    let loaded = store.load_column(ColumnPos::new(0, 0)).unwrap();
+    loaded.unwrap()
+}
+
+#[test]
+fn the_first_format_still_reads() {
+    let loaded = from_an_old_world(1, VERSION_1);
     // The table lacks most of the names, so the heights of the file are not taken.
     let expected = with_heights(&content(), version_1_column());
-    assert_saved(&loaded.unwrap(), &expected);
+    assert_saved(&loaded, &expected);
+    assert_eq!(loaded.pending, None);
+}
+
+/// The same column as version 2 wrote it, with [`pending`]. See [`VERSION_1`].
+#[rustfmt::skip]
+const VERSION_2: &[u8] = &[
+    0x02, 0x28, 0xb5, 0x2f, 0xfd, 0x64, 0x6b, 0x2b, 0x35, 0x03, 0x00, 0x34,
+    0x03, 0x02, 0x01, 0x01, 0x00, 0x02, 0x00, 0x02, 0x80, 0x20, 0x00, 0x02,
+    0x00, 0x01, 0x02, 0x00, 0x03, 0x08, 0x80, 0x08, 0xff, 0x01, 0x0d, 0x80,
+    0x03, 0x02, 0x00, 0xff, 0xff, 0x1f, 0x02, 0xe3, 0x81, 0x0c, 0x00, 0x01,
+    0xa4, 0xfa, 0x07, 0xb0, 0x09, 0x00, 0x01, 0x16, 0x40, 0x10, 0x54, 0x40,
+    0x1a, 0x40, 0x0c, 0xc0, 0x10, 0x00, 0x60, 0x60, 0x30, 0x03, 0x5c, 0x8c,
+    0x07, 0xd5, 0x2c, 0x1c, 0x83, 0xca, 0x0a, 0x48, 0xac, 0x0e, 0xd0, 0x95,
+    0xf4, 0xc1, 0x07, 0x96, 0x77, 0x73, 0x2f, 0x31, 0xc6, 0xc1, 0xf4, 0x0a,
+    0x07, 0xfc, 0x70, 0xc0, 0x0b, 0x9c, 0x7f, 0xea, 0x9e, 0x3b, 0x3f, 0xe0,
+    0x63, 0x02, 0x7e, 0x80, 0x04, 0x5f, 0xd2, 0x9d, 0x13,
+];
+
+#[test]
+fn the_second_format_still_reads() {
+    let loaded = from_an_old_world(2, VERSION_2);
+    assert_saved(&loaded, &with_heights(&content(), version_1_column()));
+    let sand = content().blocks.state("sand").unwrap();
+    assert_eq!(loaded.pending, Some(Arc::new(pending(loaded.pos, sand))));
+}
+
+/// Something of everything that can be pending.
+fn pending(pos: ColumnPos, state: BlockState) -> Pending {
+    let origin = pos.section(0).origin();
+    let at = |x, y, z| BlockPos::new(origin.x + x, y, origin.z + z);
+    let tick = |pos, delay, priority| PendingTick {
+        pos,
+        delay,
+        priority,
+    };
+    Pending {
+        changed: vec![at(0, MIN_Y, 0), at(31, MAX_Y - 1, 31)],
+        ticks: vec![tick(at(3, 64, 7), 0, 1), tick(at(4, -1, 9), 1200, 0)],
+        falling: vec![PendingFall {
+            state,
+            position: at(5, 80, 6).min_corner() + DVec3::new(0.5, 0.25, 0.5),
+            speed: -3.5,
+        }],
+    }
+}
+
+#[test]
+fn what_is_pending_is_saved_with_the_column() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = open(dir.path());
+    // Also where the coordinates are negative.
+    for pos in [ColumnPos::new(0, 0), ColumnPos::new(-3, -900)] {
+        let sand = content().blocks.state("sand").unwrap();
+        let mut column = column(&content(), pos, 0);
+        store.save_columns(&[Arc::new(column.clone())]).unwrap();
+        assert_eq!(store.load_column(pos).unwrap().unwrap().pending, None);
+        column.pending = Some(Arc::new(pending(pos, sand)));
+        store.save_columns(&[Arc::new(column.clone())]).unwrap();
+        let loaded = store.load_column(pos).unwrap().unwrap();
+        assert_eq!(loaded.pending, column.pending);
+        assert_saved(&loaded, &column);
+        // And is gone when it is done.
+        column.pending = None;
+        store.save_columns(&[Arc::new(column)]).unwrap();
+        assert_eq!(store.load_column(pos).unwrap().unwrap().pending, None);
+    }
 }
 
 /// Any blocks, stored in any of the three ways.

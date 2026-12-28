@@ -10,7 +10,7 @@ use std::time::Duration;
 use common::{Screen, camera, content, expected, settle, solid, square, terrain};
 use glam::DVec3;
 use outcrop_client::ClientWorld;
-use outcrop_content::{Content, Shape, Tint};
+use outcrop_content::{Content, Tint};
 use outcrop_jobs::{JobCounts, JobPool};
 use outcrop_mesh::{FaceLinks, connectivity};
 use outcrop_types::{
@@ -269,9 +269,7 @@ fn waiting_gives_the_meshes_in_the_order_they_were_asked_for() {
 #[test]
 fn a_roof_over_the_eye_is_not_the_surface() {
     let content = &*CONTENT;
-    let is_fluid = |state: &BlockState| content.blocks.props(*state).shape == Shape::Fluid;
-    let mut states = (0..content.blocks.len()).map(|i| BlockState(i as u16));
-    let water = states.find(is_fluid).expect("in the base pack");
+    let water = content.blocks.state("water").expect("in the base pack");
     let stone = solid(content);
     let single = [
         (5, stone),
@@ -469,9 +467,7 @@ fn the_deep_sea_has_no_roof() {
 #[test]
 fn water_gets_its_new_depth_when_the_bottom_changes_in_the_section_below() {
     let content = &*CONTENT;
-    let states = (0..content.blocks.len()).map(|i| BlockState(i as u16));
-    let mut fluids = states.filter(|s| content.blocks.props(*s).shape == Shape::Fluid);
-    let water = fluids.next().expect("in the base pack");
+    let water = content.blocks.state("water").expect("in the base pack");
     let mut world = ClientWorld::new(Arc::clone(content), Arc::clone(&JOBS));
     let mut screen = Screen::default();
     for pos in square(2) {
@@ -504,9 +500,7 @@ fn water_gets_its_new_depth_when_the_bottom_changes_in_the_section_below() {
 #[test]
 fn the_fluid_around_the_eye_ends_at_its_surface_and_is_as_bright_as_there() {
     let content = &*CONTENT;
-    let is_fluid = |state: &BlockState| content.blocks.props(*state).shape == Shape::Fluid;
-    let mut states = (0..content.blocks.len()).map(|i| BlockState(i as u16));
-    let water = states.find(is_fluid).expect("in the base pack");
+    let water = content.blocks.state("water").expect("in the base pack");
     let mut world = ClientWorld::new(Arc::clone(content), Arc::clone(&JOBS));
     for (x, sky) in [(0, 15), (1, 0)] {
         let mut column = Column::empty(ColumnPos::new(x, 0));

@@ -65,12 +65,13 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(16))]
 
     /// At the bottom of the world, in its middle and at the top. The edits of a batch are all in
-    /// the world before the first of them is reported, or each just before it is.
+    /// the world before the first of them is reported, or each just before it is, or they are
+    /// reported at once.
     #[test]
     fn light_after_edits_is_what_the_slow_way_finds(
         base in prop::sample::select(vec![0, 6, SECTIONS_PER_COLUMN - 2]),
         boxes in boxes(),
-        batches in prop::collection::vec((edits(), any::<bool>(), any::<bool>()), 1..4),
+        batches in prop::collection::vec((edits(), 0..3, any::<bool>()), 1..4),
     ) {
         let mut island = Island::new(square(), base);
         let bottom = MIN_Y + base as i32 * SECTION_SIZE;
@@ -80,7 +81,7 @@ proptest! {
 
         let mut updater = LightUpdater::default();
         let mut changed = vec![];
-        for (edits, together, backwards) in batches {
+        for (edits, how, backwards) in batches {
             let single = edits.len() == 1;
             let before = island.clone();
             let mut changes = vec![];
@@ -89,7 +90,7 @@ proptest! {
                 let new = state(NAMES[name]);
                 let old = island.set(pos, new);
                 changes.push((pos, [old, new]));
-                if !together {
+                if how == 0 {
                     update(&mut island, &mut updater, &changes);
                     changes.clear();
                 }
@@ -97,7 +98,12 @@ proptest! {
             if backwards {
                 changes.reverse();
             }
-            update(&mut island, &mut updater, &changes);
+            if how == 2 {
+                let places: Vec<_> = changes.iter().map(|(pos, _)| *pos).collect();
+                updater.blocks_changed(&mut island, blocks(), &places);
+            } else {
+                update(&mut island, &mut updater, &changes);
+            }
             island.check(bottom);
 
             // Every section that differs was named, and each once. After several edits there may be

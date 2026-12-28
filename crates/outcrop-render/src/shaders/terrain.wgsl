@@ -9,7 +9,7 @@
 @group(1) @binding(2) var textures: texture_2d_array<f32>;
 @group(1) @binding(3) var texture_sampler: sampler;
 // Linear RGB by tint number. 0 is white.
-@group(1) @binding(4) var<uniform> tints: array<vec4<f32>, 4>;
+@group(1) @binding(4) var<uniform> tints: array<vec4<f32>, 5>;
 
 // How far each quad reaches beyond its edges, as a share of the depth: 0.0001 is a tenth of a
 // pixel at 1440p. Where the edge of one quad ends in the middle of another's, the
@@ -90,7 +90,7 @@ fn vs_main(@builtin(vertex_index) index: u32, @builtin(instance_index) instance:
     );
     out.surface = vec2<u32>(
         field(surface, TEXTURE_SHIFT, TEXTURE_BITS),
-        min(field(surface, TINT_SHIFT, TINT_BITS), 3u),
+        min(field(surface, TINT_SHIFT, TINT_BITS), 4u),
     );
     return out;
 }

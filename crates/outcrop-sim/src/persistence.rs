@@ -590,7 +590,7 @@ mod tests {
     };
     use outcrop_save::RedbStore;
     use outcrop_save::testing::{self, Faults};
-    use outcrop_types::{BlockPos, BlockState, WorldTime};
+    use outcrop_types::{BlockPos, BlockState, Direction, LocalPos, WorldTime};
     use outcrop_world::{ColumnStage, Section};
     use proptest::prelude::*;
 
@@ -844,6 +844,12 @@ mod tests {
                     ServerMsg::ColumnUnloaded(pos) => {
                         self.columns.remove(&(pos.x, pos.z));
                     }
+                    ServerMsg::BlocksChanged { section, blocks } => {
+                        let column = self.columns.get_mut(&(section.x, section.z)).unwrap();
+                        for (local, state) in blocks {
+                            Arc::make_mut(column).set(section.block(local), state);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -967,6 +973,229 @@ mod tests {
         }
     }
 
+    /// Every block in the 3×3 columns around the origin that is not as the generator makes it.
+    fn changed_blocks(player: &Player) -> Vec<(BlockPos, String)> {
+        let mut changed = Vec::new();
+        for (x, z) in (0..9).map(|i| (i % 3 - 1, i / 3 - 1)) {
+            let column = &player.columns[&(x, z)];
+            let before = Flat.generate(column.pos);
+            for i in 0..column.sections.len() {
+                if column.sections[i] == before.sections[i] {
+                    continue;
+                }
+                let section = column.pos.section(i);
+                for local in (0..outcrop_types::SECTION_VOLUME).filter_map(LocalPos::from_index) {
+                    let pos = section.block(local);
+                    let now = column.get(pos);
+                    if now != before.get(pos) {
+                        changed.push((pos, content().blocks.name(now)));
+                    }
+                }
+            }
+        }
+        changed
+    }
+
+    /// Ticks until no block has anything left to do.
+    fn rest(sim: &mut Sim, player: &mut Player) {
+        settle(sim, player);
+        tick_until(sim, player, |sim, _| {
+            let chunks = sim.world.resource::<Chunks>();
+            chunks.updates.waiting() == 0 && chunks.updates.falling.is_empty()
+        });
+        sim.tick();
+        player.read();
+    }
+
+    /// Two blocks that begin to fall, and water that begins to flow.
+    fn begin(sim: &mut Sim) {
+        // High enough to be in the air for a second and a half.
+        let high = BlockPos::new(HERE.x, 90, HERE.z);
+        set_block(sim, high, state("sand"));
+        set_block(sim, high.step(Direction::Up), state("gravel"));
+        // On the border of two columns.
+        set_block(sim, BlockPos::new(31, 64, 9), state("water"));
+    }
+
+    /// Lets sand fall and water flow, and calls `interrupt` in one tick after the other of that.
+    /// Whenever it is, all has to go on as if nothing had happened.
+    fn interrupted(
+        transport: TransportKind,
+        dir: &Path,
+        ticks: Option<u32>,
+        mut interrupt: impl FnMut(Sim, Player) -> (Sim, Player),
+    ) -> Vec<(BlockPos, String)> {
+        let mut sim = sim(transport, open(dir));
+        let mut player = Player::join(&mut sim);
+        settle(&mut sim, &mut player);
+        begin(&mut sim);
+        if let Some(ticks) = ticks {
+            for _ in 0..ticks {
+                sim.tick();
+            }
+            (sim, player) = interrupt(sim, player);
+        }
+        rest(&mut sim, &mut player);
+        let changed = changed_blocks(&player);
+        sim.stop().unwrap();
+        // It is all done, and the disk knows.
+        let mut store = open(dir);
+        for pos in store.saved_columns().unwrap() {
+            let column = store.load_column(pos).unwrap().unwrap();
+            assert_eq!(column.pending, None, "{pos:?}");
+        }
+        changed
+    }
+
+    #[test]
+    fn what_blocks_were_about_to_do_survives_a_restart() {
+        for transport in BOTH {
+            let dir = tempfile::tempdir().unwrap();
+            let expected = interrupted(transport, dir.path(), None, |sim, player| (sim, player));
+            let sand: Vec<_> = (expected.iter())
+                .filter(|(_, name)| name == "sand" || name == "gravel")
+                .map(|(pos, name)| (pos.y, &name[..]))
+                .collect();
+            assert_eq!(sand, [(64, "sand"), (65, "gravel")]);
+            assert!(expected.len() > 80, "the water has flowed");
+            for ticks in [0, 1, 2, 3, 4, 9, 20, 29, 30, 31, 32, 33, 34, 35, 36] {
+                let dir = tempfile::tempdir().unwrap();
+                let changed = interrupted(transport, dir.path(), Some(ticks), |sim, player| {
+                    drop(player);
+                    sim.stop().unwrap();
+                    let mut sim = self::sim(transport, open(dir.path()));
+                    let player = Player::join(&mut sim);
+                    (sim, player)
+                });
+                assert!(changed == expected, "after {ticks} ticks: {changed:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_blocks_were_about_to_do_waits_in_a_dropped_column() {
+        for transport in BOTH {
+            let dir = tempfile::tempdir().unwrap();
+            let expected = interrupted(transport, dir.path(), None, |sim, player| (sim, player));
+            for ticks in [0, 1, 2, 3, 9, 30, 33] {
+                for back_at_once in [true, false] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let go = |mut sim: Sim, mut player: Player| {
+                        player.move_to(DVec3::new(2000.0, 90.0, 0.0), 0.0);
+                        sim.tick();
+                        if !back_at_once {
+                            tick_until(&mut sim, &mut player, |sim, player| {
+                                !sim.is_busy() && player.block(HERE).is_none()
+                            });
+                        }
+                        player.move_to(DVec3::new(0.5, 70.0, 0.5), 0.0);
+                        (sim, player)
+                    };
+                    let changed = interrupted(transport, dir.path(), Some(ticks), go);
+                    assert!(changed == expected, "after {ticks} ticks: {changed:?}");
+                }
+            }
+        }
+    }
+
+    /// The periodic save in the middle of it takes nothing away and adds nothing.
+    #[test]
+    fn a_save_disturbs_nothing_that_blocks_are_about_to_do() {
+        let transport = TransportKind::Local;
+        let dir = tempfile::tempdir().unwrap();
+        let expected = interrupted(transport, dir.path(), None, |sim, player| (sim, player));
+        for ticks in [1, 12, 31] {
+            let dir = tempfile::tempdir().unwrap();
+            let save = |mut sim: Sim, player: Player| {
+                save_next_tick(&mut sim);
+                (sim, player)
+            };
+            let changed = interrupted(transport, dir.path(), Some(ticks), save);
+            assert!(changed == expected, "after {ticks} ticks: {changed:?}");
+        }
+    }
+
+    /// Neither a periodic save that fails, nor a dropped column that cannot be written and comes
+    /// back, nor one that is written only when the server stops loses what is going on.
+    #[test]
+    fn what_blocks_were_about_to_do_survives_writes_that_fail() {
+        for transport in BOTH {
+            let dir = tempfile::tempdir().unwrap();
+            let expected = interrupted(transport, dir.path(), None, |sim, player| (sim, player));
+            for ticks in [1, 3, 12, 30, 33] {
+                for leaves in [false, true] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let (store, faults) = faulty(dir.path());
+                    let mut sim = sim(transport, store);
+                    let mut player = Player::join(&mut sim);
+                    settle(&mut sim, &mut player);
+                    begin(&mut sim);
+                    for _ in 0..ticks {
+                        sim.tick();
+                    }
+                    faults.fail_writes(true);
+                    if leaves {
+                        player.move_to(DVec3::new(2000.0, 90.0, 0.0), 0.0);
+                        tick_until(&mut sim, &mut player, |sim, player| {
+                            !sim.is_busy() && player.block(HERE).is_none()
+                        });
+                        assert!(unsaved(&mut sim) > 0);
+                        player.move_to(DVec3::new(0.5, 70.0, 0.5), 0.0);
+                        settle(&mut sim, &mut player);
+                    } else {
+                        save_next_tick(&mut sim);
+                        sim.tick();
+                        let_work(&sim);
+                        sim.tick();
+                        assert!(unsaved(&mut sim) > 0);
+                    }
+                    // Nothing of it is on the disk so far.
+                    faults.fail_writes(false);
+                    drop(player);
+                    sim.stop().unwrap();
+
+                    let mut sim = self::sim(transport, open(dir.path()));
+                    let mut player = Player::join(&mut sim);
+                    rest(&mut sim, &mut player);
+                    let changed = changed_blocks(&player);
+                    assert!(
+                        changed == expected,
+                        "after {ticks} ticks, {leaves}: {changed:?}"
+                    );
+                    sim.stop().unwrap();
+                }
+            }
+        }
+    }
+
+    /// Nothing is around the outermost columns, so what happens in them has to wait.
+    #[test]
+    fn blocks_at_the_edge_of_what_is_loaded_wait_for_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sim = sim(TransportKind::Local, open(dir.path()));
+        let mut player = Player::join(&mut sim);
+        settle(&mut sim, &mut player);
+        let edge = BlockPos::new(3 * 32 + 5, 70, 5);
+        set_block(&mut sim, edge, state("sand"));
+        for _ in 0..100 {
+            sim.tick();
+        }
+        let block = |sim: &Sim, pos: BlockPos| {
+            let chunks = sim.world.resource::<Chunks>();
+            chunks.get(pos.column()).map(|column| column.get(pos))
+        };
+        assert_eq!(block(&sim, edge), Some(state("sand")));
+        let (loaded, _) = sim.columns();
+        player.move_to(DVec3::new(40.0, 90.0, 0.5), 0.0);
+        let ground = BlockPos::new(edge.x, 64, edge.z);
+        tick_until(&mut sim, &mut player, |sim, _| {
+            block(sim, ground) == Some(state("sand"))
+        });
+        assert_eq!(block(&sim, edge), Some(BlockState::AIR));
+        // It got there because the player did, and not by loading anything itself.
+        assert!(sim.columns().0 <= loaded + 20);
+    }
+
     /// A store that says what it was asked to save, waits to be let go on, and fails if told to.
     struct Slow {
         store: RedbStore,
@@ -1016,25 +1245,25 @@ mod tests {
         let mut sim = sim(TransportKind::Local, store);
         let mut player = Player::join(&mut sim);
         settle(&mut sim, &mut player);
-        set_block(&mut sim, HERE, state("sand"));
+        set_block(&mut sim, HERE, state("clay"));
         save_next_tick(&mut sim);
         sim.tick();
         let batch = saving.recv_timeout(LONG).unwrap();
         assert_eq!(batch.len(), 1);
 
         // The I/O thread is in the middle of writing, and the world goes on.
-        set_block(&mut sim, HERE, state("gravel"));
+        set_block(&mut sim, HERE, state("bricks"));
         for _ in 0..3 {
             sim.tick();
         }
         // The snapshot is as it was.
-        assert_eq!(batch[0].get(HERE), state("sand"));
+        assert_eq!(batch[0].get(HERE), state("clay"));
         go_on.send(true).unwrap();
         tick_until(&mut sim, &mut player, |sim, _| !sim.is_busy());
         save_next_tick(&mut sim);
         sim.tick();
         let batch = saving.recv_timeout(LONG).unwrap();
-        assert_eq!(batch[0].get(HERE), state("gravel"));
+        assert_eq!(batch[0].get(HERE), state("bricks"));
         go_on.send(true).unwrap();
         tick_until(&mut sim, &mut player, |sim, _| !sim.is_busy());
 
@@ -1067,7 +1296,7 @@ mod tests {
         settle(&mut sim, &mut player);
 
         // A write.
-        set_block(&mut sim, HERE, state("sand"));
+        set_block(&mut sim, HERE, state("clay"));
         save_next_tick(&mut sim);
         sim.tick();
         saving.recv_timeout(LONG).unwrap();
@@ -1090,7 +1319,7 @@ mod tests {
         let_work(&sim);
         assert!(sim.world_mut().resource::<Chunks>().is_busy());
         settle(&mut sim, &mut player);
-        assert_eq!(player.block(HERE), Some(state("sand")));
+        assert_eq!(player.block(HERE), Some(state("clay")));
         sim.stop().unwrap();
     }
 
@@ -1121,7 +1350,7 @@ mod tests {
         let mut sim = sim(TransportKind::Local, Panics(open(dir.path())));
         let mut player = Player::join(&mut sim);
         settle(&mut sim, &mut player);
-        set_block(&mut sim, HERE, state("sand"));
+        set_block(&mut sim, HERE, state("clay"));
         // The second time it is gone already.
         for _ in 0..2 {
             save_next_tick(&mut sim);
@@ -1200,13 +1429,13 @@ mod tests {
         faults.fail_writes(false);
         save_now(&mut sim, &mut player);
         assert_eq!(unsaved(&mut sim), 0);
-        set_block(&mut sim, THERE, state("sand"));
+        set_block(&mut sim, THERE, state("clay"));
         sim.stop().unwrap();
 
         let mut store = open(dir.path());
         let mut block = |at: BlockPos| store.load_column(at.column()).unwrap().unwrap().get(at);
         assert_eq!(block(HERE), state("ice"));
-        assert_eq!(block(THERE), state("sand"));
+        assert_eq!(block(THERE), state("clay"));
     }
 
     #[test]
@@ -1358,7 +1587,7 @@ mod tests {
         });
         assert_eq!(player.block(HERE), None);
         let mut chunks = sim.world_mut().resource_mut::<Chunks>();
-        assert!(chunks.set_block(HERE, state("sand")).is_none());
+        assert!(chunks.set_block(HERE, state("clay")).is_none());
         save_now(&mut sim, &mut player);
         assert_eq!(written.lock().unwrap().0, []);
         broken.store(false, Ordering::SeqCst);

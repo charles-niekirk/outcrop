@@ -97,7 +97,7 @@ fn vs_model(
     );
     out.surface = vec2<u32>(
         field(flags, 0u, TEXTURE_BITS),
-        min(field(flags, MODEL_TINT_SHIFT, TINT_BITS), 3u),
+        min(field(flags, MODEL_TINT_SHIFT, TINT_BITS), 4u),
     );
     out.flags = flags;
     return out;

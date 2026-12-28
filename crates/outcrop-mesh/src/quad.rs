@@ -315,8 +315,14 @@ mod tests {
     /// `Tint` does not number its variants itself, and the shader's palette relies on them.
     #[test]
     fn numbers_the_shader_relies_on() {
-        let tints = [Tint::None, Tint::Grass, Tint::Foliage, Tint::Water];
-        assert_eq!(tints.map(|tint| tint as u32), [0, 1, 2, 3]);
+        let tints = [
+            Tint::None,
+            Tint::Grass,
+            Tint::Foliage,
+            Tint::Water,
+            Tint::Lava,
+        ];
+        assert_eq!(tints.map(|tint| tint as u32), [0, 1, 2, 3, 4]);
         assert_eq!(STRIDE, 12);
     }
 

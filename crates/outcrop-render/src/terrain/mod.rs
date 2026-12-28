@@ -34,6 +34,7 @@ use wgpu::util::{DeviceExt as _, DrawIndexedIndirectArgs, StagingBelt};
 use crate::{
     Frustum, Pass, PassSetup, Prepare, Stage, depth_test,
     frame::{FLUID_DEEP, FLUID_DENSITY},
+    moving::{MovingBlocks, Resources},
     translucent::{Shared, Translucent, Visible, lock},
 };
 use cull::Rest;
@@ -43,6 +44,7 @@ use store::{LAYERS, Store, Transfer};
 
 const TERRAIN_WGSL: &str = include_str!("../shaders/terrain.wgsl");
 const MODEL_WGSL: &str = include_str!("../shaders/model.wgsl");
+const MOVING_WGSL: &str = include_str!("../shaders/moving.wgsl");
 
 /// Lists of draws: one for each layer of block faces, and one for all other solid shapes.
 const LISTS: usize = LAYERS + 1;
@@ -82,12 +84,13 @@ impl CullingView {
     }
 }
 
-/// sRGB by tint number: none, grass, foliage, water. Fixed until PR-301.
-const TINTS: [[u8; 3]; 4] = [
+/// sRGB by tint number: none, grass, foliage, water, lava. Fixed until PR-301.
+const TINTS: [[u8; 3]; 5] = [
     [0xFF, 0xFF, 0xFF],
     [0x8E, 0xB5, 0x57],
     [0x6C, 0x9C, 0x46],
     [0x4A, 0x7F, 0xC4],
+    [0xFF, 0x7A, 0x24],
 ];
 
 /// Linear RGB of a tint.
@@ -258,6 +261,24 @@ impl Terrain {
     pub fn translucent(&self, setup: &PassSetup<'_>) -> Translucent {
         let shared = Arc::clone(&self.shared);
         Translucent::new(setup, shared, blended_pipeline(setup, &self.group_layout))
+    }
+
+    /// The pass that draws blocks outside of the grid. Add it to the same renderer, once.
+    pub fn moving(&self, setup: &PassSetup<'_>) -> MovingBlocks {
+        let kind = Kind {
+            vertex: "vs_moving",
+            fragment: "fs_opaque",
+            double_sided: false,
+            blended: false,
+        };
+        let layout = self.group_layout.clone();
+        let pipeline = pipeline(setup, &layout, &shader(setup), &kind);
+        let resources = Resources {
+            textures: self.textures.clone(),
+            sampler: self.sampler.clone(),
+            tints: self.tints.clone(),
+        };
+        MovingBlocks::new(pipeline, layout, resources)
     }
 
     /// Shows a section with these quads from one of the next frames on. Until then it stays as
@@ -691,6 +712,7 @@ fn shader(setup: &PassSetup<'_>) -> wgpu::ShaderModule {
             TERRAIN_WGSL,
             &model_layout_wgsl(),
             MODEL_WGSL,
+            MOVING_WGSL,
         ]
         .concat(),
     )

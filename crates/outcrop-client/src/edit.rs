@@ -59,8 +59,11 @@ impl Hand {
         let items = (0..content.items.len()).map(|i| ItemId(i as u16));
         let palette = items
             .filter_map(|item| Some((item, content.items.get(item)?.places?)))
-            // What cannot be broken could never be taken back.
-            .filter(|(_, state)| is_breakable(content.blocks.props(*state)));
+            // What can neither be broken nor built over could never be taken back.
+            .filter(|(_, state)| {
+                let props = content.blocks.props(*state);
+                is_breakable(props) || props.replaceable
+            });
         Self {
             palette: palette.collect(),
             at: 0,
@@ -637,7 +640,9 @@ mod tests {
         let first = hand.item();
         let mut seen = Vec::new();
         for _ in 0..count {
-            assert!(is_breakable(content.blocks.props(hand.state().unwrap())));
+            // The next block takes the place of what cannot be broken, such as water.
+            let props = content.blocks.props(hand.state().unwrap());
+            assert!(is_breakable(props) || props.replaceable);
             seen.push(hand.item().unwrap());
             hand.choose(&press(Action::NextBlock));
         }

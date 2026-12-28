@@ -25,4 +25,6 @@
     "torch": (places: "torch"),
     "grass_tuft": (places: "grass_tuft"),
     "emberbell": (places: "emberbell"),
+    "water": (places: "water"),
+    "lava": (places: "lava"),
 }

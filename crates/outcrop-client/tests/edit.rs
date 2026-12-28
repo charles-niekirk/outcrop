@@ -992,6 +992,140 @@ fn light_that_came_through_a_refused_hole_goes_out() {
     });
 }
 
+/// What the world does by itself while the client edits the same place.
+struct Race {
+    action: Action,
+    /// The block that the client clicks on.
+    on: BlockPos,
+    /// What is set on the server to begin with, after which things take their course.
+    begin: Vec<(BlockPos, BlockState)>,
+    /// All places that something may happen to.
+    places: Vec<BlockPos>,
+}
+
+impl Race {
+    /// Clicks once in each step from the beginning to when all is over, so that the edit gets to
+    /// the server before, in and after every tick that matters. Each time client and server have
+    /// to agree in the end. Calls `check` with the blocks at the places, and returns how many
+    /// edits were made and how many of them refused.
+    fn run(&self, game: &mut Game, check: impl Fn(&[BlockState])) -> (u32, u32) {
+        let (mut made, refused) = (0, game.client.refused_edits());
+        let before: Vec<_> = self.places.iter().map(|&pos| game.seen(pos)).collect();
+        for step in 0..18 {
+            for &(pos, state) in &self.begin {
+                game.sim.set_block(pos, state).unwrap();
+            }
+            for _ in 0..step {
+                game.step(&ActionState::default());
+            }
+            // Once the client knows what is there it may not get to click on this any more.
+            if game.client.target().is_some_and(|hit| hit.pos == self.on) {
+                game.click(self.action);
+                made += 1;
+            }
+            for _ in 0..30 {
+                game.step(&ActionState::default());
+            }
+            game.rest();
+            game.check_world();
+            let now = (self.places.iter()).map(|&pos| {
+                game.check_mesh(pos.section());
+                game.seen(pos)
+            });
+            check(&now.collect::<Vec<_>>());
+            for (&pos, &state) in self.places.iter().zip(&before) {
+                game.sim.set_block(pos, state).unwrap();
+            }
+            game.rest();
+        }
+        game.check();
+        (made, game.client.refused_edits() - refused)
+    }
+}
+
+/// Whoever comes first gets the place. If it is the sand, nothing is left of the edit, and if not
+/// the sand lands on top.
+#[test]
+fn a_block_placed_where_sand_lands_is_there_or_leaves_no_trace() {
+    each(|mut game, delay| {
+        let floor = BlockPos::new(4, FLOOR, 4);
+        let pos = floor.step(Direction::Up);
+        let above = pos.step(Direction::Up);
+        let (sand, bricks) = (game.state("sand"), game.state("bricks"));
+        assert!(game.client.take("bricks"));
+        game.look_on(floor);
+        let high = BlockPos::new(pos.x, pos.y + 3, pos.z);
+        let race = Race {
+            action: Action::Place,
+            on: floor,
+            begin: vec![(high, sand)],
+            places: vec![pos, above, high],
+        };
+        let (made, refused) = race.run(&mut game, |now| {
+            let air = BlockState::AIR;
+            assert!([[sand, air, air], [bricks, sand, air]].contains(&[now[0], now[1], now[2]]));
+        });
+        assert!(made > refused + 3, "{made} {refused}");
+        // Without a delay the client sees the sand in time.
+        assert_eq!(refused > 0, delay > 0, "{refused}");
+    });
+}
+
+/// A trench in the floor that water runs along, with a plant in it.
+#[test]
+fn an_edit_where_water_flows_is_done_or_leaves_no_trace() {
+    each(|mut game, delay| {
+        let trench: Vec<_> = (2..7).map(|x| BlockPos::new(x, FLOOR, 4)).collect();
+        for &pos in &trench {
+            game.sim.set_block(pos, BlockState::AIR).unwrap();
+        }
+        // It would run out below a thin floor.
+        for &pos in &trench {
+            let stone = game.state("stone");
+            let below = pos.step(Direction::Down);
+            game.sim.set_block(below, stone).unwrap();
+        }
+        let (water, bricks) = (game.state("water"), game.state("bricks"));
+        let level = |i| game.state(&format!("water[level={i}]"));
+        let levels: Vec<_> = (0..5).map(level).collect();
+        let middle = trench[2];
+        game.client.player.set_flying(true);
+        let over = middle.min_corner() + DVec3::new(0.5, 2.0, 0.5);
+        game.client.player.teleport(over);
+        game.rest();
+        assert!(game.client.take("bricks"));
+
+        // A block is put where the water comes to: it takes the place of that too.
+        game.look_on(middle.step(Direction::Down));
+        let race = Race {
+            action: Action::Place,
+            on: middle.step(Direction::Down),
+            begin: vec![(trench[0], water)],
+            places: trench.clone(),
+        };
+        let (made, refused) = race.run(&mut game, |now| {
+            assert_eq!(now[..3], [levels[0], levels[1], bricks]);
+            assert_eq!(now[3..], [BlockState::AIR; 2]);
+        });
+        assert_eq!((made, refused), (18, 0));
+
+        // A plant is picked that the water washes away: then there is nothing left to pick.
+        let tuft = game.state("grass_tuft");
+        game.sim.set_block(middle, tuft).unwrap();
+        game.rest();
+        game.look_at(middle.min_corner() + DVec3::new(0.5, 0.4, 0.5));
+        assert_eq!(game.client.target().unwrap().pos, middle);
+        let race = Race {
+            action: Action::Break,
+            on: middle,
+            ..race
+        };
+        let (made, refused) = race.run(&mut game, |now| assert_eq!(now, levels));
+        assert!(made > refused + 3, "{made} {refused}");
+        assert_eq!(refused > 0, delay > 0, "{refused}");
+    });
+}
+
 /// Every way in which frames, ticks of the client and ticks of the server can fall together, in
 /// both transports.
 fn on_foot(test: impl Fn(Game, &dyn Fn(u32) -> (bool, bool), u32)) {
