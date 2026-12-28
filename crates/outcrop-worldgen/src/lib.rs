@@ -3,16 +3,20 @@
 //! A column goes through internal stages:
 //!
 //! 1. **Terrain** depends on the column's position alone. 2D climate fields give a base height
-//!    and a roughness (`climate`), 3D noise breaks that up into a density (`density`), and
-//!    the surface rules choose the blocks (`surface`). Finished columns stay in a bounded cache.
+//!    and a roughness (`climate`), and the biome (`biome`). 3D noise breaks the ground up into a
+//!    density (`density`), from which small rocks that hang in the air are taken away
+//!    (`floating`). The surface rules of the biomes choose the blocks (`surface`). Finished
+//!    columns stay in a bounded cache.
 //! 2. **Features** may read the terrain of the 3×3 columns around it. Nothing does yet.
 //!
 //! Every machine must compute the same bits, so this crate uses `+ - * /`, `sqrt` and `libm`
 //! only. `tests/determinism.rs` compares hashes between systems.
 
+mod biome;
 mod cache;
 mod climate;
 mod density;
+mod floating;
 mod noise;
 mod spline;
 mod surface;
@@ -22,8 +26,8 @@ use std::sync::Arc;
 use outcrop_content::Content;
 use outcrop_protocol::ColumnGenerator;
 use outcrop_types::{
-    BlockPos, BlockState, COLUMN_AREA, ColumnPos, MIN_Y, Result, SEA_LEVEL, SECTION_SIZE,
-    SECTION_VOLUME, SECTIONS_PER_COLUMN,
+    BiomeId, BlockPos, BlockState, COLUMN_AREA, ColumnPos, Error, MIN_Y, Result, SEA_LEVEL,
+    SECTION_SIZE, SECTION_VOLUME, SECTIONS_PER_COLUMN,
 };
 use outcrop_world::{Column, ColumnStage, Section};
 
@@ -32,7 +36,7 @@ use density::Terrain;
 use surface::Surface;
 
 /// Raise it with every change that gives a seed different terrain.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// How far from the origin to look for a place to start, in columns.
 const SPAWN_SEARCH: i32 = 128;
@@ -52,11 +56,17 @@ pub struct TerrainGenerator {
 }
 
 impl TerrainGenerator {
-    /// Fails if the packs lack a block that terrain is made of.
+    /// Fails if no pack has a biome.
     pub fn new(seed: u64, content: Arc<Content>) -> Result<Self> {
+        if content.biomes.is_empty() {
+            return Err(Error::Content {
+                file: "data/biomes".into(),
+                message: "terrain needs a biome, and no pack defines one".into(),
+            });
+        }
         Ok(Self {
-            terrain: Terrain::new(seed),
-            surface: Surface::new(seed, &content)?,
+            terrain: Terrain::new(seed, Arc::clone(&content)),
+            surface: Surface::new(seed, Arc::clone(&content)),
             content,
             empty: Column::empty(ColumnPos::default()),
             finished: StageCache::new(),
@@ -74,14 +84,22 @@ impl TerrainGenerator {
         column.pos = pos;
         column.stage = ColumnStage::Terrain;
 
-        let density = self.terrain.density(pos);
+        let land = self.terrain.land.column(pos);
+        column.biomes_mut().copy_from_slice(&land.biomes);
+        let density = self.terrain.density(pos, &land);
         let section = |y: i32| ((y - MIN_Y).max(0) / SECTION_SIZE) as usize;
         // Sections with a chance of anything but deep rock or air.
-        let first = section(density.solid_below() - Surface::DEPTH);
+        let deep = self.surface.deep(&land.biomes);
+        let first = match deep {
+            Some(_) => section(density.solid_below() - Surface::DEPTH),
+            None => 0,
+        };
         let last = section((density.open_from() - 1).max(SEA_LEVEL)).min(SECTIONS_PER_COLUMN - 1);
 
-        column.sections[..first].clone_from_slice(&self.surface.deep()[..first]);
-        let mut walk = self.surface.walk(pos);
+        if let Some(deep) = deep {
+            column.sections[..first].clone_from_slice(&deep[..first]);
+        }
+        let mut walk = (self.surface).walk(pos, &land.biomes, &land.shore, &density);
         let mut solid = [false; COLUMN_AREA];
         let mut blocks = [BlockState::AIR; SECTION_VOLUME];
         for i in (first..=last).rev() {
@@ -102,8 +120,8 @@ impl TerrainGenerator {
     /// Whether the middle of a column could be a good place to start, judging by the climate
     /// alone. Much cheaper than generating the column.
     fn may_be_spawn(&self, pos: ColumnPos) -> bool {
-        let middle = |column: i32| [f64::from(column * SECTION_SIZE + SECTION_SIZE / 2)];
-        let [shape] = self.terrain.shapes(&middle(pos.x), &middle(pos.z));
+        let middle = |column: i32| f64::from(column * SECTION_SIZE + SECTION_SIZE / 2);
+        let shape = (self.terrain.land).rough_shape(middle(pos.x), middle(pos.z));
         let sea = SEA_LEVEL as f32;
         shape.roughness < 6.0 && shape.base > sea + 4.0 && shape.base < sea + 40.0
     }
@@ -140,6 +158,18 @@ impl ColumnGenerator for TerrainGenerator {
         let mut column = Column::clone(&self.terrain(pos));
         column.stage = ColumnStage::Features;
         column
+    }
+
+    fn fill_biomes(&self, column: &mut Column) {
+        if !column.biomes().contains(&BiomeId::UNKNOWN) {
+            return;
+        }
+        let biomes = self.terrain.land.biomes(column.pos);
+        for (biome, found) in column.biomes_mut().iter_mut().zip(biomes) {
+            if *biome == BiomeId::UNKNOWN {
+                *biome = found;
+            }
+        }
     }
 
     /// The block to put the player's feet in: level, dry ground under an open sky, as near to

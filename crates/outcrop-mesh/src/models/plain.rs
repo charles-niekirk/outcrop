@@ -38,7 +38,7 @@ pub(super) fn cross(
                 corner(from, 16, 0),
             ],
             texture: props.textures[Direction::North.index()],
-            tint: props.tint as u8,
+            tint: models.tint(props, block),
             side: None,
             cutout: props.render == RenderLayer::Cutout,
             double_sided: true,
@@ -130,7 +130,7 @@ pub(super) fn torch(
             quads.push(ModelQuad::new(&ModelFields {
                 corners,
                 texture: props.textures[side.index()],
-                tint: props.tint as u8,
+                tint: models.tint(props, block),
                 side: Some(side),
                 // The boxes have no holes, and must not get any where the texture shrinks.
                 cutout: false,

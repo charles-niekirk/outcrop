@@ -116,6 +116,11 @@ pub trait ColumnGenerator: Send + Sync {
     /// Returns a column at stage `Features`, with heights and biomes filled in and light not
     /// yet computed.
     fn generate(&self, pos: ColumnPos) -> Column;
+    /// Replaces every [`BiomeId::UNKNOWN`](outcrop_types::BiomeId::UNKNOWN) in a column by the
+    /// biome that [`generate`](Self::generate) gives that place, whatever the blocks are. For
+    /// columns that were saved before there were biomes. One that wraps another generator has to
+    /// pass this on.
+    fn fill_biomes(&self, _column: &mut Column) {}
     /// A dry, open place near the origin to start.
     fn spawn_point(&self) -> BlockPos;
     /// Raised whenever the same seed would give different terrain.

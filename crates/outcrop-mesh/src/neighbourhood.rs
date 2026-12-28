@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use outcrop_types::{BlockState, MIN_SECTION_Y, SECTIONS_PER_COLUMN, SectionPos};
+use outcrop_content::BiomeTints;
+use outcrop_types::{BiomeId, BlockState, MIN_SECTION_Y, SECTIONS_PER_COLUMN, SectionPos};
 use outcrop_world::{LightSection, Section};
 
 /// A snapshot of a section and the 26 around it: all that its mesh depends on.
@@ -11,6 +12,15 @@ pub struct Neighbourhood {
     pos: SectionPos,
     /// In `y`, `z`, `x` order, like the voxels in a section.
     sections: [Option<(Arc<Section>, Arc<LightSection>)>; 27],
+    biomes: Option<Biomes>,
+}
+
+/// Where the biomes around a section are, and what they look like.
+#[derive(Clone, Debug)]
+pub(crate) struct Biomes {
+    /// Of 9 columns in `z`, `x` order, each by block column in the same order.
+    pub ids: [Arc<[BiomeId]>; 9],
+    pub tints: Arc<BiomeTints>,
 }
 
 /// One of the 27 places.
@@ -34,7 +44,27 @@ impl Neighbourhood {
             let [dx, dy, dz] = offset(i);
             section(SectionPos::new(pos.x + dx, pos.y + dy, pos.z + dz))
         });
-        Self { pos, sections }
+        Self {
+            pos,
+            sections,
+            biomes: None,
+        }
+    }
+
+    /// Adds the biomes of the column of the section and of the 8 around it, in `z`, `x` order.
+    /// Without them, everything has the colours of [`DEFAULT_TINTS`].
+    ///
+    /// [`DEFAULT_TINTS`]: outcrop_content::DEFAULT_TINTS
+    #[must_use]
+    pub fn with_biomes(self, ids: [Arc<[BiomeId]>; 9], tints: Arc<BiomeTints>) -> Self {
+        Self {
+            biomes: Some(Biomes { ids, tints }),
+            ..self
+        }
+    }
+
+    pub(crate) fn biomes(&self) -> Option<&Biomes> {
+        self.biomes.as_ref()
     }
 
     /// The section to mesh.

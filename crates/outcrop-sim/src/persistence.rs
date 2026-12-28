@@ -590,7 +590,7 @@ mod tests {
     };
     use outcrop_save::RedbStore;
     use outcrop_save::testing::{self, Faults};
-    use outcrop_types::{BlockPos, BlockState, Direction, LocalPos, WorldTime};
+    use outcrop_types::{BiomeId, BlockPos, BlockState, Direction, LocalPos, WorldTime};
     use outcrop_world::{ColumnStage, Section};
     use proptest::prelude::*;
 
@@ -757,6 +757,14 @@ mod tests {
             column.recompute_heights(|state| !state.is_air());
             column.stage = ColumnStage::Features;
             column
+        }
+
+        fn fill_biomes(&self, column: &mut Column) {
+            for biome in column.biomes_mut() {
+                if *biome == BiomeId::UNKNOWN {
+                    *biome = BiomeId(2);
+                }
+            }
         }
 
         fn spawn_point(&self) -> BlockPos {
@@ -936,6 +944,29 @@ mod tests {
             // Only what was changed is kept.
             let saved = open(dir.path()).saved_columns().unwrap();
             assert_eq!(saved.len(), 2, "{saved:?}");
+        }
+    }
+
+    /// Worlds from before there were biomes do not say which they have.
+    #[test]
+    fn columns_without_biomes_get_those_of_the_generator() {
+        for transport in BOTH {
+            let dir = tempfile::tempdir().unwrap();
+            let mut old = Flat.generate(HERE.column());
+            old.set(HERE, state("planks"));
+            old.biomes_mut().fill(BiomeId::UNKNOWN);
+            old.biomes_mut()[5] = BiomeId(1);
+            open(dir.path()).save_columns(&[Arc::new(old)]).unwrap();
+
+            let mut sim = sim(transport, open(dir.path()));
+            let mut player = Player::join(&mut sim);
+            settle(&mut sim, &mut player);
+            assert_eq!(player.block(HERE), Some(state("planks")));
+            let biomes = player.columns[&(0, 0)].biomes();
+            assert_eq!(biomes[5], BiomeId(1));
+            let others = biomes.iter().enumerate().filter(|(i, _)| *i != 5);
+            assert!(others.into_iter().all(|(_, &biome)| biome == BiomeId(2)));
+            sim.stop().unwrap();
         }
     }
 

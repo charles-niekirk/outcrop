@@ -1,7 +1,7 @@
 # Content packs
 
-Blocks and items are data. `Content::load` reads them from packs; the game asks the registries
-for properties and never names a block. The shipped pack is `assets/base`.
+Blocks, items and biomes are data. `Content::load` reads them from packs; the game asks the registries
+for properties and never names a block, item or biome. The shipped pack is `assets/base`.
 
 ## Layout
 
@@ -10,12 +10,13 @@ for properties and never names a block. The shipped pack is `assets/base`.
   data/
     blocks/*.ron
     items/*.ron
+    biomes/*.ron
   textures/**/*.png
 ```
 
-`data` must exist; `blocks` and `items` are optional. The loader refuses what it would otherwise
-ignore: any other file or folder in `data`, and any file in `blocks` or `items` that does not end
-in `.ron`. Hidden files (starting with `.`) are skipped. A file is at most 1 MiB of UTF-8, and a
+`data` must exist; its folders are optional, but terrain needs at least one biome. The loader refuses what it would otherwise
+ignore: any other file or folder in `data`, and any file in one of these folders that does not
+end in `.ron`. Hidden files (starting with `.`) are skipped. A file is at most 1 MiB of UTF-8, and a
 folder holds at most 1024 files.
 
 Every file is one RON map from name to definition:
@@ -148,10 +149,88 @@ A block does at most one of these. Names in them are blocks or states of any pac
 | `max_stack` | 1 to 255 | `64` | The most one slot holds |
 | `places` | a block state string | nothing | What using the item places |
 
+## Biomes
+
+A biome says in which climate it lies, what the ground is made of there, and which colours grass,
+leaves and water take on. It does not make the land: height follows from the climate, the same for
+all biomes, so that no border between two is a cliff.
+
+```ron
+{
+    "moor": (
+        climate: (temperature: (max: 0.1), humidity: (min: 0.2), continentalness: (min: -0.04)),
+        relief: (crags: 0.5),
+        colours: (
+            grass: (0x8A, 0x9A, 0x50),
+            foliage: (0x6A, 0x84, 0x40),
+            water: (0x50, 0x70, 0x90),
+        ),
+        ground: (floor: "bedrock", rock: "stone", sea: "water"),
+        surface: [
+            (block: "sand", depth: 4, height: (max: 66), shore: (max: 8)),
+            (block: "stone", depth: 4, slope: (min: 2.2)),
+            (block: "grass_block"),
+            (block: "dirt", depth: 4),
+        ],
+    ),
+}
+```
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `climate` | `(temperature, humidity, continentalness, erosion)`, each a span | everywhere | Where it lies. See below |
+| `relief` | `(hills, crags)`, each 0 to 1 | `1.0` | How much of the rolling ground and of the cliffs that the climate would give is left. Goes over from one biome to the next within 32 blocks |
+| `colours` | `(grass, foliage, water)`, each `(red, green, blue)`, 0 to 255 in sRGB | required | For blocks with that `tint` |
+| `ground` | `(floor, rock, sea)`, each a block state | required | The lowest layer of the world, all other ground, and what fills the open up to the height of the sea |
+| `surface` | list of at most 64 rules | `[]` | What lies on the rock. See below |
+
+A **span** is `(min: 0.2, max: 0.5)`, both ends included. An end that is left out is open.
+
+### Climate
+
+Four slow fields of noise, each from -1 to 1. Values beyond 0.5 to either side are rare.
+
+| Field | -1 | 1 |
+| --- | --- | --- |
+| `temperature` | coldest | hottest |
+| `humidity` | driest | wettest |
+| `continentalness` | the middle of an ocean; the coast is near 0 | far inland |
+| `erosion` | young and mountainous | worn flat |
+
+A place gets the biome whose spans are nearest: the one with the least sum of the squared distances
+of the four values to its spans. Of two that are equally near it is the first by name, so spans
+should share no more than their ends. There are no gaps: where no biome fits, the nearest is taken.
+
+### Surface rules
+
+Every rule lays a `block` where all its conditions hold:
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `block` | a block state | required | What it lays |
+| `depth` | 1 to 16 | `1` | How many layers it reaches down, counting the surface itself |
+| `height` | span | all | World y of the surface block. The sea stands up to and including 64 |
+| `slope` | span | all | Blocks up per block along: 0 is level, 1 is 45°, and overhangs are 100 |
+| `noise` | span | all | Noise from -1 to 1, in patches some 30 blocks wide |
+| `shore` | span | all | Blocks to the nearest place whose ground lies below the sea, or infinity beyond 16. A `max` is at most 16 |
+
+A surface is the highest block of ground below something open, under water and in overhangs too. All
+conditions are about the surface, not about the layer. **Order counts**: each layer below a surface
+goes by the first rule that holds and reaches down to it, and is `rock` if there is none. So the
+example has grass on three layers of dirt, but bare rock on steep ground, and sand at the shore.
+
+### Colours
+
+The colour of a block with a tint is the mean of the biomes in the 5×5 block columns around it.
+Quads name colours by a number of 8 bits in a palette that all content shares
+(`BiomeRegistry::tints`): first the colours where no biome is known, then those of all biomes,
+exactly, then as many as fit of those between any two. What is blended gets the nearest.
+
 ## Numbering
 
 `BlockState(0)` and `BlockId(0)` are air. The other blocks are numbered by sorted name and the
-states of one block are consecutive; items are numbered by sorted name. There are at most
-65,536 block states, air included. Loading the same packs
+states of one block are consecutive; items and biomes are numbered by sorted name. There are at
+most 65,536 block states, air included, and 255 biomes; the number 255 is a place whose biome is not
+known. Loading the same packs
 gives the same numbers on every system, but adding content changes them, so they are never
-stored.
+stored: a saved world has tables of the names of its blocks and biomes.

@@ -243,7 +243,11 @@ fn coverage_scale(level: &[Pixel], covered: f32) -> f32 {
 
 /// sRGB to linear.
 pub(super) fn linear(value: u8) -> f32 {
-    let value = f32::from(value) / 255.0;
+    linear_of(f32::from(value) / 255.0)
+}
+
+/// The same for a value from 0 to 1.
+pub(crate) fn linear_of(value: f32) -> f32 {
     if value <= 0.04045 {
         value / 12.92
     } else {

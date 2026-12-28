@@ -20,7 +20,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use clap::ValueEnum;
 use glam::{DVec3, Vec3};
 use outcrop_client::{Action, ActionState, Axis, ViewDistance};
-use outcrop_content::{BlockRegistry, Content};
+use outcrop_content::{BiomeTints, BlockRegistry, Content};
 use outcrop_jobs::JobPool;
 use outcrop_mesh::{Neighbourhood, Quad, QuadFields, Scratch, SectionMesh, layout, mesh_section};
 use outcrop_protocol::{
@@ -679,7 +679,7 @@ fn sample_sections(game: &Game) -> Vec<Neighbourhood> {
     let mut sections = Vec::new();
     for pos in near {
         if let Some(around) = columns_around(game, pos) {
-            sections.extend(gather(pos, &around));
+            sections.extend(gather(pos, &around, game.content().biomes.tints()));
         }
     }
     sections
@@ -696,7 +696,11 @@ fn columns_around(game: &Game, pos: ColumnPos) -> Option<[Arc<Column>; 9]> {
 }
 
 /// All sections of the middle column, each with its neighbours.
-fn gather(middle: ColumnPos, around: &[Arc<Column>; 9]) -> impl Iterator<Item = Neighbourhood> {
+fn gather(
+    middle: ColumnPos,
+    around: &[Arc<Column>; 9],
+    tints: &Arc<BiomeTints>,
+) -> impl Iterator<Item = Neighbourhood> {
     (0..SECTIONS_PER_COLUMN).map(move |i| {
         Neighbourhood::gather(middle.section(i), |at| {
             let i = at.index_in_column()?;
@@ -707,6 +711,10 @@ fn gather(middle: ColumnPos, around: &[Arc<Column>; 9]) -> impl Iterator<Item = 
                 Arc::clone(&column.light[i]),
             ))
         })
+        .with_biomes(
+            std::array::from_fn(|i| Arc::clone(around[i].biomes())),
+            Arc::clone(tints),
+        )
     })
 }
 
@@ -941,7 +949,8 @@ impl Survey {
                 && let Some(around) = columns_around(game, pos)
             {
                 self.seen.insert(pos);
-                self.waiting.extend(gather(pos, &around));
+                self.waiting
+                    .extend(gather(pos, &around, game.content().biomes.tints()));
             }
         }
     }

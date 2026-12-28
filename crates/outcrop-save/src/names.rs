@@ -1,13 +1,13 @@
 //! Numbers on disk and numbers in memory.
 //!
-//! A [`BlockState`] means something only in the registry that it came from, so a world has its own
-//! table of names. A number in it is never given to another name. When content changes, the
+//! A [`BlockState`] or a [`BiomeId`] means something only in the registry that it came from, so a
+//! world has its own tables of names. A number in it is never given to another name. When content changes, the
 //! numbers in memory move, and this maps between the two.
 
 use std::collections::HashMap;
 
-use outcrop_content::BlockRegistry;
-use outcrop_types::{BlockState, Error, Result};
+use outcrop_content::{BiomeRegistry, BlockRegistry};
+use outcrop_types::{BiomeId, BlockState, Error, Result};
 
 /// The most names a world can have: a number on disk is a `u16`.
 const MAX_NAMES: usize = 1 << 16;
@@ -131,6 +131,66 @@ impl Names {
 fn default_state(blocks: &BlockRegistry, name: &str) -> Option<BlockState> {
     let block = name.split_once('[').map_or(name, |(block, _)| block);
     blocks.state(block)
+}
+
+/// The same for biomes, of which there are few. On disk and in memory, [`BiomeId::UNKNOWN`] is a
+/// place whose biome nobody has said, and the generator has to be asked.
+#[derive(Debug)]
+pub(crate) struct BiomeNames {
+    /// By number on disk. `None` where the content lacks a biome of that name.
+    from_disk: Vec<Option<BiomeId>>,
+    /// By id in memory.
+    to_disk: Vec<BiomeId>,
+}
+
+impl BiomeNames {
+    /// As [`Names::new`]. Biomes that find no room in the table any more are saved as unknown,
+    /// which costs nothing but the time to work them out again.
+    pub fn new(saved: &[String], biomes: &BiomeRegistry) -> (Self, Vec<String>) {
+        let mut from_disk: Vec<_> = saved.iter().map(|name| biomes.id(name)).collect();
+        let mut added = Vec::new();
+        let ids = (0..biomes.len()).map(|i| BiomeId(i as u8));
+        let to_disk = ids
+            .map(|id| {
+                let known = from_disk.iter().position(|&other| other == Some(id));
+                let number = known.unwrap_or(from_disk.len());
+                if number >= BiomeId::UNKNOWN.index() {
+                    return BiomeId::UNKNOWN;
+                }
+                if known.is_none() {
+                    from_disk.push(Some(id));
+                    added.extend(biomes.name(id).map(String::from));
+                }
+                BiomeId(number as u8)
+            })
+            .collect();
+        (Self { from_disk, to_disk }, added)
+    }
+
+    /// Whether the content lacks a biome of the world.
+    pub fn has_missing(&self) -> bool {
+        self.from_disk.contains(&None)
+    }
+
+    /// Whether this is the number of a biome that the content lacks.
+    pub fn is_missing(&self, number: BiomeId) -> bool {
+        self.from_disk.get(number.index()) == Some(&None)
+    }
+
+    /// `None` if the table has no such number. Biomes that the content lacks are unknown.
+    pub fn biome(&self, number: BiomeId) -> Option<BiomeId> {
+        if number == BiomeId::UNKNOWN {
+            return Some(number);
+        }
+        let known = self.from_disk.get(number.index());
+        known.map(|biome| biome.unwrap_or(BiomeId::UNKNOWN))
+    }
+
+    /// The number on disk. One that is not of the registry is unknown.
+    pub fn number(&self, biome: BiomeId) -> BiomeId {
+        let number = self.to_disk.get(biome.index()).copied();
+        number.unwrap_or(BiomeId::UNKNOWN)
+    }
 }
 
 fn too_many() -> Error {

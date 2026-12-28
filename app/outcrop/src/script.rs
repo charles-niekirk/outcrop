@@ -706,6 +706,10 @@ mod tests {
             column
         }
 
+        fn fill_biomes(&self, column: &mut Column) {
+            self.0.fill_biomes(column);
+        }
+
         fn spawn_point(&self) -> BlockPos {
             self.0.spawn_point()
         }

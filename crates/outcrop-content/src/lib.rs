@@ -4,6 +4,7 @@
 //! everywhere else asks a registry for properties and never names a block.
 
 mod behaviour;
+mod biome;
 mod block;
 mod item;
 mod load;
@@ -15,6 +16,10 @@ use std::sync::Arc;
 use outcrop_types::Result;
 
 pub use behaviour::{Behaviour, Fluid, Hardens, Spreads};
+pub use biome::{
+    BiomeColours, BiomeProps, BiomeRegistry, BiomeTints, ClimateTarget, DEFAULT_TINTS, Ground,
+    MAX_SHORE, MAX_SURFACE_DEPTH, PALETTE, Relief, Span, SurfaceRule,
+};
 pub use block::{
     BlockRegistry, MAX_TEXTURES, Material, Property, RenderLayer, Shape, StateProps, TextureId,
     Tint,
@@ -27,6 +32,7 @@ pub use stairs::Corner;
 pub struct Content {
     pub blocks: BlockRegistry,
     pub items: ItemRegistry,
+    pub biomes: BiomeRegistry,
     textures: Vec<String>,
 }
 
@@ -42,9 +48,11 @@ impl Content {
         let sources = load::read(packs)?;
         let (blocks, textures) = BlockRegistry::build(sources.blocks)?;
         let items = ItemRegistry::build(sources.items, &blocks)?;
+        let biomes = BiomeRegistry::build(sources.biomes, &blocks)?;
         Ok(Arc::new(Self {
             blocks,
             items,
+            biomes,
             textures,
         }))
     }

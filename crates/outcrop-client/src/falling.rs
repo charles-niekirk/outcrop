@@ -44,7 +44,7 @@ impl Falling {
             MovingBlock {
                 position,
                 textures: props.textures,
-                tint: props.tint,
+                tint: world.tint_at(props.tint, BlockPos::containing(position)),
                 light: light(world, position),
             }
         })
@@ -69,9 +69,9 @@ mod tests {
     use std::path::PathBuf;
 
     use glam::Vec3;
-    use outcrop_content::Content;
+    use outcrop_content::{Content, Tint};
     use outcrop_jobs::JobPool;
-    use outcrop_types::{ColumnPos, SectionPos};
+    use outcrop_types::{BiomeId, ColumnPos, SectionPos};
     use outcrop_world::{Column, LightSection};
 
     use super::*;
@@ -134,6 +134,17 @@ mod tests {
         falling.hear(Arc::new(vec![at(60.0, 0.0)]));
         let dark = falling.shown(&world, &content.blocks).next().unwrap().light;
         assert_eq!(dark, (0, 3));
+
+        // Grass has the colour that it would have in the grid: here that of the first biome.
+        let grass = content.blocks.state("grass_block").unwrap();
+        falling.hear(Arc::new(vec![FallingBlock {
+            state: grass,
+            ..at(80.0, 0.0)
+        }]));
+        let tint = falling.shown(&world, &content.blocks).next().unwrap().tint;
+        let tints = content.biomes.tints();
+        assert_eq!(tint, tints.number(Tint::Grass, BiomeId(0)));
+        assert_ne!(tint, Tint::Grass as u8);
 
         // A server may say anything that is a number.
         for far in [1e12, -1e12, f64::MAX, f64::MIN] {

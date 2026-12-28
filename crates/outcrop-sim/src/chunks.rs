@@ -103,6 +103,7 @@ struct Answer {
 /// A column that the I/O thread is to read.
 pub(crate) struct Read {
     pub pos: ColumnPos,
+    generator: Arc<dyn ColumnGenerator>,
     reply: Reply,
 }
 
@@ -113,7 +114,13 @@ impl Read {
             return;
         };
         match found {
-            Ok(column) => (answer.column, answer.unreadable) = (column, false),
+            Ok(mut column) => {
+                // One of an older world does not say which biomes it has.
+                if let Some(column) = &mut column {
+                    self.generator.fill_biomes(column);
+                }
+                (answer.column, answer.unreadable) = (column, false);
+            }
             // Nothing that can be used is there, so the terrain is made again.
             Err(Error::CorruptSave(_)) => answer.unreadable = false,
             Err(_) => {}
@@ -166,7 +173,12 @@ impl Loader {
     fn read_again(&mut self, pos: ColumnPos) -> u64 {
         // A read that is dropped without an answer says nothing about the column.
         let (reply, request) = self.reply(pos, true);
-        self.reads.push(Read { pos, reply });
+        let generator = Arc::clone(&self.generator);
+        self.reads.push(Read {
+            pos,
+            generator,
+            reply,
+        });
         request
     }
 

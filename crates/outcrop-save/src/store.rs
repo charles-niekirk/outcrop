@@ -14,10 +14,11 @@ use redb::{Builder, Database, ReadableDatabase, ReadableTable, TableDefinition, 
 use rustc_hash::FxHashSet;
 
 use crate::format::{self, Codec, corrupt};
-use crate::names::Names;
+use crate::names::{BiomeNames, Names};
 
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const BLOCKS: TableDefinition<u16, &str> = TableDefinition::new("blocks");
+const BIOMES: TableDefinition<u8, &str> = TableDefinition::new("biomes");
 const COLUMNS: TableDefinition<(i32, i32), &[u8]> = TableDefinition::new("columns");
 const PLAYERS: TableDefinition<&str, &[u8]> = TableDefinition::new("players");
 const DAMAGED: TableDefinition<(i32, i32), &[u8]> = TableDefinition::new("damaged");
@@ -30,7 +31,7 @@ const WORLD_KEY: &str = "world";
 pub const FILE_NAME: &str = "world.redb";
 /// The version of the file as a whole. A newer value of any kind needs a newer file: see
 /// `VERSIONS` in `format.rs`.
-pub const FORMAT: u32 = 2;
+pub const FORMAT: u32 = 3;
 /// Locked as long as the world is open. redb locks its file too, but lets go of it while the
 /// store opens the file again after an error.
 const LOCK_NAME: &str = "world.lock";
@@ -54,6 +55,7 @@ pub struct RedbStore {
     open: Opener,
     path: PathBuf,
     names: Names,
+    biomes: BiomeNames,
     codec: Codec,
     /// Columns that could not be read. Their bytes are kept aside before they are overwritten.
     damaged: FxHashSet<ColumnPos>,
@@ -62,7 +64,7 @@ pub struct RedbStore {
 
 impl RedbStore {
     /// Opens the world in `dir`, or makes an empty one there. `content` says what the numbers
-    /// of the blocks mean.
+    /// of the blocks and biomes mean.
     ///
     /// Reads and checks the whole file, which takes longer the larger the world is.
     ///
@@ -94,11 +96,13 @@ impl RedbStore {
             let db = open(&path)?;
             check_format(&db, &path)?;
             let names = load_names(&db, &path, content)?;
+            let biomes = load_biome_names(&db, &path, content)?;
             Ok(Self {
                 db: Some(db),
                 open,
                 path: path.clone(),
                 names,
+                biomes,
                 codec: Codec::new()?,
                 damaged: FxHashSet::default(),
                 _lock: lock,
@@ -178,17 +182,18 @@ impl RedbStore {
             .open_table(COLUMNS)
             .map_err(|e| error(e.into()))?;
         // Only needed where content lacks something of the world, or a column could not be read.
-        let look_back = self.names.has_inexact();
+        let look_back = self.names.has_inexact() || self.biomes.has_missing();
         for column in columns {
             let key = (column.pos.x, column.pos.z);
             let damaged = self.damaged.contains(&column.pos);
-            let mut stored = self.codec.stored(column, &self.names);
+            let mut stored = self.codec.stored(column, &self.names, &self.biomes);
             if damaged || look_back {
                 let old = table.get(key).map_err(|e| error(e.into()))?;
                 if let Some(old) = old.map(|old| old.value().to_vec()) {
                     match self.codec.read_column(&old) {
                         Ok(old) if look_back => {
-                            self.codec.keep_inexact(&mut stored, &old, &self.names);
+                            let (names, biomes) = (&self.names, &self.biomes);
+                            self.codec.keep_inexact(&mut stored, &old, names, biomes);
                         }
                         Ok(_) => {}
                         Err(reason) => {
@@ -294,7 +299,10 @@ impl WorldStore for RedbStore {
         let Some(value) = value else {
             return Ok(None);
         };
-        let column = guard(|| self.codec.decode_column(pos, &value, &self.names));
+        let column = guard(|| {
+            let (names, biomes) = (&self.names, &self.biomes);
+            self.codec.decode_column(pos, &value, names, biomes)
+        });
         if column.is_err() {
             self.damaged.insert(pos);
         }
@@ -422,6 +430,9 @@ fn create(path: &Path) -> Result<()> {
         .open_table(BLOCKS)
         .map_err(|e| error(e.into()))?;
     transaction
+        .open_table(BIOMES)
+        .map_err(|e| error(e.into()))?;
+    transaction
         .open_table(COLUMNS)
         .map_err(|e| error(e.into()))?;
     transaction
@@ -479,48 +490,81 @@ fn check_format(db: &Database, path: &Path) -> Result<()> {
             table
                 .insert(FORMAT_KEY, FORMAT.to_le_bytes().as_slice())
                 .map_err(|e| error(e.into()))?;
+            // Those of the first two formats have none.
+            transaction
+                .open_table(BIOMES)
+                .map_err(|e| error(e.into()))?;
         }
         transaction.commit().map_err(|e| error(e.into()))?;
     }
     Ok(())
 }
 
-/// Reads the table of names and adds those that the content has and it has not.
+/// Reads the table of blocks and adds those that the content has and it has not.
 fn load_names(db: &Database, path: &Path, content: &Content) -> Result<Names> {
+    let saved = read_names(db, path, BLOCKS)?;
+    let (names, added) = Names::new(&saved, &content.blocks)?;
+    add_names(db, path, BLOCKS, saved.len(), &added)?;
+    Ok(names)
+}
+
+/// The same for biomes.
+fn load_biome_names(db: &Database, path: &Path, content: &Content) -> Result<BiomeNames> {
+    let saved = read_names(db, path, BIOMES)?;
+    let (names, added) = BiomeNames::new(&saved, &content.biomes);
+    add_names(db, path, BIOMES, saved.len(), &added)?;
+    Ok(names)
+}
+
+/// The names of a table, by number.
+fn read_names<K>(db: &Database, path: &Path, table: TableDefinition<K, &str>) -> Result<Vec<String>>
+where
+    K: redb::Key + for<'a> redb::Value<SelfType<'a>: Into<usize>> + 'static,
+{
     let error = |error: redb::Error| db_error(path, error);
     let mut saved = Vec::new();
+    let transaction = db.begin_read().map_err(|e| error(e.into()))?;
+    let table = transaction.open_table(table).map_err(|e| error(e.into()))?;
+    for entry in table.iter().map_err(|e| error(e.into()))? {
+        let (number, name) = entry.map_err(|e| error(e.into()))?;
+        // In order of their keys, which therefore count up from zero.
+        if number.value().into() != saved.len() {
+            return Err(corrupt("a table of names has gaps"));
+        }
+        saved.push(name.value().to_owned());
+    }
+    Ok(saved)
+}
+
+/// Adds names to a table that has `count` already.
+fn add_names<K>(
+    db: &Database,
+    path: &Path,
+    table: TableDefinition<K, &str>,
+    count: usize,
+    added: &[String],
+) -> Result<()>
+where
+    K: redb::Key + for<'a> redb::Value<SelfType<'a>: TryFrom<usize>> + 'static,
+{
+    if added.is_empty() {
+        return Ok(());
+    }
+    let error = |error: redb::Error| db_error(path, error);
+    let transaction = db.begin_write().map_err(|e| error(e.into()))?;
     {
-        let transaction = db.begin_read().map_err(|e| error(e.into()))?;
-        let table = transaction
-            .open_table(BLOCKS)
-            .map_err(|e| error(e.into()))?;
-        for entry in table.iter().map_err(|e| error(e.into()))? {
-            let (number, name) = entry.map_err(|e| error(e.into()))?;
-            // In order of their keys, which therefore count up from zero.
-            if usize::from(number.value()) != saved.len() {
-                return Err(corrupt("the table of block names has gaps"));
-            }
-            saved.push(name.value().to_owned());
-        }
-    }
-    let (names, added) = Names::new(&saved, &content.blocks)?;
-    if !added.is_empty() {
-        let transaction = db.begin_write().map_err(|e| error(e.into()))?;
-        {
-            let mut table = transaction
-                .open_table(BLOCKS)
+        let mut table = transaction.open_table(table).map_err(|e| error(e.into()))?;
+        for (number, name) in (count..).zip(added) {
+            // `Names` and `BiomeNames` ask for no more than fit.
+            let Ok(number) = K::SelfType::try_from(number) else {
+                return Err(Error::Storage(format!("no number is left for {name}")));
+            };
+            table
+                .insert(number, name.as_str())
                 .map_err(|e| error(e.into()))?;
-            for (i, name) in added.iter().enumerate() {
-                // Fits: `Names` refuses a longer table.
-                let number = (saved.len() + i) as u16;
-                table
-                    .insert(number, name.as_str())
-                    .map_err(|e| error(e.into()))?;
-            }
         }
-        transaction.commit().map_err(|e| error(e.into()))?;
     }
-    Ok(names)
+    transaction.commit().map_err(|e| error(e.into()))
 }
 
 /// Damaged files are reported by redb, but should some bytes still make it panic, that must not

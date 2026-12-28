@@ -109,7 +109,7 @@ pub(super) fn mesh(
                 quads.push(ModelQuad::new(&ModelFields {
                     corners,
                     texture: props.textures[side.index()],
-                    tint: props.tint as u8,
+                    tint: models.tint(props, block),
                     side: Some(side),
                     cutout: props.render == RenderLayer::Cutout,
                     double_sided: false,

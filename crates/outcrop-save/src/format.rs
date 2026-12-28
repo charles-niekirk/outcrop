@@ -18,7 +18,7 @@ use outcrop_types::{
 use outcrop_world::{Column, ColumnStage, Pending, PendingFall, PendingTick, Section};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::names::Names;
+use crate::names::{BiomeNames, Names};
 use crate::store::FORMAT;
 
 /// The version of each kind of value.
@@ -43,11 +43,20 @@ const VERSIONS: [Versions; FORMAT as usize] = [
         player: 1,
         column: 2,
     },
+    // The biomes, as numbers of a table. Before, a column had 0 everywhere, which was no biome.
+    Versions {
+        meta: 1,
+        player: 1,
+        column: 3,
+    },
 ];
 const NOW: &Versions = &VERSIONS[VERSIONS.len() - 1];
 pub(crate) const META_VERSION: u8 = NOW.meta;
 pub(crate) const PLAYER_VERSION: u8 = NOW.player;
 pub(crate) const COLUMN_VERSION: u8 = NOW.column;
+
+/// The first version of a column that says which biomes it has.
+const WITH_BIOMES: u8 = 3;
 
 const COMPRESSION_LEVEL: i32 = 3;
 
@@ -63,6 +72,7 @@ struct ColumnV1 {
     /// written; the test `the_first_format_still_reads` notices if that changes.
     sections: [Section; SECTIONS_PER_COLUMN],
     heights: Vec<i16>,
+    /// Numbers on disk, see [`WITH_BIOMES`].
     biomes: Vec<u8>,
 }
 
@@ -137,7 +147,7 @@ impl Codec {
         })
     }
 
-    pub fn stored(&mut self, column: &Column, names: &Names) -> Stored {
+    pub fn stored(&mut self, column: &Column, names: &Names, biomes: &BiomeNames) -> Stored {
         let sections = std::array::from_fn(|i| self.numbered(&column.sections[i], names));
         let origin = column.pos.section(0).origin();
         let area = || (0..32).flat_map(|z| (0..32).map(move |x| (x, z)));
@@ -149,7 +159,8 @@ impl Codec {
                 .map(|(x, z)| column.height(origin.x + x, origin.z + z) as i16)
                 .collect(),
             biomes: area()
-                .map(|(x, z)| column.biome(origin.x + x, origin.z + z).0)
+                .map(|(x, z)| column.biome(origin.x + x, origin.z + z))
+                .map(|biome| biomes.number(biome).0)
                 .collect(),
         };
         let pending = column.pending.as_deref();
@@ -184,7 +195,7 @@ impl Codec {
         self.decompressor
             .decompress_to_buffer(frame, &mut self.raw)
             .map_err(|error| corrupt(format!("a column cannot be decompressed: {error}")))?;
-        let (data, pending) = if version == 1 {
+        let (mut data, pending): (ColumnV1, _) = if version == 1 {
             (deserialize(&self.raw, "a column")?, PendingV1::default())
         } else {
             let ColumnV2 { column, pending } = deserialize(&self.raw, "a column")?;
@@ -193,10 +204,20 @@ impl Codec {
         if data.heights.len() != COLUMN_AREA || data.biomes.len() != COLUMN_AREA {
             return Err(corrupt("a column has heights or biomes of the wrong size"));
         }
+        if version < WITH_BIOMES {
+            data.biomes.fill(BiomeId::UNKNOWN.0);
+        }
         Ok(Stored { data, pending })
     }
 
-    pub fn decode_column(&mut self, pos: ColumnPos, value: &[u8], names: &Names) -> Result<Column> {
+    /// Biomes that nobody has said, or that the content lacks, are [`BiomeId::UNKNOWN`].
+    pub fn decode_column(
+        &mut self,
+        pos: ColumnPos,
+        value: &[u8],
+        names: &Names,
+        biomes: &BiomeNames,
+    ) -> Result<Column> {
         let Stored { data, pending } = self.read_column(value)?;
         let mut column = Column::empty(pos);
         let pending = pending_from_disk(pos, pending, names)?;
@@ -206,8 +227,11 @@ impl Codec {
             *out = Arc::new(self.named(section, names)?);
         }
         column.heights_mut().copy_from_slice(&data.heights);
-        let biomes = column.biomes_mut().iter_mut().zip(data.biomes);
-        biomes.for_each(|(out, biome)| *out = BiomeId(biome));
+        for (out, number) in column.biomes_mut().iter_mut().zip(data.biomes) {
+            let biome = biomes.biome(BiomeId(number));
+            let missing = || corrupt("a column has a biome that the world has no name for");
+            *out = biome.ok_or_else(missing)?;
+        }
         // Saved heights are those of the content that wrote them.
         if !names.is_identity() {
             column.recompute_heights(|state| names.blocks_sky(state));
@@ -217,7 +241,20 @@ impl Codec {
 
     /// A column is saved over one that the content lacks something of: keeps what `old` holds
     /// wherever `new` still has its stand-in in that place.
-    pub fn keep_inexact(&mut self, new: &mut Stored, old: &Stored, names: &Names) {
+    pub fn keep_inexact(
+        &mut self,
+        new: &mut Stored,
+        old: &Stored,
+        names: &Names,
+        biomes: &BiomeNames,
+    ) {
+        for (new, &old) in new.data.biomes.iter_mut().zip(&old.data.biomes) {
+            // Nothing in the game changes biomes: what is there now is what the generator said
+            // instead.
+            if biomes.is_missing(BiomeId(old)) {
+                *new = old;
+            }
+        }
         let mut before = Box::new([BlockState::AIR; SECTION_VOLUME]);
         for (new, old) in new.data.sections.iter_mut().zip(&old.data.sections) {
             old.copy_to(&mut before);
@@ -499,6 +536,6 @@ mod tests {
     #[test]
     fn a_published_format_does_not_change() {
         let rows = VERSIONS.map(|v| (v.meta, v.player, v.column));
-        assert_eq!(rows[..2], [(1, 1, 1), (1, 1, 2)]);
+        assert_eq!(rows[..3], [(1, 1, 1), (1, 1, 2), (1, 1, 3)]);
     }
 }

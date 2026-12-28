@@ -15,6 +15,7 @@ use outcrop_world::Light;
 use crate::layout::{AXES, CORNERS};
 use crate::mesher::{PADDED, PADDED_AREA, PADDED_VOLUME, SIZE, corners, pack, shade_of, step};
 use crate::neighbourhood::Place;
+use crate::tint::Tints;
 use crate::{Neighbourhood, SectionMesh};
 
 pub(crate) use fluid::FluidScratch;
@@ -161,11 +162,17 @@ pub(crate) struct Models<'a> {
     pub shading: Shading<'a>,
     /// By row of voxels, as in the mesher.
     pub occludes: &'a [u64; PADDED_AREA],
+    pub tints: &'a Tints,
 }
 
 impl Models<'_> {
     fn occludes(&self, voxel: usize) -> bool {
         self.occludes[voxel / PADDED] >> (voxel % PADDED) & 1 == 1
+    }
+
+    /// The number of the tint of a block of the section.
+    fn tint(&self, props: &StateProps, [x, _, z]: [usize; 3]) -> u8 {
+        self.tints.at(props.tint, x, z)
     }
 
     fn props(&self, voxel: usize) -> &StateProps {

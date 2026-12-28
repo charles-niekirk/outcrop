@@ -4,6 +4,9 @@
 //! [`Quad`] are a contract with the terrain shader: see [`layout`]. It also says which faces of the
 //! section see each other through it, see [`FaceLinks`].
 //!
+//! Grass, leaves and water have the colours of the biomes around them, if the snapshot has any: see
+//! [`Neighbourhood::with_biomes`].
+//!
 //! What is not made of whole block faces, such as stairs and water, becomes [`ModelQuad`]s, whose
 //! bits [`model_layout`] describes.
 
@@ -11,6 +14,7 @@ mod mesher;
 mod models;
 mod neighbourhood;
 mod quad;
+mod tint;
 mod visibility;
 
 pub use mesher::{Scratch, SectionMesh, mesh_section};

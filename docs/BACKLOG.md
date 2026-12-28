@@ -7,8 +7,6 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - Remove `TestPattern` and its golden image from `outcrop-render`: since PR-103 the app draws `DebugBoxes` through `Renderer`.
 - PR-305 may replace the overlay's bitmap font (`outcrop-render/src/overlay/font.txt`) or reuse it for the game UI.
 - A `Lost` surface is only reconfigured (`outcrop-render/src/surface.rs`), while wgpu 30 says to recreate it through `Instance::create_surface`. Device loss is not handled either.
-- Very rough ground leaves a few small floating rocks (`outcrop-worldgen`, PR-106): up to 6 pieces in the 1024×1024 block areas checked. PR-301 can drop them or keep them as a feature.
-- PR-301: sand depends on height only (`outcrop-worldgen/src/surface.rs`), so on seed 1 19% of sand tops are more than 16 blocks from water. Biome or distance rules should decide.
 - PR-303: the lock of the stage cache (`outcrop-worldgen/src/cache.rs`) took about 8.5 µs per call when 8 threads read the same nine columns. Measure it once features read their neighbours.
 - PR-303: AO and light cost 2.35× the quads at 1/100 trees per block of ground, 2.54× at 1/45 and 2.83× at 1/20 (synthetic hills). Dense forest passes ADR 0003's 2.5× limit: measure again on real terrain and forests.
 - A client dismissed while its channel is full sees the connection close without the reason (`outcrop-sim/src/session.rs`). Matters once there is a network transport.
@@ -35,7 +33,6 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - While saves fail the player is told nothing, and an error on opening a world goes to stderr only, where someone who starts the game from an icon never sees it (PR-207, for PR-306).
 - `RedbStore::open` reads and checks the whole file on the main thread, before the window shows anything (PR-207, for PR-306).
 - Heights are worked out again for a loaded column only if block numbers have moved. A block that changes whether it stops sky light under the same name keeps the old heights (PR-207).
-- Biomes are saved as raw ids (`outcrop-save/src/format.rs`), unlike blocks. PR-301 needs a name table for them once packs can reorder biomes.
 - PR-205: where a look into the sea leaves the loaded world before it reaches the bottom, the water there shows as a pale shape at the rim. It did before there was a sky; at dawn and dusk the shape is mauve instead of blue (PR-204, `demos/sky.ron`, `sunset`).
 - The glow around a low sun shows faint bands in an 8-bit target, seen from high up. Dithering in `sky_colour` would hide them, for the sky and the fog at once (PR-204).
 - The fog of water ends at its surface but at no side of it: from inside a waterfall one block thick, or through the glass of an aquarium, the dry world outside is fogged as if it were under water (`fluid_fog` in `outcrop-render/src/shaders/frame.wgsl`, PR-205). It needs the way through the water per pixel, such as from the depth of its nearest side.
@@ -58,3 +55,6 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - The outline of the block under the cross is a dark line that all but disappears at night, on logs above all. It could get lighter with the dark (`outline.wgsl`, PR-203).
 - Windows CI crashed once in `outcrop-render --test terrain` with `STATUS_ACCESS_VIOLATION` (run 52030174391, review of PR-207). Not seen again, cause unknown.
 - One run in about 40 of `demos/sky.ron` has one pixel of `sunrise` off by 1 of 255, so something in the drawing depends on timing (review of PR-205). Too little to see.
+- Rivers and swamps: rivers need a field of their own that cuts valleys, and swamps a relief that presses ground down to the sea (`outcrop-worldgen/src/climate.rs`, PR-301).
+- The sea does not freeze in cold biomes: a surface rule only lays ground, so ice on water needs a rule for the top of the sea (`outcrop-worldgen/src/surface.rs`, PR-301).
+- Terrain of another generator version meets the old at a cliff where a world was explored before. Worlds keep their columns; nothing blends the two (PR-301).

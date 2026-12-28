@@ -5,6 +5,7 @@ use outcrop_world::Light;
 use crate::layout::{AO_SHIFT, AXES, TEXTURE_SHIFT, TINT_SHIFT};
 use crate::models::{FluidScratch, Models, Shading, mesh_models, sides};
 use crate::neighbourhood::Place;
+use crate::tint::Tints;
 use crate::visibility::links_of;
 use crate::{FaceLinks, ModelQuad, Neighbourhood, Quad};
 
@@ -57,7 +58,7 @@ impl SectionMesh {
     }
 }
 
-/// Working memory for [`mesh_section`], about 350 KB. Keep one per thread: once it and the
+/// Working memory for [`mesh_section`], about 370 KB. Keep one per thread: once it and the
 /// [`SectionMesh`] have grown to fit, meshing allocates nothing.
 pub struct Scratch {
     /// A set of the flags below for each state in the registry.
@@ -71,6 +72,7 @@ pub struct Scratch {
     masks: Box<[SliceMasks; 6]>,
     keys: Box<[[u64; SIZE]; SIZE]>,
     fluids: FluidScratch,
+    tints: Tints,
 }
 
 /// The visible faces in one direction: a word for each row of each slice.
@@ -155,6 +157,7 @@ impl Default for Scratch {
             masks: boxed([[0; SIZE]; SIZE]),
             keys: boxed([0; SIZE]),
             fluids: FluidScratch::default(),
+            tints: Tints::default(),
         }
     }
 }
@@ -210,6 +213,7 @@ pub fn mesh_section(
         &scratch.lights,
         &mut scratch.shade,
     );
+    scratch.tints.fill(around, section, registry);
     let shading = Shading {
         around,
         states: &scratch.padded.states,
@@ -223,6 +227,7 @@ pub fn mesh_section(
             is_fluid: &|state| traits_of(&scratch.traits, state) & FLUID != 0,
             shading,
             occludes: &scratch.padded.occludes,
+            tints: &scratch.tints,
         };
         mesh_models(
             &models,
@@ -245,6 +250,7 @@ pub fn mesh_section(
                 states: &scratch.padded.states,
                 shade: &scratch.shade,
                 registry,
+                tints: &scratch.tints,
             };
             if has_partial {
                 let shade = |front| shading.corners(front, face);
@@ -531,6 +537,7 @@ struct Cells<'a> {
     states: &'a [BlockState; PADDED_VOLUME],
     shade: &'a [u16; PADDED_VOLUME],
     registry: &'a BlockRegistry,
+    tints: &'a Tints,
 }
 
 /// The render layer sits in the upper spare bits of word 1 while faces are compared.
@@ -569,9 +576,11 @@ impl Plane {
                 };
                 let (ao, light) = shade(front);
                 let props = cells.registry.props(cells.states[voxel]);
+                let [x, z] = [voxel, voxel / PADDED].map(|c| c % PADDED - 1);
+                let tint = cells.tints.at(props.tint, x, z);
                 let surface = u32::from(props.textures[self.face.index()].0) << TEXTURE_SHIFT
                     | ao << AO_SHIFT
-                    | (props.tint as u32) << TINT_SHIFT
+                    | u32::from(tint) << TINT_SHIFT
                     | (props.render as u32) << LAYER_SHIFT;
                 keys[i] = u64::from(light) << 32 | u64::from(surface);
             }

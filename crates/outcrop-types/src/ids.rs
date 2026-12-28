@@ -61,6 +61,12 @@ impl BlockState {
     }
 }
 
+impl BiomeId {
+    /// No biome: of a column from before there were any, or whose biome no pack defines any
+    /// more. No registry has this number.
+    pub const UNKNOWN: Self = Self(u8::MAX);
+}
+
 impl BlockId {
     pub const AIR: Self = Self(0);
 }

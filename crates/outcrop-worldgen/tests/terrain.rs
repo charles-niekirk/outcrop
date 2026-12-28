@@ -31,51 +31,50 @@ fn spread(generator: &TerrainGenerator, edge: i32, step: i32) -> Vec<Column> {
         .collect()
 }
 
+/// Every layer is one that some rule of the biome lays there, and all else is its ground.
 #[test]
 fn layers_follow_the_rules() {
     let content = content();
-    let state = |name: &str| content.blocks.state(name).unwrap();
-    let [stone, dirt, grass] = [state("stone"), state("dirt"), state("grass_block")];
-    let [sand, water, bedrock] = [state("sand"), state("water"), state("bedrock")];
     let generator = TerrainGenerator::new(1, Arc::clone(&content)).unwrap();
-    for column in spread(&generator, 9, 11) {
+    let mut seen = vec![0; content.biomes.len()];
+    for column in spread(&generator, 11, 23) {
         assert_eq!(column.stage, ColumnStage::Features);
         for (x, z) in block_columns(&column) {
+            let biome = column.biome(x, z);
+            let props = content.biomes.get(biome).unwrap();
+            seen[biome.index()] += 1;
             let get = |y| column.get(BlockPos::new(x, y, z));
             let at = |y| format!("{x} {y} {z}: {:?}", get(y));
-            assert_eq!(get(MIN_Y), bedrock);
+            assert_eq!(get(MIN_Y), props.ground.floor);
             // Solid blocks since the last open one, from above.
-            let mut depth = 0;
-            let mut covered_in = stone;
+            let mut depth = 0_i32;
+            let mut surface = 0.0;
             let mut height = MIN_Y + 1;
             for y in (MIN_Y + 1..MAX_Y).rev() {
                 let block = get(y);
                 if !block.is_air() {
                     height = height.max(y + 1);
                 }
-                if block.is_air() || block == water {
-                    assert_eq!(block == water, y <= SEA_LEVEL, "{}", at(y));
+                if block.is_air() || block == props.ground.sea {
+                    assert_eq!(!block.is_air(), y <= SEA_LEVEL, "{}", at(y));
                     depth = 0;
                     continue;
                 }
                 depth += 1;
                 if depth == 1 {
-                    assert!(block == grass || block == sand, "{}", at(y));
-                    assert!(block == sand || y > SEA_LEVEL, "{}", at(y));
-                    assert!(block == grass || y <= SEA_LEVEL + 5, "{}", at(y));
-                    covered_in = block;
+                    surface = y as f32;
                 }
-                let expected = match depth {
-                    1 => covered_in,
-                    2..=4 if covered_in == grass => dirt,
-                    2..=4 => sand,
-                    _ => stone,
-                };
-                assert_eq!(block, expected, "{}", at(y));
+                let laid = props.surface.iter().any(|rule| {
+                    rule.block == block
+                        && depth <= i32::from(rule.depth)
+                        && rule.height.contains(surface)
+                });
+                assert!(laid || block == props.ground.rock, "{}", at(y));
             }
             assert_eq!(column.height(x, z), height, "{x} {z}");
         }
     }
+    assert!(seen.iter().all(|&count| count > 1000), "{seen:?}");
 }
 
 /// Steps in height across column borders are like those inside columns.
@@ -178,19 +177,14 @@ fn starts_on_dry_open_ground() {
 }
 
 #[test]
-fn a_missing_block_is_an_error() {
-    const NEEDED: [&str; 6] = ["stone", "dirt", "grass_block", "sand", "water", "bedrock"];
-    for missing in NEEDED {
-        let pack = tempfile::tempdir().unwrap();
-        let blocks = pack.path().join("data/blocks");
-        fs::create_dir_all(&blocks).unwrap();
-        let others = NEEDED.iter().filter(|&&name| name != missing);
-        let entries: String = others.map(|name| format!("\"{name}\": (),")).collect();
-        fs::write(blocks.join("some.ron"), format!("{{{entries}}}")).unwrap();
-        let content = Content::load(&[pack.path().to_owned()]).unwrap();
-        match TerrainGenerator::new(1, content) {
-            Err(Error::Content { message, .. }) => assert!(message.contains(missing), "{message}"),
-            other => panic!("{missing}: {other:?}"),
-        }
+fn a_pack_without_biomes_is_an_error() {
+    let pack = tempfile::tempdir().unwrap();
+    let blocks = pack.path().join("data/blocks");
+    fs::create_dir_all(&blocks).unwrap();
+    fs::write(blocks.join("some.ron"), "{\"stone\": ()}").unwrap();
+    let content = Content::load(&[pack.path().to_owned()]).unwrap();
+    match TerrainGenerator::new(1, content) {
+        Err(Error::Content { message, .. }) => assert!(message.contains("biome"), "{message}"),
+        other => panic!("{other:?}"),
     }
 }
