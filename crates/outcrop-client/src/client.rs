@@ -82,8 +82,8 @@ impl Client {
         self.corrections
     }
 
-    /// How many blocks the player may see differently from the server, until it has answered:
-    /// those that they edited, and stairs next to them.
+    /// How many blocks the player sees differently from the server, until it has answered. Stairs
+    /// that join one of these do not count.
     pub fn unanswered_edits(&self) -> usize {
         self.edits.len()
     }

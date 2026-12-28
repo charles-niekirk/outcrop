@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use common::{Screen, content, expected};
 use glam::{DVec3, Vec3};
 use outcrop_client::{Action, ActionState, Client, ViewDistance};
-use outcrop_content::{Content, Shape};
+use outcrop_content::{Content, Corner, Shape};
 use outcrop_jobs::JobPool;
 use outcrop_mesh::{Neighbourhood, Scratch, SectionMesh, mesh_section};
 use outcrop_physics::outline_of;
@@ -968,6 +968,10 @@ fn random_edits(names: &[&str; 5]) {
                     1 => game.click(Action::Place),
                     _ => game.click(Action::Break),
                 }
+                // Whatever is open, refused or done by the other one: no stairs are ever wrong.
+                for y in FLOOR - 4..=FLOOR + 3 {
+                    check_corners(&game, BlockPos::new(middle.x, y, middle.z));
+                }
                 most = most.max(game.client.unanswered_edits());
             }
             game.rest();
@@ -1301,6 +1305,23 @@ const SPOTS: [Spot; 2] = [
     },
 ];
 
+/// The place and all that are up to two blocks away on the same level.
+fn level_around(pos: BlockPos) -> impl Iterator<Item = BlockPos> {
+    let side = move |x| (-2..=2).map(move |z| BlockPos::new(pos.x + x, pos.y, pos.z + z));
+    (-2..=2).flat_map(side)
+}
+
+/// Checks that all stairs that are seen around a place are as those beside them make them.
+#[track_caller]
+fn check_corners(game: &Game, pos: BlockPos) {
+    let get = |pos| Some(game.seen(pos));
+    for pos in level_around(pos) {
+        let there = game.seen(pos);
+        let joined = game.content.blocks.joined(there, pos, get);
+        assert_eq!(joined, Some(there), "{pos:?}");
+    }
+}
+
 fn yaw(facing: Direction) -> f32 {
     let (x, _, z) = facing.offset();
     (x as f32).atan2(-z as f32)
@@ -1317,9 +1338,7 @@ impl Spot {
 
     /// All that can be changed by an edit here, and what is next to that.
     fn places(&self) -> impl Iterator<Item = BlockPos> + use<> {
-        let pos = self.pos;
-        (-2..=2)
-            .flat_map(move |x| (-2..=2).map(move |z| BlockPos::new(pos.x + x, pos.y, pos.z + z)))
+        level_around(self.pos)
     }
 
     fn seen(&self, game: &Game) -> Vec<BlockState> {
@@ -1343,6 +1362,11 @@ impl Spot {
         let half = self.half;
         let facing = format!("{facing:?}").to_lowercase();
         game.state(&format!("{block}[facing={facing},half={half}]"))
+    }
+
+    #[track_caller]
+    fn check_corners(&self, game: &Game) {
+        check_corners(game, self.pos);
     }
 
     /// Steps until all is over. What is seen stays as it is.
@@ -1405,7 +1429,7 @@ fn stairs_join_and_let_go_in_the_frame_of_the_edit() {
                 let after = spot.after(&game, spot.pos, placed);
                 game.click(Action::Place);
                 assert!(game.client.world.has_shown_edits());
-                assert!(delay == 0 || game.client.unanswered_edits() == 1 + beside.len());
+                assert!(delay == 0 || game.client.unanswered_edits() == 1);
                 let others = before.iter().zip(&after).filter(|(a, b)| a != b).count() - 1;
                 bent += others;
                 spot.stays(&mut game, delay, &after);
@@ -1509,6 +1533,198 @@ fn refused_stairs_leave_no_trace_on_those_beside() {
     });
 }
 
+/// The client goes on editing beside stairs that somebody else breaks or puts there. Its own edits
+/// say nothing about these, so what the server says of them is seen as soon as what it says of a
+/// block far from here, in the frame that it comes in.
+#[test]
+fn what_others_do_to_stairs_beside_open_edits_is_seen_at_once() {
+    // An edit every so many steps, or only one.
+    for every in [1, 2, 4, 100] {
+        each(|mut game, delay| {
+            assert!(game.client.take("planks_stairs"));
+            for spot in &SPOTS {
+                spot.go(&mut game);
+                game.other
+                    .go(spot.pos.min_corner() + DVec3::new(3.0, 0.5, 0.5));
+                // It stands ahead of the new ones, which bend by it and it by them.
+                let beside = spot.pos.step(Direction::North);
+                let against = spot.against.step(Direction::North);
+                let far = BlockPos::new(8, spot.pos.y, 6);
+                let west = spot.stairs(&game, "cobble_stairs", Direction::West);
+                let east = spot.stairs(&game, "cobble_stairs", Direction::East);
+                let stone = game.state("stone");
+                game.sim.set_block(beside, west).unwrap();
+                game.sim.set_block(far, stone).unwrap();
+                game.sim.set_block(against, stone).unwrap();
+                game.rest();
+                let facing = |game: &Game| {
+                    let props = game.content.blocks.props(game.seen(beside));
+                    (props.shape == Shape::Stairs).then_some(props.facing)
+                };
+                for turned in [None, Some(Direction::East)] {
+                    let mut seen = None;
+                    for step in 0..24 {
+                        if step == 2 {
+                            game.other.dig(far);
+                            game.other.dig(beside);
+                            if turned.is_some() {
+                                let face = if spot.half == "top" {
+                                    Direction::Down
+                                } else {
+                                    Direction::Up
+                                };
+                                game.other.put(against, face, east);
+                            }
+                        }
+                        game.client.player.look(yaw(Direction::North), spot.pitch);
+                        if step % every == 0 {
+                            let there = game.seen(spot.pos) == BlockState::AIR;
+                            game.click(if there { Action::Place } else { Action::Break });
+                        } else {
+                            game.step(&ActionState::default());
+                        }
+                        let gone = game.seen(far) == BlockState::AIR;
+                        let should = if gone { turned } else { Some(Direction::West) };
+                        assert_eq!(
+                            facing(&game),
+                            should,
+                            "{delay} late, step {step}, every {every}, {} refused",
+                            game.other.refused
+                        );
+                        spot.check_corners(&game);
+                        seen = seen.or(gone.then_some(step));
+                    }
+                    assert_eq!(game.other.refused, 0);
+                    // While edits were open, or this would show nothing.
+                    assert_eq!(seen, Some(2 + delay as usize));
+                    game.rest();
+                    game.check_world();
+                    if game.seen(spot.pos) != BlockState::AIR {
+                        game.sim.set_block(spot.pos, BlockState::AIR).unwrap();
+                    }
+                    game.sim.set_block(beside, west).unwrap();
+                    game.sim.set_block(far, stone).unwrap();
+                    game.rest();
+                }
+                game.sim.set_block(beside, BlockState::AIR).unwrap();
+                game.sim.set_block(far, BlockState::AIR).unwrap();
+                game.rest();
+            }
+            assert_eq!(game.client.refused_edits(), 0);
+            game.check();
+        });
+    }
+}
+
+/// Stairs are refused, since somebody stands there whom the client does not know of, while it goes
+/// on editing beside them. They go with the answer to their own edit and not to a later one.
+#[test]
+fn refused_stairs_go_at_once_while_others_beside_them_are_open() {
+    each(|mut game, delay| {
+        assert!(game.client.take("planks_stairs"));
+        for spot in &SPOTS {
+            // The player is over the place beside it, or under it.
+            let beside = spot.pos.step(Direction::North);
+            let next = Spot {
+                pos: beside,
+                against: spot.against.step(Direction::North),
+                stand: spot.stand - DVec3::Z,
+                ..*spot
+            };
+            spot.go(&mut game);
+            next.go(&mut game);
+            game.other
+                .go(spot.pos.min_corner() + DVec3::new(0.5, 0.1, 0.5));
+            game.rest();
+            let refused = game.client.refused_edits();
+            let near = if spot.half == "top" { 0.001 } else { 0.999 };
+            game.look_at(spot.against.min_corner() + DVec3::new(0.5, near, 0.5));
+            assert_eq!(game.client.target().unwrap().pos, spot.against);
+            game.click(Action::Place);
+            assert_eq!(game.seen(spot.pos) != BlockState::AIR, delay > 0);
+            spot.check_corners(&game);
+            let mut open = 0;
+            for step in 0..24 {
+                game.client.player.look(yaw(Direction::West), next.pitch);
+                let is_free = game.seen(beside) == BlockState::AIR;
+                game.click(if is_free {
+                    Action::Place
+                } else {
+                    Action::Break
+                });
+                assert_ne!(game.seen(beside) == BlockState::AIR, is_free);
+                let is_refused = game.client.refused_edits() > refused;
+                let is_gone = game.seen(spot.pos) == BlockState::AIR;
+                assert_eq!(is_gone, is_refused, "{delay} late, step {step}");
+                open += u32::from(!is_gone);
+                spot.check_corners(&game);
+            }
+            assert_eq!(open, (2 * delay).saturating_sub(1));
+            assert_eq!(game.client.refused_edits(), refused + 1);
+            game.rest();
+            game.check_world();
+            game.other.go(DVec3::new(-2.5, 66.0, -2.5));
+            game.sim.set_block(beside, BlockState::AIR).unwrap();
+            game.rest();
+        }
+        game.check();
+    });
+}
+
+/// Stairs are broken, others are put beside them, and only the first of these is refused. The
+/// broken ones come back in the corner that the open edit makes of them, and not in the one that
+/// the server still has.
+#[test]
+fn stairs_that_come_back_join_what_is_still_open() {
+    for (transport, delay) in BOTH.into_iter().flat_map(|t| [1, 2, 4].map(|d| (t, d))) {
+        let mut game = Game::new(transport, delay);
+        assert!(game.client.take("planks_stairs"));
+        for spot in &SPOTS {
+            spot.go(&mut game);
+            let broken = spot.pos.step(Direction::North);
+            let north = spot.stairs(&game, "cobble_stairs", Direction::North);
+            game.sim.set_block(broken, north).unwrap();
+            game.client
+                .player
+                .teleport(spot.stand + DVec3::new(0.9, 0.0, -1.0));
+            game.rest();
+            let refused = game.client.refused_edits();
+            game.look_at(broken.min_corner() + 0.5);
+            assert_eq!(game.client.target().unwrap().pos, broken);
+            game.click(Action::Break);
+            assert_eq!(game.seen(broken), BlockState::AIR);
+            // To the server it was a click on a block that is not there.
+            match game.wire.lock().unwrap().up.back_mut() {
+                Some((_, ClientMsg::BreakBlock { pos, .. })) => *pos = spot.pos,
+                other => panic!("{other:?}"),
+            }
+            let near = if spot.half == "top" { 0.001 } else { 0.999 };
+            game.look_at(spot.against.min_corner() + DVec3::new(0.2, near, 0.1));
+            assert_eq!(game.client.target().unwrap().pos, spot.against);
+            game.click(Action::Place);
+            let west = spot.stairs(&game, "planks_stairs", Direction::West);
+            assert_eq!(game.seen(spot.pos), west);
+            let half = spot.half;
+            let bent = format!("cobble_stairs[facing=north,half={half},corner=inner_left]");
+            let bent = game.state(&bent);
+            let mut both = 0;
+            for _ in 0..2 * delay + 4 {
+                let is_refused = game.client.refused_edits() > refused;
+                let should = if is_refused { bent } else { BlockState::AIR };
+                assert_eq!(game.seen(broken), should);
+                both += u32::from(is_refused && game.client.unanswered_edits() > 0);
+                spot.check_corners(&game);
+                game.step(&ActionState::default());
+            }
+            assert_eq!(both, 1, "refused, and the other one still open");
+            game.rest();
+            assert_eq!(game.client.refused_edits(), refused + 1);
+            game.check();
+            game.sim.set_block(broken, BlockState::AIR).unwrap();
+        }
+    }
+}
+
 /// Who makes stairs turn into something that fills the place where a player is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Turns {
@@ -1516,9 +1732,12 @@ enum Turns {
     Self_,
     /// The same by somebody else.
     Other,
-    /// Straight stairs turn into an inner corner. A player cannot do that to anybody, since the
-    /// new stairs would be in the way, but the world may.
+    /// Straight stairs turn into an inner corner, by stairs that the world puts behind them. These
+    /// are in the player as well, so nobody could place them.
     World,
+    /// The same by somebody else, who may do so if the stairs behind become a corner themselves
+    /// that is low where the player is.
+    Corner,
 }
 
 /// The feet of a player are in the way of stairs that rise, or the head of those that hang down.
@@ -1541,15 +1760,17 @@ fn who_stands_where_stairs_come_to_be_walks_out() {
             }
         }
         // Near enough to dig, and in nobody's way.
-        game.other.go(DVec3::new(7.5, f64::from(FLOOR) + 5.0, 1.5));
+        game.other.go(DVec3::new(8.0, f64::from(FLOOR) + 3.0, 4.5));
         let spot = &SPOTS[usize::from(hanging)];
         let feet = f64::from(FLOOR) + 1.5;
         let [ahead, behind] = [Direction::North, Direction::South].map(|side| spot.pos.step(side));
         let north = spot.stairs(&game, "planks_stairs", Direction::North);
         let west = spot.stairs(&game, "planks_stairs", Direction::West);
         let east = spot.stairs(&game, "planks_stairs", Direction::East);
+        let south = spot.stairs(&game, "planks_stairs", Direction::South);
+        let beyond = behind.step(Direction::East);
         let ways = Direction::ALL.into_iter().filter(|d| d.offset().1 == 0);
-        for (turns, way) in [Turns::Self_, Turns::Other, Turns::World]
+        for (turns, way) in [Turns::Self_, Turns::Other, Turns::World, Turns::Corner]
             .into_iter()
             .flat_map(|turns| ways.clone().map(move |way| (turns, way)))
         {
@@ -1561,11 +1782,17 @@ fn who_stands_where_stairs_come_to_be_walks_out() {
                 .teleport(DVec3::new(2.5, feet + 5.0, 2.5));
             game.sim.set_block(spot.pos, north).unwrap();
             let (next, stand) = match turns {
-                Turns::World => (BlockState::AIR, DVec3::new(5.81, feet, 4.81)),
+                Turns::World | Turns::Corner => (BlockState::AIR, DVec3::new(5.81, feet, 4.81)),
                 _ => (west, DVec3::new(5.81, feet, 4.19)),
             };
             game.sim.set_block(ahead, next).unwrap();
             game.sim.set_block(behind, BlockState::AIR).unwrap();
+            let next = if turns == Turns::Corner {
+                south
+            } else {
+                BlockState::AIR
+            };
+            game.sim.set_block(beyond, next).unwrap();
             game.rest();
             game.client.player.teleport(stand);
             game.client.player.set_flying(false);
@@ -1590,9 +1817,25 @@ fn who_stands_where_stairs_come_to_be_walks_out() {
                 Turns::World => {
                     game.sim.set_block(behind, east).unwrap();
                 }
+                Turns::Corner => {
+                    game.other.put(beyond, Direction::West, east);
+                }
             }
             game.rest();
             assert_ne!(game.seen(spot.pos), before, "{what}");
+            let corners = [spot.pos, behind].map(|pos| {
+                let props = game.content.blocks.props(game.seen(pos));
+                (props.shape == Shape::Stairs).then_some(props.corner)
+            });
+            match turns {
+                Turns::Self_ | Turns::Other => assert_eq!(corners[0], Some(Corner::Straight)),
+                Turns::World => {
+                    assert_eq!(corners, [Corner::InnerRight, Corner::Straight].map(Some))
+                }
+                Turns::Corner => {
+                    assert_eq!(corners, [Corner::InnerRight, Corner::OuterRight].map(Some));
+                }
+            }
             let now = game.client.player.position;
             assert!((now - stood).length() < 0.01, "{what}: thrown to {now}");
 
@@ -1613,8 +1856,14 @@ fn who_stands_where_stairs_come_to_be_walks_out() {
             let went = game.client.player.position - now;
             let (x, _, z) = way.offset();
             let along = went.x * f64::from(x) + went.z * f64::from(z);
-            // The half that hung there from the start is a wall to the head, and still is.
-            let is_wall = (turns, way, hanging) == (Turns::World, Direction::North, true);
+            // To the head, the half that hung there from the start is a wall and still is, and so is
+            // what hangs of the new corner behind.
+            let is_wall = hanging
+                && match way {
+                    Direction::North => matches!(turns, Turns::World | Turns::Corner),
+                    Direction::South => turns == Turns::Corner,
+                    _ => false,
+                };
             assert_eq!(along > 1.0, !is_wall, "{what}: went {went}");
             assert_eq!(game.client.corrections(), corrected, "{what}");
         }
