@@ -225,12 +225,15 @@ fn halve(level: &[Pixel], alpha: Alpha) -> Vec<Pixel> {
 fn coverage_scale(level: &[Pixel], covered: f32) -> f32 {
     let mut alphas: Vec<f32> = level.iter().map(|p| p[3]).collect();
     alphas.sort_unstable_by(|a, b| b.total_cmp(a));
-    // The cut may lie after any pixel that is followed by a lower one, or by none.
+    // The cut may lie after any pixel that is followed by a lower one, or by none. It may also
+    // lie before all of them: thin plants are better gone than solid.
     let cuts = (1..=alphas.len()).filter(|&n| alphas.get(n).is_none_or(|a| *a < alphas[n - 1]));
+    let cuts = std::iter::once(0).chain(cuts);
     let miss = |n: usize| (n as f32 / alphas.len() as f32 - covered).abs();
     let best = cuts.min_by(|a, b| miss(*a).total_cmp(&miss(*b)));
     match best {
-        Some(n) if covered > 0.0 && alphas[n - 1] > 0.0 => {
+        Some(0) => 0.0,
+        Some(n) if alphas[n - 1] > 0.0 => {
             let below = alphas.get(n).copied().unwrap_or(0.0);
             0.5 / ((alphas[n - 1] + below) / 2.0)
         }
@@ -379,6 +382,10 @@ mod tests {
         assert_eq!(kept(&[0.3], 0.8), 1);
         assert_eq!(kept(&[0.2, 0.2, 0.2, 0.2], 0.9), 4);
         assert_eq!(kept(&[0.0; 4], 0.0), 0);
+        // One pixel for a thin plant, and one for a dense one.
+        assert_eq!(kept(&[0.3], 0.3), 0);
+        assert_eq!(kept(&[0.3, 0.3, 0.3, 0.2], 0.3), 0);
+        assert_eq!(kept(&[0.6], 0.6), 1);
         assert_eq!(kept(&[1.0; 4], 1.0), 4);
     }
 

@@ -10,8 +10,10 @@ use std::time::{Duration, Instant};
 use common::{Screen, content, expected};
 use glam::{DVec3, Vec3};
 use outcrop_client::{Action, ActionState, Client, ViewDistance};
-use outcrop_content::Content;
+use outcrop_content::{Content, Shape};
 use outcrop_jobs::JobPool;
+use outcrop_mesh::{Neighbourhood, Scratch, SectionMesh, mesh_section};
+use outcrop_physics::outline_of;
 use outcrop_protocol::{
     ClientMsg, ClientTransport, ColumnGenerator, MoveInput, PROTOCOL_VERSION, ServerMsg,
 };
@@ -42,7 +44,27 @@ const AROUND: [[i32; 3]; 5] = [
 struct Floor {
     content: Arc<Content>,
     layers: i32,
+    hollow: Hollow,
 }
+
+/// What else there is in the floor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hollow {
+    None,
+    /// Filled with water, see [`POOL`].
+    Pool,
+    /// Closed on all sides, see [`CAVE`], and where players begin.
+    Cave,
+}
+
+/// The lowest and the highest block of the room.
+const CAVE: [BlockPos; 2] = [BlockPos::new(8, 40, 8), BlockPos::new(13, 43, 13)];
+
+/// The lowest and the highest block of the water. Its surface is in the section above the floor's.
+const POOL: [BlockPos; 2] = [
+    BlockPos::new(3, FLOOR - 1, 1),
+    BlockPos::new(6, FLOOR + 1, 4),
+];
 
 /// Enough to dig down for a while.
 const THICK: i32 = 60;
@@ -65,12 +87,28 @@ impl ColumnGenerator for Floor {
                 column.set(block, stone);
             }
         }
+        let water = self.content.blocks.state("water").unwrap();
+        let ([low, high], inside) = match self.hollow {
+            Hollow::Cave => (CAVE, BlockState::AIR),
+            _ => (POOL, water),
+        };
+        for y in low.y..=high.y {
+            for (x, z) in (low.x..=high.x).flat_map(|x| (low.z..=high.z).map(move |z| (x, z))) {
+                let block = BlockPos::new(x, y, z);
+                if self.hollow != Hollow::None && block.column() == pos {
+                    column.set(block, inside);
+                }
+            }
+        }
         column.stage = ColumnStage::Features;
         column
     }
 
     fn spawn_point(&self) -> BlockPos {
-        BlockPos::new(2, FLOOR + 1, 2)
+        match self.hollow {
+            Hollow::Cave => CAVE[0].step(Direction::South).step(Direction::East),
+            _ => BlockPos::new(2, FLOOR + 1, 2),
+        }
     }
 
     fn version(&self) -> u32 {
@@ -208,11 +246,16 @@ impl Game {
 
     /// On a floor of so many layers.
     fn on(layers: i32, transport: TransportKind, delay: u32) -> Self {
+        Self::with(Hollow::None, layers, transport, delay)
+    }
+
+    fn with(hollow: Hollow, layers: i32, transport: TransportKind, delay: u32) -> Self {
         let content = content();
         let jobs = Arc::new(JobPool::new(3).unwrap());
         let generator = Arc::new(Floor {
             content: Arc::clone(&content),
             layers,
+            hollow,
         });
         let mut config = ServerConfig::new(1, Arc::clone(&content), generator, Arc::clone(&jobs));
         config.transport = transport;
@@ -431,6 +474,268 @@ fn an_edit_is_seen_at_once_and_the_server_agrees() {
         }
         assert_eq!(game.client.refused_edits(), 0);
     });
+}
+
+#[test]
+fn what_is_placed_turns_as_the_player_looks_and_the_server_takes_it() {
+    each(|mut game, _| {
+        // Onto the floor in the east, against the south of one block, and high on the east of
+        // another.
+        for (item, at, pos, placed) in [
+            (
+                "planks_stairs",
+                DVec3::new(4.5, 63.999, 2.5),
+                BlockPos::new(4, 64, 2),
+                "planks_stairs[facing=east,half=bottom]",
+            ),
+            (
+                "torch",
+                DVec3::new(1.5, 64.5, 0.999),
+                BlockPos::new(1, 64, 1),
+                "torch[mount=north]",
+            ),
+            (
+                "cobble_slab",
+                DVec3::new(-0.001, 64.8, 1.5),
+                BlockPos::new(0, 64, 1),
+                "cobble_slab[half=top]",
+            ),
+        ] {
+            assert!(game.client.take(item));
+            game.look_at(at);
+            game.click(Action::Place);
+            assert_eq!(game.seen(pos), game.state(placed), "{placed}");
+            game.rest();
+            let there = game.other.columns[&pos.column()].get(pos);
+            assert_eq!(there, game.state(placed));
+        }
+        assert_eq!(game.client.refused_edits(), 0);
+        game.check();
+    });
+}
+
+/// The surface shows how deep the water is, and is in the section above the one with the edit.
+#[test]
+fn a_block_placed_deep_in_water_changes_the_surface_over_it() {
+    for transport in BOTH {
+        let mut game = Game::with(Hollow::Pool, 3, transport, 1);
+        assert!(game.client.take("planks"));
+        let pos = BlockPos::new(4, POOL[0].y, 2);
+        let surface = BlockPos::new(4, POOL[1].y, 2).section();
+        assert_ne!(pos.section(), surface);
+        game.look_on(pos.step(Direction::Down));
+        let before = game.screen.meshes[&surface].clone();
+        game.click(Action::Place);
+        assert_eq!(game.seen(pos), game.state("planks"));
+        assert!(game.screen.meshes[&surface] != before);
+        game.check_mesh(surface);
+        game.rest();
+        assert_eq!(game.client.refused_edits(), 0);
+        game.check();
+    }
+}
+
+/// Grass and water give way. Whichever side of the grass was clicked, what comes in its place
+/// stands on the ground.
+#[test]
+fn what_gives_way_is_replaced() {
+    for transport in BOTH {
+        let mut game = Game::with(Hollow::Pool, 3, transport, 1);
+        let floor = BlockPos::new(1, FLOOR, 3);
+        let tuft = floor.step(Direction::Up);
+        // Within reach.
+        game.other.go(DVec3::new(-0.5, 65.0, 3.5));
+        let grass = game.state("grass_tuft");
+        for (item, placed) in [
+            ("log", "log[axis=y]"),
+            ("torch", "torch[mount=floor]"),
+            ("planks_slab", "planks_slab[half=bottom]"),
+            ("emberbell", "emberbell"),
+        ] {
+            game.other.put(floor, Direction::Up, grass);
+            game.rest();
+            assert!(game.client.take(item));
+            game.look_at(tuft.min_corner() + DVec3::new(0.8, 0.7, 0.5));
+            let hit = game.client.target().unwrap();
+            assert_eq!(hit.pos, tuft);
+            game.click(Action::Place);
+            assert_eq!(game.seen(tuft), game.state(placed));
+            game.rest();
+            assert_eq!(
+                game.other.columns[&tuft.column()].get(tuft),
+                game.state(placed)
+            );
+            game.other.dig(tuft);
+            game.rest();
+        }
+        // On the bottom of the pool, through the water.
+        let pos = BlockPos::new(4, POOL[0].y, 2);
+        game.look_on(pos.step(Direction::Down));
+        assert!(game.client.take("torch"));
+        game.click(Action::Place);
+        assert_eq!(game.seen(pos), game.state("torch[mount=floor]"));
+        game.rest();
+        assert_eq!(game.client.refused_edits(), 0);
+        game.check();
+    }
+}
+
+/// Only what a block fills is in the way of a look.
+#[test]
+fn a_look_goes_past_a_slab_stairs_and_a_torch() {
+    let mut game = Game::new(TransportKind::Local, 0);
+    game.client.player.set_flying(true);
+    // Level with the middle of the upper half of what stands on the floor.
+    game.client
+        .player
+        .teleport(DVec3::new(4.5, 64.75 - 1.62, 4.5));
+    let floor = BlockPos::new(4, FLOOR, 2);
+    let pos = floor.step(Direction::Up);
+    let behind = BlockPos::new(4, FLOOR + 1, 0);
+    game.other.go(DVec3::new(6.5, 65.0, 2.5));
+    let bricks = game.state("bricks");
+    game.other
+        .put(behind.step(Direction::Down), Direction::Up, bricks);
+    for (name, height, at, face) in [
+        ("cobble_slab[half=bottom]", 0.75, behind, Direction::South),
+        ("cobble_slab[half=top]", 0.75, pos, Direction::South),
+        // The step at the back, and nothing if it is at the front of the lower half.
+        (
+            "cobble_stairs[facing=north,half=bottom]",
+            0.75,
+            pos,
+            Direction::South,
+        ),
+        (
+            "cobble_stairs[facing=south,half=top]",
+            0.75,
+            pos,
+            Direction::South,
+        ),
+        ("torch[mount=floor]", 0.9, behind, Direction::South),
+        ("torch[mount=floor]", 0.5, pos, Direction::South),
+        ("emberbell", 0.9, behind, Direction::South),
+        ("emberbell", 0.5, pos, Direction::South),
+    ] {
+        let state = game.state(name);
+        game.other.put(floor, Direction::Up, state);
+        game.rest();
+        assert_eq!(game.seen(pos), state);
+        game.client.player.position.y = 64.0 + height - 1.62;
+        game.client.player.look(0.0, 0.0);
+        let hit = game.client.target().unwrap();
+        assert_eq!((hit.pos, hit.face), (at, face), "{name} at {height}");
+        if name.contains("facing=north") {
+            // Half a block further back than the front of the lower half.
+            assert!((hit.distance - 2.0).abs() < 1e-6, "{}", hit.distance);
+        }
+        game.other.dig(pos);
+        game.rest();
+    }
+}
+
+/// What is drawn of a torch or a plant is inside the box that a look hits. Plants may be higher:
+/// their planes are, but most of what is painted on them is not.
+#[test]
+fn the_outline_of_what_has_no_box_goes_around_what_is_drawn() {
+    let game = Game::new(TransportKind::Local, 0);
+    let blocks = &game.content.blocks;
+    let mut seen = 0;
+    for state in (0..blocks.len()).map(|i| BlockState(i as u16)) {
+        let props = blocks.props(state);
+        if !matches!(props.shape, Shape::Torch | Shape::Cross) {
+            continue;
+        }
+        seen += 1;
+        let mut column = Column::empty(ColumnPos::new(0, 0));
+        let pos = BlockPos::new(3, 70, 4);
+        column.set(pos, state);
+        let around = Neighbourhood::gather(pos.section(), |at| {
+            let i = at.index_in_column()?;
+            Some((
+                Arc::clone(&column.sections[i]),
+                Arc::clone(&column.light[i]),
+            ))
+        });
+        let mut mesh = SectionMesh::default();
+        mesh_section(&around, blocks, &mut Scratch::default(), &mut mesh);
+        let quads = [&mesh.models, &mesh.blended];
+        let corners = quads
+            .into_iter()
+            .flatten()
+            .flat_map(|quad| quad.fields().corners);
+        let low = pos.min_corner() - pos.section().origin().min_corner();
+        let part = outline_of(props);
+        let (mut min, mut max) = (DVec3::INFINITY, DVec3::NEG_INFINITY);
+        for corner in corners {
+            let at = DVec3::from(corner.at.map(|c| f64::from(c) / 16.0)) - low;
+            (min, max) = (min.min(at), max.max(at));
+        }
+        if props.shape == Shape::Cross {
+            assert!(max.y >= part.max.y);
+            max.y = part.max.y;
+        }
+        assert_eq!((min, max), (part.min, part.max), "{}", blocks.name(state));
+    }
+    assert!(seen >= 7);
+}
+
+/// Where a torch is placed or broken it gets light or dark once, and never back and forth, while
+/// the client guesses and the server answers. By day, by night and in a cave: the light of blocks
+/// knows no time of day.
+#[test]
+fn the_light_of_a_torch_only_goes_one_way() {
+    for (hollow, transport) in [Hollow::None, Hollow::Cave]
+        .into_iter()
+        .flat_map(|hollow| BOTH.map(|transport| (hollow, transport)))
+    {
+        for delay in DELAYS {
+            let mut game = Game::with(hollow, THICK, transport, delay);
+            let feet = BlockPos::containing(game.client.player.position);
+            let floor = BlockPos::new(feet.x + 2, feet.y - 1, feet.z + 1);
+            let pos = floor.step(Direction::Up);
+            let near = || {
+                let range = |c: i32| c - 15..=c + 15;
+                range(pos.y).flat_map(move |y| {
+                    range(pos.z)
+                        .flat_map(move |z| range(pos.x).map(move |x| BlockPos::new(x, y, z)))
+                })
+            };
+            let light = |game: &Game| -> Vec<u8> {
+                let world = &game.client.world;
+                near()
+                    .map(|pos| world.light(pos).unwrap().block())
+                    .collect()
+            };
+            assert!(game.client.take("torch"));
+            for action in [Action::Place, Action::Break] {
+                let at = pos.min_corner() + DVec3::new(0.5, 0.3, 0.5);
+                match action {
+                    Action::Place => game.look_on(floor),
+                    _ => game.look_at(at),
+                }
+                let mut frames = vec![light(&game)];
+                game.click(action);
+                frames.push(light(&game));
+                for _ in 0..12 + 2 * delay {
+                    game.step(&ActionState::default());
+                    frames.push(light(&game));
+                }
+                let bright = frames.last().unwrap().iter().filter(|l| **l > 0).count();
+                assert_eq!(bright > 50, action == Action::Place, "{bright}");
+                for (i, pair) in frames.windows(2).enumerate() {
+                    let one_way = pair[0].iter().zip(&pair[1]).all(|(a, b)| match action {
+                        Action::Place => a <= b,
+                        _ => a >= b,
+                    });
+                    assert!(one_way, "{hollow:?}, delay {delay}, {action:?}, frame {i}");
+                }
+                game.rest();
+                game.check();
+            }
+            assert_eq!(game.client.refused_edits(), 0);
+        }
+    }
 }
 
 #[test]

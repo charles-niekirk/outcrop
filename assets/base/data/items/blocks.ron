@@ -18,4 +18,11 @@
     "snow_block": (places: "snow_block"),
     "coal_ore": (places: "coal_ore"),
     "iron_ore": (places: "iron_ore"),
+    "planks_slab": (places: "planks_slab"),
+    "planks_stairs": (places: "planks_stairs"),
+    "cobble_slab": (places: "cobble_slab"),
+    "cobble_stairs": (places: "cobble_stairs"),
+    "torch": (places: "torch"),
+    "grass_tuft": (places: "grass_tuft"),
+    "emberbell": (places: "emberbell"),
 }

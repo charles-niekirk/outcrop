@@ -11,7 +11,9 @@ use std::sync::Arc;
 
 use glam::DVec3;
 use outcrop_content::{BlockRegistry, Content, Property, StateProps};
-use outcrop_physics::{Aabb, REACH, is_breakable, is_in_the_way, is_target, place_at};
+use outcrop_physics::{
+    Aabb, FULL, REACH, enter, is_breakable, is_in_the_way, is_target, looks_of, place_at,
+};
 use outcrop_protocol::ClientMsg;
 use outcrop_types::{Axis, BlockPos, BlockState, Direction, ItemId, LocalPos, SectionPos};
 use outcrop_world::{Column, Light, LightSection, RayHit, raycast};
@@ -119,15 +121,37 @@ impl Hand {
     }
 }
 
-/// What the player looks at, if it is within reach.
+/// What the player looks at, if it is within reach. A look goes past what a block does not fill.
 pub(crate) fn look_at(
     world: &ClientWorld,
     blocks: &BlockRegistry,
     eye: DVec3,
     forward: DVec3,
 ) -> Option<RayHit> {
-    raycast(eye, forward, REACH, |pos| {
-        (world.block(pos)).is_some_and(|state| is_target(blocks.props(state)))
+    let dir = forward.try_normalize()?;
+    let mut nearest = None;
+    let hit = raycast(eye, dir, REACH, |pos| {
+        let props = world.block(pos).map(|state| blocks.props(state));
+        let Some(props) = props.filter(|props| is_target(props)) else {
+            return false;
+        };
+        let parts = looks_of(props);
+        // The walk itself is exact at the edges of whole blocks.
+        if *parts == FULL {
+            return true;
+        }
+        let from = eye - pos.min_corner();
+        nearest = (parts.iter())
+            .filter_map(|part| enter(part, from, dir))
+            .filter(|(distance, _)| *distance <= REACH)
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        nearest.is_some()
+    })?;
+    let (distance, face) = nearest.unwrap_or((hit.distance, hit.face));
+    Some(RayHit {
+        pos: hit.pos,
+        face,
+        distance,
     })
 }
 
@@ -156,17 +180,24 @@ impl Edit {
         })
     }
 
-    /// `None` if the server would refuse, as it does if the block would be inside the player,
-    /// whose box is `body`.
+    /// `None` if the block cannot be fixed there, or if the server would refuse, as it does if the
+    /// block would be inside the player, whose box is `body`.
     pub fn placing(
         world: &ClientWorld,
         blocks: &BlockRegistry,
         hit: &RayHit,
         block: BlockState,
+        aim: &Aim,
         body: &Aabb,
     ) -> Option<Self> {
         let pos = place_at(blocks, |pos| world.block(pos), hit.pos, hit.face)?;
-        let state = turned(blocks, block, hit.face);
+        // What gives way, such as grass, stands on the ground, and so does what takes its place.
+        let face = if pos == hit.pos {
+            Direction::Up
+        } else {
+            hit.face
+        };
+        let state = turned(blocks, block, face, aim)?;
         (!is_in_the_way(blocks.props(state), pos, body)).then_some(Self {
             pos,
             state,
@@ -190,31 +221,92 @@ impl Edit {
     }
 }
 
+/// Where the player looks while they place a block, as far as the block turns by it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Aim {
+    /// The side that is ahead of the player.
+    pub ahead: Direction,
+    /// Whether they look at the upper half of the block they place against.
+    pub high: bool,
+}
+
+impl Aim {
+    pub fn new(eye: DVec3, forward: DVec3, yaw: f32, hit: &RayHit) -> Self {
+        let height = eye.y + forward.y * hit.distance - f64::from(hit.pos.y);
+        // Not from `forward`, which has no such side if they look straight up or down.
+        let (east, north) = yaw.sin_cos();
+        let ahead = match (east.abs() > north.abs(), east > 0.0, north > 0.0) {
+            (true, true, _) => Direction::East,
+            (true, false, _) => Direction::West,
+            (false, _, true) => Direction::North,
+            (false, _, false) => Direction::South,
+        };
+        Self {
+            ahead,
+            high: height > 0.5,
+        }
+    }
+}
+
 /// The state that a block is placed in, against the side `face` of another: each of its
 /// properties takes the value that follows from how it was placed, and the others stay as they
-/// are in `block`. A property that depends on where the player looks needs that as well.
-fn turned(blocks: &BlockRegistry, block: BlockState, face: Direction) -> BlockState {
+/// are in `block`. `None` if it cannot be fixed to that side.
+fn turned(
+    blocks: &BlockRegistry,
+    block: BlockState,
+    face: Direction,
+    aim: &Aim,
+) -> Option<BlockState> {
     let name = blocks.name(block);
     let Some((name, list)) = (name.strip_suffix(']')).and_then(|name| name.split_once('[')) else {
-        return block;
+        return Some(block);
     };
-    let values = list.split(',').map(|pair| {
-        let key = pair.split_once('=').map_or(pair, |(key, _)| key);
-        if key == Property::Axis.name() {
+    let mut values = Vec::new();
+    for pair in list.split(',') {
+        let (key, before) = pair.split_once('=')?;
+        let is = |property: Property| key == property.name();
+        let value = if is(Property::Axis) {
             // It lies along the way it was put there.
-            let axis = match face.axis() {
+            match face.axis() {
                 Axis::X => "x",
                 Axis::Y => "y",
                 Axis::Z => "z",
+            }
+        } else if is(Property::Facing) {
+            // Stairs rise away from the player, who can walk up them.
+            side_name(aim.ahead)?
+        } else if is(Property::Half) {
+            // The half next to what was clicked, or the one that was pointed at.
+            let upper = match face {
+                Direction::Up => false,
+                Direction::Down => true,
+                _ => aim.high,
             };
-            format!("{key}={axis}")
+            if upper { "top" } else { "bottom" }
+        } else if is(Property::Mount) {
+            match face {
+                Direction::Up => "floor",
+                // Nothing hangs from a ceiling: there is no name for that side.
+                _ => side_name(face.opposite())?,
+            }
         } else {
-            pair.to_owned()
-        }
-    });
-    let values: Vec<_> = values.collect();
+            before
+        };
+        values.push(format!("{key}={value}"));
+    }
     let state = blocks.state(&format!("{name}[{}]", values.join(",")));
-    state.unwrap_or(block)
+    Some(state.unwrap_or(block))
+}
+
+/// What a side is called in a state string. `None` for up and down.
+fn side_name(side: Direction) -> Option<&'static str> {
+    match side {
+        Direction::North => Some("north"),
+        Direction::South => Some("south"),
+        Direction::West => Some("west"),
+        Direction::East => Some("east"),
+        Direction::Up | Direction::Down => None,
+    }
 }
 
 /// A place where the player sees something that the server has not agreed to yet.
@@ -435,17 +527,98 @@ mod tests {
         Content::load(&[pack]).unwrap()
     }
 
+    const SIDES: [(Direction, &str); 4] = [
+        (Direction::North, "north"),
+        (Direction::South, "south"),
+        (Direction::West, "west"),
+        (Direction::East, "east"),
+    ];
+
+    /// The name of the state that `name` is placed in.
+    fn placed(content: &Content, name: &str, face: Direction, aim: Aim) -> Option<String> {
+        let blocks = &content.blocks;
+        let state = turned(blocks, blocks.state(name).unwrap(), face, &aim)?;
+        Some(blocks.name(state).to_owned())
+    }
+
+    fn aims() -> impl Iterator<Item = Aim> {
+        SIDES
+            .into_iter()
+            .flat_map(|(ahead, _)| [false, true].map(|high| Aim { ahead, high }))
+    }
+
     #[test]
     fn what_has_an_axis_lies_along_the_way_it_was_placed() {
         let content = content();
-        let blocks = &content.blocks;
-        let placed = |name, face| blocks.name(turned(blocks, blocks.state(name).unwrap(), face));
         for face in Direction::ALL {
             let axis = ["x", "y", "z"][face.axis() as usize];
-            for before in ["log[axis=x]", "log[axis=y]", "log[axis=z]"] {
-                assert_eq!(placed(before, face), format!("log[axis={axis}]"));
+            for aim in aims() {
+                for before in ["log[axis=x]", "log[axis=y]", "log[axis=z]"] {
+                    let log = placed(&content, before, face, aim).unwrap();
+                    assert_eq!(log, format!("log[axis={axis}]"));
+                }
+                assert_eq!(placed(&content, "stone", face, aim).unwrap(), "stone");
             }
-            assert_eq!(placed("stone", face), "stone");
+        }
+    }
+
+    #[test]
+    fn slabs_and_stairs_fill_the_half_that_was_clicked_and_stairs_rise_ahead() {
+        let content = content();
+        for face in Direction::ALL {
+            for aim in aims() {
+                let half = match (face, aim.high) {
+                    (Direction::Up, _) => "bottom",
+                    (Direction::Down, _) => "top",
+                    (_, true) => "top",
+                    (_, false) => "bottom",
+                };
+                let slab = placed(&content, "cobble_slab", face, aim).unwrap();
+                assert_eq!(slab, format!("cobble_slab[half={half}]"));
+                let state = content.blocks.state("cobble_stairs").unwrap();
+                let stairs = turned(&content.blocks, state, face, &aim).unwrap();
+                let props = content.blocks.props(stairs);
+                assert_eq!((props.facing, props.upper), (aim.ahead, half == "top"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_torch_is_fixed_to_what_was_clicked_but_never_to_a_ceiling() {
+        let content = content();
+        for aim in aims() {
+            let torch = |face| placed(&content, "torch", face, aim);
+            assert_eq!(torch(Direction::Up).unwrap(), "torch[mount=floor]");
+            assert_eq!(torch(Direction::Down), None);
+            for (side, name) in SIDES {
+                // The block that it is fixed to is on the other side of the face from the torch.
+                let expected = format!("torch[mount={name}]");
+                assert_eq!(torch(side.opposite()).unwrap(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_ahead_goes_by_the_yaw_alone() {
+        let hit = RayHit {
+            pos: BlockPos::new(0, 64, 0),
+            face: Direction::Up,
+            distance: 2.0,
+        };
+        // Clockwise from the north, as seen from above.
+        let clockwise = [0, 3, 1, 2].map(|i| SIDES[i].0);
+        for (turns, side) in clockwise.into_iter().enumerate() {
+            for off in [-0.7, 0.0, 0.7] {
+                let yaw = turns as f32 * std::f32::consts::FRAC_PI_2 + off;
+                let eye = DVec3::new(0.5, 67.0, 0.5);
+                let aim = Aim::new(eye, DVec3::NEG_Y, yaw, &hit);
+                assert_eq!(aim.ahead, side, "yaw {yaw}");
+            }
+        }
+        for (height, high) in [(64.2, false), (64.8, true)] {
+            let eye = DVec3::new(0.5, height, 2.5);
+            let aim = Aim::new(eye, DVec3::NEG_Z, 0.0, &hit);
+            assert_eq!(aim.high, high);
         }
     }
 

@@ -1,8 +1,9 @@
 {
     "water": (
         shape: Fluid,
+        properties: [Level],
         render: Translucent,
-        light_filter: 2,
+        light_filter: 1,
         tint: Water,
         replaceable: true,
         hardness: inf,

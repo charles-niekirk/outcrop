@@ -10,7 +10,7 @@ use std::time::Duration;
 use common::{Screen, camera, content, expected, settle, solid, square, terrain};
 use glam::DVec3;
 use outcrop_client::ClientWorld;
-use outcrop_content::Content;
+use outcrop_content::{Content, Shape, Tint};
 use outcrop_jobs::{JobCounts, JobPool};
 use outcrop_mesh::{FaceLinks, connectivity};
 use outcrop_types::{
@@ -263,6 +263,277 @@ fn waiting_gives_the_meshes_in_the_order_they_were_asked_for() {
 }
 
 /// The pool may be busy with something else for long.
+/// The sea with its top block at 60, a stone, a slab, a pane of glass and a torch in it, a ledge and a cave that goes far into rock,
+/// both in water. Nothing jumps when the eye comes under them: neither how much water it sees above
+/// itself, nor how bright that is.
+#[test]
+fn a_roof_over_the_eye_is_not_the_surface() {
+    let content = &*CONTENT;
+    let is_fluid = |state: &BlockState| content.blocks.props(*state).shape == Shape::Fluid;
+    let mut states = (0..content.blocks.len()).map(|i| BlockState(i as u16));
+    let water = states.find(is_fluid).expect("in the base pack");
+    let stone = solid(content);
+    let single = [
+        (5, stone),
+        (8, content.blocks.state("cobble_slab").unwrap()),
+        (10, content.blocks.state("glass").unwrap()),
+        (20, content.blocks.state("torch").unwrap()),
+    ];
+    let mut world = ClientWorld::new(Arc::clone(content), Arc::clone(&JOBS));
+    for x in 0..2 {
+        let mut column = Column::empty(ColumnPos::new(x, 0));
+        for (bx, z, y) in (0..32 * 32 * 32).map(|i| (i % 32, i / 32 % 32, 32 + i / 1024)) {
+            let pos = BlockPos::new(32 * x + bx, y, z);
+            let is_rock = match (pos.x, y, z) {
+                (12..=14, 53, _) => true,
+                // The cave, 3 high and wide.
+                (30.., 50..=52, 15..=17) => false,
+                (30.., ..=63, _) => true,
+                _ => false,
+            };
+            if is_rock {
+                column.set(pos, stone);
+            } else if y <= 60 {
+                column.set(pos, water);
+            }
+        }
+        for (x, state) in single.into_iter().filter(|_| x == 0) {
+            column.set(BlockPos::new(x, 52, 16), state);
+        }
+        // As dark as can be below, so that nothing hides what the search gets wrong.
+        for section in 0..column.light.len() {
+            let is_above = ColumnPos::new(x, 0).section(section).y >= 2;
+            let light = if is_above {
+                Light::FULL_SKY
+            } else {
+                Light::DARK
+            };
+            column.light[section] = Arc::new(LightSection::uniform(light));
+        }
+        world.load(Arc::new(column));
+    }
+    // How much of a point far above is hidden, and the light.
+    let mut at = |x: f64, y: f64, z: f64| {
+        let view = world.fluid_around(&camera(DVec3::new(x, y, z)));
+        let view = view.expect("in the sea");
+        let way = view.surface - y;
+        (view.surface, 1.0 - (-0.11 * way).exp(), f64::from(view.sky))
+    };
+    for (y, z) in [(51.5, 16.5), (51.1, 15.2), (50.3, 17.8), (52.7, 16.4)] {
+        let xs = (0..).map(|i| 1.0 + 0.03 * f64::from(i));
+        let mut before: Option<(f64, f64)> = None;
+        for x in xs.take_while(|x| *x < 60.0) {
+            let is_in = |at: i32| (f64::from(at) - 0.1..f64::from(at) + 1.1).contains(&x);
+            if y > 52.0 && single.iter().any(|(at, _)| is_in(*at)) {
+                before = None;
+                continue;
+            }
+            let (surface, hidden, light) = at(x, y, z);
+            if x < 33.0 {
+                assert_eq!(surface, 60.875, "at {x} {y} {z}");
+            }
+            if let Some((h, l)) = before {
+                let jump = f64::max((hidden - h).abs(), (light - l).abs());
+                assert!(
+                    jump < 0.03,
+                    "at {x} {y} {z}: {h} {l}, then {hidden} {light}"
+                );
+            }
+            before = Some((hidden, light));
+        }
+        // Far inside no light is left, and all fades away.
+        let (_, hidden, light) = at(59.0, y, z);
+        assert!(hidden > 0.9 && light == 0.0, "{hidden} {light}");
+    }
+}
+
+/// What is remembered of the water around the eye is as good as a fresh look, whatever changes and
+/// wherever: near and far, at the edges of what is looked at, and in the roof high above.
+#[test]
+fn what_is_known_of_the_water_around_the_eye_is_never_old() {
+    let content = &*CONTENT;
+    let [water, stone, glass] =
+        ["water", "stone", "glass"].map(|name| content.blocks.state(name).unwrap());
+    let columns: Vec<_> = square(1)
+        .map(|pos| {
+            let mut column = Column::empty(pos);
+            let origin = pos.section(0).origin();
+            for (x, y, z) in (0..32 * 32 * 72).map(|i| (i % 32, i / 1024, i / 32 % 32)) {
+                let state = if y > 70 { stone } else { water };
+                column.set(BlockPos::new(origin.x + x, y, origin.z + z), state);
+            }
+            Arc::new(column)
+        })
+        .collect();
+    let world_of = |columns: &mut dyn Iterator<Item = Arc<Column>>| {
+        let mut world = ClientWorld::new(Arc::clone(content), Arc::clone(&JOBS));
+        columns.for_each(|column| world.load(column));
+        world
+    };
+    // Changes are told by section. Of the ones to the east and north, only the last blocks that
+    // make a difference are within reach.
+    let camera = camera(DVec3::new(26.2, 14.2, 6.4));
+    let middle = BlockPos::containing(camera.position - 0.5);
+    let middle = [middle.x, middle.y, middle.z];
+    let mut random = 7_u32;
+    let mut next = |below: i32| {
+        random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (random >> 8) as i32 % below
+    };
+    let mut views = Vec::new();
+    // Many times from the start, as after some holes more of them change little.
+    for round in 0..40 {
+        let mut world = world_of(&mut columns.iter().cloned());
+        world.fluid_around(&camera);
+        for step in 0..16 {
+            // Close by, or at one of the edges, or in the roof.
+            let mut at = middle.map(|c| c - 8 + next(18));
+            let is_first = step == 0;
+            match if is_first { 0 } else { next(4) } {
+                0 => {
+                    // Straight ahead, as far as makes a difference.
+                    let axis = round % 3;
+                    at = middle;
+                    at[axis] += [-6, 7, -7, 8][round / 3 % 4];
+                }
+                1 => at[1] = 71,
+                _ => {}
+            }
+            // The eye stays in water.
+            if (0..3).all(|i| (0..2).contains(&(at[i] - middle[i]))) {
+                continue;
+            }
+            let pos = BlockPos::new(at[0], at[1], at[2]);
+            let state =
+                [BlockState::AIR, stone, glass, water][if is_first { 0 } else { next(4) as usize }];
+            if !is_first && next(4) == 0 {
+                let light = Light::new(next(16) as u8, 0);
+                world.set_light(pos.section(), Arc::new(LightSection::uniform(light)));
+            } else {
+                world.set_blocks(pos.section(), &[(pos.local(), state)]);
+            }
+            let mut now = square(1).map(|pos| Arc::clone(world.column(pos).unwrap()));
+            let mut fresh = world_of(&mut now);
+            let view = world.fluid_around(&camera);
+            assert!(view.is_some());
+            assert_eq!(
+                view,
+                fresh.fluid_around(&camera),
+                "round {round}, step {step}, {pos:?}"
+            );
+            views.extend(view);
+        }
+    }
+    views.dedup();
+    assert!(views.len() > 100, "only {} different views", views.len());
+}
+
+/// Further down than anybody looks for the surface, the sea is still open.
+#[test]
+fn the_deep_sea_has_no_roof() {
+    let content = &*CONTENT;
+    let water = content.blocks.state("water").unwrap();
+    let mut world = ClientWorld::new(Arc::clone(content), Arc::clone(&JOBS));
+    let mut column = Column::empty(ColumnPos::new(0, 0));
+    for (x, y, z) in (0..32 * 32 * 120).map(|i| (i % 32, i / 1024, i / 32 % 32)) {
+        column.set(BlockPos::new(x, y, z), water);
+    }
+    // Dark below 64, as light in water ends. What is left comes from the surface.
+    for (i, section) in column.light.iter_mut().enumerate() {
+        let is_deep = ColumnPos::new(0, 0).section(i).y < 2;
+        let light = if is_deep {
+            Light::DARK
+        } else {
+            Light::FULL_SKY
+        };
+        *section = Arc::new(LightSection::uniform(light));
+    }
+    world.load(Arc::new(column));
+    let mut before = f64::INFINITY;
+    for down in (1..1100).map(|i| f64::from(i) * 0.1) {
+        let eye = DVec3::new(16.3, 119.0 - down, 16.6);
+        let view = world.fluid_around(&camera(eye)).expect("in the sea");
+        assert!(view.surface - eye.y > down.min(60.0), "{down}: {view:?}");
+        // It gets darker with the depth, but not dark.
+        let light = f64::from(view.sky);
+        assert!(
+            light <= before + 0.01 && light > 0.2,
+            "{down}: {light} after {before}"
+        );
+        before = light;
+    }
+}
+
+/// The surface of the sea lies in the lowest layer of a section, and its colour comes from how deep
+/// it is, which the sections below decide. No light changes here that would hide a mistake.
+#[test]
+fn water_gets_its_new_depth_when_the_bottom_changes_in_the_section_below() {
+    let content = &*CONTENT;
+    let states = (0..content.blocks.len()).map(|i| BlockState(i as u16));
+    let mut fluids = states.filter(|s| content.blocks.props(*s).shape == Shape::Fluid);
+    let water = fluids.next().expect("in the base pack");
+    let mut world = ClientWorld::new(Arc::clone(content), Arc::clone(&JOBS));
+    let mut screen = Screen::default();
+    for pos in square(2) {
+        let mut column = Column::empty(pos);
+        let origin = pos.section(0).origin();
+        for (x, z) in (0..32).flat_map(|x| (0..32).map(move |z| (x, z))) {
+            for y in 40..=64 {
+                column.set(BlockPos::new(origin.x + x, y, origin.z + z), water);
+            }
+        }
+        world.load(Arc::new(column));
+    }
+    settle(&mut world, &camera(EYE), &mut screen);
+    let stone = solid(content);
+    // As far down as counts, and once at a corner where four columns meet.
+    for (at, state) in [
+        (BlockPos::new(9, 60, 9), stone),
+        (BlockPos::new(0, 55, 0), stone),
+        (BlockPos::new(20, 50, 31), stone),
+        (BlockPos::new(9, 60, 9), water),
+        (BlockPos::new(5, 52, 5), BlockState::AIR),
+    ] {
+        world.set_blocks(at.section(), &[(at.local(), state)]);
+        settle(&mut world, &camera(EYE), &mut screen);
+        check(&world, content, &screen);
+    }
+}
+
+/// A lake under the open sky, and one under a roof, both 20 deep with their top block at 60.
+#[test]
+fn the_fluid_around_the_eye_ends_at_its_surface_and_is_as_bright_as_there() {
+    let content = &*CONTENT;
+    let is_fluid = |state: &BlockState| content.blocks.props(*state).shape == Shape::Fluid;
+    let mut states = (0..content.blocks.len()).map(|i| BlockState(i as u16));
+    let water = states.find(is_fluid).expect("in the base pack");
+    let mut world = ClientWorld::new(Arc::clone(content), Arc::clone(&JOBS));
+    for (x, sky) in [(0, 15), (1, 0)] {
+        let mut column = Column::empty(ColumnPos::new(x, 0));
+        for (bx, bz) in (0..32).flat_map(|bx| (0..32).map(move |bz| (bx, bz))) {
+            for y in 41..=60 {
+                column.set(BlockPos::new(32 * x + bx, y, bz), water);
+            }
+        }
+        column.light = std::array::from_fn(|_| Arc::new(LightSection::uniform(Light::new(sky, 3))));
+        world.load(Arc::new(column));
+    }
+    let mut at = |x: f64, y: f64| world.fluid_around(&camera(DVec3::new(x, y, 16.0)));
+
+    let top = at(16.0, 60.5).expect("in the lake");
+    assert_eq!(top.surface, 60.875);
+    assert_eq!(top.tint, Tint::Water);
+    assert!((top.sky - 1.0).abs() < 1e-6 && (top.block - 0.2).abs() < 1e-6);
+    // The same surface from the bottom, and from so little above it that the picture dips in.
+    assert_eq!(at(16.0, 41.2).expect("in the lake").surface, 60.875);
+    assert_eq!(at(16.0, 60.9).expect("just above").surface, 60.875);
+    assert_eq!(at(16.0, 61.2), None);
+    assert_eq!(at(16.0, 40.5), None);
+    // Dark under the roof, and nothing where no world is known.
+    assert_eq!(at(48.0, 50.0).expect("in the other").sky, 0.0);
+    assert_eq!(at(-16.0, 50.0), None);
+}
+
 #[test]
 fn unloading_and_leaving_take_back_jobs() {
     let content = content();

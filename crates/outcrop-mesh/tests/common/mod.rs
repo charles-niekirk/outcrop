@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
 
-use outcrop_content::{BlockRegistry, Content};
+use outcrop_content::{BlockRegistry, Content, Shape};
 use outcrop_mesh::Neighbourhood;
 use outcrop_types::{BlockState, Direction, LocalPos, SECTION_VOLUME, SectionPos};
 use outcrop_world::{Light, LightSection, Section};
@@ -21,6 +21,15 @@ pub const POS: SectionPos = SectionPos::new(-3, 2, 7);
 pub fn base_content() -> Arc<Content> {
     let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/base");
     Content::load(&[pack]).expect("the base pack loads")
+}
+
+/// The blocks written in `pack`, a file of `data/blocks`.
+pub fn content_of(pack: &str) -> Arc<Content> {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let blocks = dir.path().join("data/blocks");
+    std::fs::create_dir_all(&blocks).expect("it can be written to");
+    std::fs::write(blocks.join("test.ron"), pack).expect("it can be written to");
+    Content::load(&[dir.path().to_path_buf()]).expect("the pack is valid")
 }
 
 /// Coordinates count from the corner of the lowest neighbour, 0 to 95.
@@ -260,6 +269,23 @@ pub fn caves(registry: &BlockRegistry, seed: u32) -> World {
     for (light, glow) in world.lights.iter_mut().zip(glow) {
         *light = Light::new(light.sky(), glow);
     }
+    world
+}
+
+/// The sea with steps, fences of plants and torches at the shore: every shape at once.
+pub fn harbour(registry: &BlockRegistry, seed: u32) -> World {
+    let mut world = sea(registry, seed);
+    let shapes: Vec<BlockState> = (0..registry.len())
+        .map(|i| BlockState(i as u16))
+        .filter(|&s| !matches!(registry.props(s).shape, Shape::Cube | Shape::None))
+        .collect();
+    for p in positions() {
+        let hash = hash(p, seed + 5);
+        if (56..64).contains(&p[1]) && hash.is_multiple_of(4) {
+            world.states[index(p)] = shapes[(hash >> 8) as usize % shapes.len()];
+        }
+    }
+    world.light(registry);
     world
 }
 

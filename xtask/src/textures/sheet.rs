@@ -1,8 +1,8 @@
 //! The contact sheet: every texture as painted and tiled 3×3 as the game would tint it, at eight
-//! times its size, then every block as a cube.
+//! times its size, then every whole block as a cube.
 
 use anyhow::{Context as _, Result};
-use outcrop_content::{Content, RenderLayer, StateProps, Tint};
+use outcrop_content::{Content, RenderLayer, Shape, StateProps, Tint};
 use outcrop_types::{BlockState, Direction};
 
 use super::canvas::{Canvas, Rgba, SIZE};
@@ -93,6 +93,8 @@ pub fn draw(content: &Content, textures: &[(&str, Canvas)]) -> Result<Image> {
         .map(|state| BlockState(state as u16))
         .filter(|&state| content.blocks.default_state(content.blocks.block_of(state)) == state)
         .map(|state| content.blocks.props(state))
+        // The other shapes show nothing here that the textures do not.
+        .filter(|props| matches!(props.shape, Shape::Cube | Shape::Fluid))
         .collect();
 
     let width = 2 * MARGIN + COLUMNS * CELL_WIDTH + (COLUMNS - 1) * MARGIN;

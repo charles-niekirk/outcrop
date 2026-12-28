@@ -2,9 +2,10 @@ use std::time::Duration;
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
+use outcrop_content::Tint;
 use smallvec::SmallVec;
 
-use crate::{Camera, SkyInput, pass::MAX_TIMED_PASSES, sky::Atmosphere};
+use crate::{Camera, SkyInput, pass::MAX_TIMED_PASSES, sky::Atmosphere, terrain::tint};
 
 /// Everything the renderer needs to know about one frame.
 #[derive(Clone, Copy, Debug)]
@@ -13,6 +14,8 @@ pub struct FrameInput<'a> {
     /// Fraction of the day as in `WorldTime::day_fraction`: 0.0 sunrise, 0.25 noon.
     pub time_of_day: f32,
     pub fog: Fog,
+    /// The fluid that the camera is in, or so close above that its near edge dips in.
+    pub fluid: Option<FluidView>,
     /// With a [`Sky`](crate::Sky) pass, what it shows. Fog then takes the colours of the sky,
     /// and [`Fog::colour`] is not used.
     pub sky: Option<SkyInput>,
@@ -27,6 +30,7 @@ impl FrameInput<'_> {
             camera,
             time_of_day: 0.25,
             fog: Fog::default(),
+            fluid: None,
             sky: None,
             overlay: None,
         }
@@ -55,6 +59,38 @@ impl Default for Fog {
         }
     }
 }
+
+/// A fluid seen from inside. All that is seen through it fades into its colour, up to its surface
+/// if that comes first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FluidView {
+    /// The height of its surface in the world, above or around the camera.
+    pub surface: f64,
+    /// The tint that it is drawn with.
+    pub tint: Tint,
+    /// The light at the camera, 0 to 1.
+    pub sky: f32,
+    pub block: f32,
+}
+
+/// How much of what is behind a block of fluid it hides: `1 - exp(-FLUID_DENSITY)`.
+pub(crate) const FLUID_DENSITY: f32 = 0.11;
+/// The colour of a deep fluid is that of its tint times this.
+pub(crate) const FLUID_DEEP: Vec3 = Vec3::new(0.35, 0.42, 0.45);
+
+impl FluidView {
+    /// The colour that everything fades into.
+    fn colour(&self, atmosphere: &Atmosphere) -> Vec3 {
+        // As `shaded` in `terrain.wgsl` has it.
+        let seen = |level: f32| level / (4.0 - 3.0 * level);
+        let from_sky = seen(self.sky * atmosphere.daylight) * atmosphere.sky_light;
+        let brightness = from_sky.max(Vec3::splat(seen(self.block).max(DARKEST)));
+        tint(self.tint) * FLUID_DEEP * brightness
+    }
+}
+
+/// As in `terrain.wgsl`.
+const DARKEST: f32 = 0.015;
 
 /// What to show in the developer overlay besides timings.
 #[derive(Clone, Copy, Debug)]
@@ -113,14 +149,18 @@ pub(crate) struct FrameUniform {
     sky_glow: [f32; 3],
     glow_strength: f32,
     sky_light: [f32; 3],
-    _pad0: u32,
+    fluid_density: f32,
+    fluid_colour: [f32; 3],
+    fluid_surface: f32,
     glow_towards: [f32; 2],
-    _pad1: [u32; 2],
+    near: f32,
+    _pad: u32,
 }
 
 impl FrameUniform {
     pub(crate) fn new(input: &FrameInput<'_>) -> Self {
         let block = input.camera.block();
+        let fluid = input.fluid;
         let atmosphere = Atmosphere::at(input.time_of_day);
         // Without a sky, one colour all over.
         let (horizon, zenith, glow_strength) = match input.sky {
@@ -144,7 +184,13 @@ impl FrameUniform {
             sky_glow: atmosphere.glow.to_array(),
             glow_strength,
             sky_light: atmosphere.sky_light.to_array(),
+            fluid_density: fluid.map_or(0.0, |_| FLUID_DENSITY),
+            fluid_colour: fluid
+                .map_or(Vec3::ZERO, |fluid| fluid.colour(&atmosphere))
+                .to_array(),
+            fluid_surface: fluid.map_or(0.0, |f| (f.surface - input.camera.position.y) as f32),
             glow_towards: atmosphere.glow_towards.to_array(),
+            near: Camera::NEAR,
             ..Zeroable::zeroed()
         }
     }
@@ -208,7 +254,11 @@ mod tests {
             sky_glow,
             glow_strength,
             sky_light,
+            fluid_density,
+            fluid_colour,
+            fluid_surface,
             glow_towards,
+            near,
         );
         assert_eq!(layout::wgsl(FRAME_WGSL, "Frame"), rust);
     }

@@ -6,10 +6,10 @@ use std::f32::consts::TAU;
 
 use common::{base_content, draw, lit_meshes, mesh_of, renderer, state, terrain};
 use glam::{DVec3, Vec3};
-use outcrop_content::{BlockRegistry, Content};
+use outcrop_content::{BlockRegistry, Content, Tint};
 use outcrop_mesh::SectionMesh;
 use outcrop_render::{
-    Camera, Fog, FrameInput, Gpu, Image, Offscreen, Renderer, Sky, SkyInput,
+    Camera, FluidView, Fog, FrameInput, Gpu, Image, Offscreen, Renderer, Sky, SkyInput,
     testing::{self, Tolerance},
 };
 use outcrop_types::{BlockPos, BlockState, SectionPos};
@@ -331,6 +331,41 @@ fn the_moon_has_eight_phases() {
         assert!(waning.1 * waxing.1 < 0.0, "{phases:?}");
     }
     assert_eq!(lit(8), full);
+}
+
+/// Water would bend what is above it out of its place, so an eye in it sees no sun, moon or stars,
+/// with or without a surface in front of them.
+#[test]
+fn an_eye_under_water_sees_no_moon() {
+    let Some(gpu) = testing::gpu() else { return };
+    let content = base_content();
+    let mut scene = Scene::new(gpu, &content, &[]);
+    let towards = -sun(MIDNIGHT);
+    let camera = camera(
+        DVec3::ZERO,
+        towards.x.atan2(-towards.z).to_degrees(),
+        towards.y.asin().to_degrees(),
+        12.0,
+    );
+    // Full and new: what differs between them is the moon.
+    let mut moon = |fluid| {
+        let [full, new] = [0, 4].map(|day| {
+            scene.draw(&FrameInput {
+                fluid,
+                ..frame(camera, MIDNIGHT, day)
+            })
+        });
+        testing::differing_pixels(&full, &new, 0)
+    };
+    // Close below the surface, where the water itself hides next to nothing.
+    let fluid = FluidView {
+        surface: 0.2,
+        tint: Tint::Water,
+        sky: 1.0,
+        block: 0.0,
+    };
+    assert!(moon(None) > 0.01);
+    assert_eq!(moon(Some(fluid)), 0.0);
 }
 
 /// The stars turn with the sun: looking along the axis, a quarter of a day turns the picture of

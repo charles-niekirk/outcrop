@@ -1,8 +1,8 @@
 //! Blocks of a pack, seen as boxes.
 
 use glam::DVec3;
-use outcrop_content::Content;
-use outcrop_physics::{Aabb, Body, CollisionWorld, Voxels, collides};
+use outcrop_content::{Content, Shape};
+use outcrop_physics::{Aabb, Body, CollisionWorld, Voxels, boxes_of, collides};
 use outcrop_types::{BlockPos, BlockState, MAX_Y, MIN_Y};
 
 const PACK: &str = r#"{
@@ -64,4 +64,33 @@ fn shapes_become_boxes() {
         &world,
         &above_slab.translated(DVec3::NEG_Y * 0.01)
     ));
+}
+
+/// What is drawn is what is bumped into, in every state.
+#[test]
+fn boxes_fill_the_eighths_that_are_drawn() {
+    let dir = tempfile::tempdir().unwrap();
+    let blocks = dir.path().join("data/blocks");
+    std::fs::create_dir_all(&blocks).unwrap();
+    let pack = r#"{
+        "slab": (shape: Slab, properties: [Half]),
+        "stairs": (shape: Stairs, properties: [Facing, Half]),
+    }"#;
+    std::fs::write(blocks.join("test.ron"), pack).unwrap();
+    let content = Content::load(&[dir.path().to_path_buf()]).unwrap();
+    let states: Vec<_> = (0..content.blocks.len())
+        .map(|i| content.blocks.props(BlockState(i as u16)))
+        .filter(|props| matches!(props.shape, Shape::Slab | Shape::Stairs))
+        .collect();
+    assert_eq!(states.len(), 2 + 8);
+    for props in states {
+        for i in 0..8 {
+            let at = DVec3::new(f64::from(i & 1), f64::from(i >> 2), f64::from(i >> 1 & 1));
+            let middle = at * 0.5 + 0.25;
+            let inside =
+                |part: &&Aabb| middle.cmpgt(part.min).all() && middle.cmplt(part.max).all();
+            let filled = boxes_of(props).iter().filter(inside).count();
+            assert_eq!(filled > 0, props.octants() >> i & 1 == 1, "{props:?}, {i}");
+        }
+    }
 }

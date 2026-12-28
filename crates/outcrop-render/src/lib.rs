@@ -29,10 +29,11 @@ mod terrain;
 mod test_pattern;
 pub mod testing;
 mod timing;
+mod translucent;
 
 pub use boxes::{DebugBox, DebugBoxes};
 pub use camera::{Camera, Frustum};
-pub use frame::{Fog, FrameInput, FrameStats, OverlayInput, PassStats};
+pub use frame::{FluidView, Fog, FrameInput, FrameStats, OverlayInput, PassStats};
 pub use gpu::{Gpu, GpuError};
 pub use image::{Image, ImageError};
 pub use offscreen::Offscreen;
@@ -43,5 +44,6 @@ pub use sky::{Sky, SkyInput};
 pub use surface::WindowSurface;
 pub use terrain::{CullingView, SectionGraph, Terrain, TerrainStats};
 pub use test_pattern::TestPattern;
+pub use translucent::{Translucent, TranslucentStats};
 // Callers name wgpu types through the renderer, so only one version is ever in play.
 pub use wgpu;

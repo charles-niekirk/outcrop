@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use glam::DVec3;
-use outcrop_content::{Content, Shape};
+use outcrop_content::{BlockRegistry, Content, Shape};
 use outcrop_jobs::{JobId, JobPool};
-use outcrop_mesh::{FaceLinks, Neighbourhood, connectivity};
-use outcrop_render::Camera;
+use outcrop_mesh::{FLUID_REACH, FaceLinks, Neighbourhood, connectivity, fluid_surface};
+use outcrop_render::{Camera, FluidView};
 use outcrop_types::{
     BlockPos, BlockState, ColumnPos, Direction, LocalPos, MAX_Y, MIN_Y, SECTION_SIZE,
     SECTIONS_PER_COLUMN, SectionPos,
@@ -15,11 +15,15 @@ use outcrop_world::{Column, Light, LightSection};
 use rustc_hash::FxHashMap;
 
 use crate::MeshSink;
+use crate::fluid::{Blocks, Openings};
 use crate::meshing::{Answer, Mesher};
 
 /// How much further away a section seems that the camera does not see, as a factor of the squared
 /// distance. Those next to the player still come before those on the horizon.
 const OUT_OF_VIEW: i64 = 4;
+
+/// How soon the light in open water gets weaker, per block below the surface.
+const SKY_LOST: f64 = 0.03;
 
 /// The columns that the server sent, and their meshes on the way to the screen.
 ///
@@ -39,6 +43,7 @@ pub struct ClientWorld {
     /// Reused by [`Self::finish_meshes`].
     answers: Vec<Answer>,
     failed: usize,
+    openings: Openings,
     meshed: u64,
 }
 
@@ -110,6 +115,7 @@ impl ClientWorld {
             edited: Vec::new(),
             answers: Vec::new(),
             failed: 0,
+            openings: Openings::default(),
             meshed: 0,
         }
     }
@@ -157,11 +163,9 @@ impl ClientWorld {
     /// which the drawn world has holes: below the world, or where it is not drawn yet. See
     /// [`Terrain::set_eye_in_rock`](outcrop_render::Terrain::set_eye_in_rock).
     pub fn eye_in_rock(&self, camera: &Camera) -> bool {
-        // The near plane reaches this far from the eye. A block that pokes through it would let
-        // the eye see into rock, so it counts as one the eye is in.
-        let tan = f64::from(camera.fov_y / 2.0).tan();
-        let aspect = f64::from(camera.aspect);
-        let reach = f64::from(Camera::NEAR) * (1.0 + tan * tan * (1.0 + aspect * aspect)).sqrt();
+        // A block that pokes through the near plane would let the eye see into rock, so it counts
+        // as one the eye is in.
+        let reach = near_reach(camera);
         let [low, high] = [-reach, reach].map(|by| BlockPos::containing(camera.position + by));
         (low.y..=high.y).any(|y| {
             (low.z..=high.z).any(|z| {
@@ -180,9 +184,63 @@ impl ClientWorld {
         })
     }
 
+    /// The fluid that the camera is in, or so close above that its near edge dips in.
+    pub fn fluid_around(&mut self, camera: &Camera) -> Option<FluidView> {
+        let eye = camera.position;
+        let blocks = &self.content.blocks;
+        let surface = fluid_surface(blocks, eye, near_reach(camera), |pos| self.block(pos))?;
+        // Light is that of the middle of a block, and changes evenly in between.
+        let first = eye - 0.5;
+        let corner = BlockPos::containing(first);
+        let part = first - first.floor();
+        let (mut sky, mut block, mut total) = (0.0, 0.0, 0.0);
+        for i in 0..8 {
+            let [x, y, z] = [i & 1, i >> 1 & 1, i >> 2];
+            let pos = BlockPos::new(corner.x + x, corner.y + y, corner.z + z);
+            let known = self.column(pos.column()).filter(|column| {
+                (MIN_Y..MAX_Y).contains(&pos.y) && !blocks.props(column.get(pos)).occludes
+            });
+            // Rock is dark inside, but does not darken what is in front of it.
+            let Some(light) = known.map(|column| column.light(pos)) else {
+                continue;
+            };
+            let share = |i: i32, part: f64| if i == 1 { part } else { 1.0 - part };
+            let weight = share(x, part.x) * share(y, part.y) * share(z, part.z);
+            sky += weight * f64::from(light.sky());
+            block += weight * f64::from(light.block());
+            total += weight;
+        }
+        let level = |sum: f64| if total > 0.0 { sum / total / 15.0 } else { 0.0 };
+        // Light for blocks ends 15 of them below the surface. The fluid itself still glows with
+        // what comes in from above, or the open sea would be black.
+        let kind = blocks.props(surface.state).block;
+        let mut openings = std::mem::take(&mut self.openings);
+        let opening = openings.around(blocks, self, kind, (corner, part.to_array()));
+        self.openings = openings;
+        // The surface over the eye, or under a roof that of the nearest place without one.
+        let (mut height, mut lift) = (surface.height, 0.0);
+        if let Some(opening) = opening.filter(|_| !surface.open && eye.y < surface.height) {
+            let middle = |top: BlockPos| top.min_corner() + DVec3::new(0.5, 0.0, 0.5);
+            let get = |pos| self.block(pos);
+            let there = opening.top.map(middle);
+            let there = there.and_then(|top| fluid_surface(blocks, top, 0.0, get));
+            height = there.map_or(eye.y, |there| there.height);
+            lift = opening.lift();
+        }
+        let down = (height - eye.y).max(0.0);
+        let above = opening.map_or(0.0, |opening| opening.light);
+        Some(FluidView {
+            surface: height + lift,
+            tint: blocks.props(surface.state).tint,
+            sky: level(sky).max(above / (1.0 + SKY_LOST * down)) as f32,
+            block: level(block) as f32,
+        })
+    }
+
     /// Takes in a column, also in place of an older one.
     pub fn load(&mut self, column: Arc<Column>) {
         let pos = column.pos;
+        self.changed(pos.section(0), pos.section(SECTIONS_PER_COLUMN - 1));
         let sections = |pos: ColumnPos| (0..SECTIONS_PER_COLUMN).map(move |i| pos.section(i));
         if let Some(slot) = self.columns.get_mut(&pos) {
             slot.column = column;
@@ -223,6 +281,7 @@ impl ClientWorld {
         let Some(slot) = self.columns.remove(&pos) else {
             return;
         };
+        self.changed(pos.section(0), pos.section(SECTIONS_PER_COLUMN - 1));
         for (i, section) in slot.sections.into_iter().enumerate() {
             if let MeshState::Meshing { job, .. } = section.mesh {
                 self.mesher.cancel(job);
@@ -249,11 +308,14 @@ impl ClientWorld {
             let pos = section.block(local);
             // The server also says what the client knows already, such as its own edits.
             if slot.column.get(pos) != state {
-                Arc::make_mut(&mut slot.column).set(pos, state);
-                touched |= seen_from(local);
+                let old = Arc::make_mut(&mut slot.column).set(pos, state);
+                touched |= seen_from(&self.content.blocks, local, [old, state]);
             }
         }
-        self.touch(section, touched);
+        if touched != 0 {
+            self.changed(section, section);
+            self.touch(section, touched);
+        }
     }
 
     /// Changes one block and its light together. If `edited`, the player did it and wants to see
@@ -274,11 +336,12 @@ impl ClientWorld {
             return;
         }
         let column = Arc::make_mut(&mut slot.column);
-        column.set(pos, state);
+        let old = column.set(pos, state);
         if column.light[i].get(pos.local()) != light {
             Arc::make_mut(&mut column.light[i]).set(pos.local(), light);
         }
-        let touched = seen_from(pos.local());
+        let touched = seen_from(&self.content.blocks, pos.local(), [old, state]);
+        self.openings.changed(pos, pos);
         self.touch(section, touched);
         if edited {
             for near in around(section, touched) {
@@ -299,9 +362,19 @@ impl ClientWorld {
         let slot = self.columns.get_mut(&section.column());
         if let (Some(slot), Some(i)) = (slot, section.index_in_column()) {
             Arc::make_mut(&mut slot.column).light[i] = light;
+            self.changed(section, section);
             // Faces take their light from the voxels in front of them, also across borders.
             self.touch(section, (1 << 27) - 1);
         }
+    }
+
+    /// Blocks or light are not what they were between two sections, both included.
+    fn changed(&mut self, low: SectionPos, high: SectionPos) {
+        let last = |pos: SectionPos| {
+            let (low, most) = (pos.origin(), SECTION_SIZE - 1);
+            BlockPos::new(low.x + most, low.y + most, low.z + most)
+        };
+        self.openings.changed(low.origin(), last(high));
     }
 
     /// Marks those of the sections around `middle` whose bit is set.
@@ -495,16 +568,39 @@ impl Drop for ClientWorld {
     }
 }
 
-/// Which of the 27 sections around a voxel's have faces that depend on it: a bit for each, in `y`,
-/// `z`, `x` order.
-fn seen_from(local: LocalPos) -> u32 {
+impl Blocks for ClientWorld {
+    fn block(&self, pos: BlockPos) -> Option<BlockState> {
+        self.block(pos)
+    }
+
+    fn sky_light(&self, pos: BlockPos) -> u8 {
+        self.column(pos.column())
+            .map_or(0, |column| column.light(pos).sky())
+    }
+}
+
+/// How far the corners of the near plane are from the eye.
+fn near_reach(camera: &Camera) -> f64 {
+    let tan = f64::from(camera.fov_y / 2.0).tan();
+    let aspect = f64::from(camera.aspect);
+    f64::from(Camera::NEAR) * (1.0 + tan * tan * (1.0 + aspect * aspect)).sqrt()
+}
+
+/// Which of the 27 sections around a voxel's have faces that depend on it, when it changes from one
+/// of `states` to the other: a bit for each, in `y`, `z`, `x` order.
+fn seen_from(blocks: &BlockRegistry, local: LocalPos, states: [BlockState; 2]) -> u32 {
     let reach = |at: u32| {
         [
             -i32::from(at == 0),
             i32::from(at == SECTION_SIZE as u32 - 1),
         ]
     };
-    let [x, y, z] = [local.x(), local.y(), local.z()].map(reach);
+    let [x, mut y, z] = [local.x(), local.y(), local.z()].map(reach);
+    // The surface of a fluid shows how deep it is, so it sees further down than the rest.
+    let is_fluid = |state| blocks.props(state).shape == Shape::Fluid;
+    if local.y() + FLUID_REACH >= SECTION_SIZE as u32 && states.into_iter().any(is_fluid) {
+        y[1] = 1;
+    }
     let mut seen = 0;
     for dy in y[0]..=y[1] {
         for dz in z[0]..=z[1] {

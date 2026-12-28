@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use outcrop_types::{MIN_SECTION_Y, SECTIONS_PER_COLUMN, SectionPos};
+use outcrop_types::{BlockState, MIN_SECTION_Y, SECTIONS_PER_COLUMN, SectionPos};
 use outcrop_world::{LightSection, Section};
 
 /// A snapshot of a section and the 26 around it: all that its mesh depends on.
@@ -50,6 +50,14 @@ impl Neighbourhood {
             None if self.pos.y + dy >= MIN_SECTION_Y + SECTIONS_PER_COLUMN as i32 => Place::Sky,
             None => Place::Solid,
         }
+    }
+
+    /// Whether some block here may be one that `test` accepts. Cheap, and right when it says no.
+    pub(crate) fn may_contain(&self, test: impl Fn(BlockState) -> bool) -> bool {
+        let known = self.sections.iter().flatten();
+        known
+            .into_iter()
+            .any(|(section, _)| section.may_contain(&test))
     }
 
     /// The places around the middle one.

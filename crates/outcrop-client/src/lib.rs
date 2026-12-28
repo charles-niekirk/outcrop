@@ -8,6 +8,7 @@
 mod client;
 mod clock;
 mod edit;
+mod fluid;
 mod fly;
 mod input;
 mod meshing;

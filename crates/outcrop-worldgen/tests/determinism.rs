@@ -21,14 +21,24 @@ fn content() -> Arc<Content> {
     Content::load(&[pack]).expect("the base pack loads")
 }
 
-/// Hashes blocks by name, so that adding a block to the packs changes nothing here.
+/// Hashes blocks by name, so that adding a block to the packs changes nothing here. Nor does a new
+/// property of a block that is there: its default state goes by the name alone.
 struct Hasher {
     names: Vec<u32>,
 }
 
 impl Hasher {
     fn new(content: &Content) -> Self {
-        let name = |i| content.blocks.name(BlockState(i as u16));
+        let name = |i| {
+            let state = BlockState(i as u16);
+            let full = content.blocks.name(state);
+            let (block, _) = full.split_once('[').unwrap_or((&full, ""));
+            if content.blocks.state(block) == Some(state) {
+                block.to_owned()
+            } else {
+                full.to_string()
+            }
+        };
         Self {
             names: (0..content.blocks.len())
                 .map(|i| xxh3_64(name(i).as_bytes()) as u32)

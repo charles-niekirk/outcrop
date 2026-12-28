@@ -20,8 +20,16 @@ struct Frame {
     glow_strength: f32,
     // The colour of sky light on surfaces.
     sky_light: vec3<f32>,
+    // How quickly the fluid that the eye is in hides things, per block. 0 if it is in none.
+    fluid_density: f32,
+    // Of that fluid, as bright as it is there.
+    fluid_colour: vec3<f32>,
+    // The height of its surface above the eye.
+    fluid_surface: f32,
     // The sun's direction over the ground, x and z.
     glow_towards: vec2<f32>,
+    // How far away the picture begins.
+    near: f32,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -56,11 +64,35 @@ fn fog_amount(relative_position: vec3<f32>) -> f32 {
     return clamp(depth / max(frame.fog_end - frame.fog_start, 0.001), 0.0, 1.0);
 }
 
-// Fades into the sky behind, so that terrain that is all fog cannot be told from it.
+// Whether the eye looks at a point through the fluid that it is in. The picture begins on the near
+// plane, and so does the surface of the fluid that is drawn. While that crosses the plane, one part
+// of the picture is below it and the other above.
+fn is_through_fluid(relative_position: vec3<f32>) -> bool {
+    let depth = (frame.view_projection * vec4<f32>(relative_position, 1.0)).w;
+    let first = relative_position.y * (frame.near / max(depth, frame.near));
+    return frame.fluid_density > 0.0 && first <= frame.fluid_surface;
+}
+
+// How much the fluid that the eye is in hides of a point, 0 to 1.
+fn fluid_fog(relative_position: vec3<f32>) -> f32 {
+    if !is_through_fluid(relative_position) {
+        return 0.0;
+    }
+    // Up to the surface, where that comes first.
+    var share = 1.0;
+    if relative_position.y > max(frame.fluid_surface, 0.0) {
+        share = max(frame.fluid_surface, 0.0) / relative_position.y;
+    }
+    return 1.0 - exp(-frame.fluid_density * share * length(relative_position));
+}
+
+// A colour as it is seen at a distance. In air it fades into the sky behind, so that terrain that is
+// all fog cannot be told from it, and on the way through a fluid into the colour of that.
 fn apply_fog(colour: vec3<f32>, relative_position: vec3<f32>) -> vec3<f32> {
     let amount = fog_amount(relative_position);
-    if amount <= 0.0 {
-        return colour;
+    var seen = colour;
+    if amount > 0.0 {
+        seen = mix(colour, sky_colour(relative_position), amount);
     }
-    return mix(colour, sky_colour(relative_position), amount);
+    return mix(seen, frame.fluid_colour, fluid_fog(relative_position));
 }

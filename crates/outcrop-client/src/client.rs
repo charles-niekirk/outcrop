@@ -13,7 +13,7 @@ use outcrop_types::{BlockPos, Error, GameMode, Result, WorldTime};
 use outcrop_world::RayHit;
 
 use crate::clock::Clock;
-use crate::edit::{Edit, Edits, Tool, look_at};
+use crate::edit::{Aim, Edit, Edits, Tool, look_at};
 use crate::{ActionState, ClientWorld, Hand, MeshSink, Player, ViewDistance};
 
 /// The player, the world around them, and the connection to the server that both come from.
@@ -208,6 +208,11 @@ impl Client {
 
     /// The block that the player looks at, if it is within reach, and the side of it.
     pub fn target(&self) -> Option<RayHit> {
+        let (eye, forward) = (self.player.eye(), self.forward());
+        look_at(&self.world, &self.content.blocks, eye, forward)
+    }
+
+    fn forward(&self) -> DVec3 {
         let Player { yaw, pitch, .. } = self.player;
         // Only its direction matters here.
         let camera = Camera {
@@ -217,8 +222,7 @@ impl Client {
             fov_y: 1.0,
             aspect: 1.0,
         };
-        let forward = camera.forward().as_dvec3();
-        look_at(&self.world, &self.content.blocks, camera.position, forward)
+        camera.forward().as_dvec3()
     }
 
     /// Breaks and places blocks as the actions say, and shows the result at once. Call in every
@@ -260,7 +264,8 @@ impl Client {
             Tool::Break => Edit::breaking(&self.world, blocks, &hit),
             Tool::Place => {
                 let body = self.player.bounds();
-                Edit::placing(&self.world, blocks, &hit, self.hand.state()?, &body)
+                let aim = Aim::new(self.player.eye(), self.forward(), self.player.yaw, &hit);
+                Edit::placing(&self.world, blocks, &hit, self.hand.state()?, &aim, &body)
             }
         }
     }

@@ -12,4 +12,18 @@
         hardness: 0.3,
         material: Leaves,
     ),
+    "grass_tuft": (
+        shape: Cross,
+        render: Cutout,
+        tint: Grass,
+        replaceable: true,
+        hardness: 0.0,
+        material: Leaves,
+    ),
+    "emberbell": (
+        shape: Cross,
+        render: Cutout,
+        hardness: 0.0,
+        material: Leaves,
+    ),
 }

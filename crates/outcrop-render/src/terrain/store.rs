@@ -1,13 +1,17 @@
 use std::collections::{VecDeque, hash_map::Entry};
 
-use outcrop_mesh::{FaceLinks, Quad, SectionMesh};
+use outcrop_mesh::{FaceLinks, ModelQuad, Quad, SectionMesh, model_layout};
 use outcrop_types::SectionPos;
 use rustc_hash::FxHashMap;
 
 use super::{cull::ORDER, ranges::Ranges};
 
-/// Opaque, cutout, translucent.
-pub(super) const LAYERS: usize = 3;
+/// Of block faces: opaque, cutout.
+pub(super) const LAYERS: usize = 2;
+
+/// Places that a [`ModelQuad`] takes. A section takes a multiple of it, so that all of them start
+/// at one.
+const MODEL: u32 = model_layout::QUADS as u32;
 
 /// Freed places are used again after this many frames, by when the GPU no longer reads them.
 const FRAMES_IN_FLIGHT: u64 = 3;
@@ -68,12 +72,47 @@ pub(super) struct Placed {
     pub slot: u32,
     /// In the page.
     pub first: u32,
+    pub parts: Parts,
+}
+
+/// What a section's quads are: block faces first, and then, from the next multiple of [`MODEL`],
+/// its [`ModelQuad`]s, those that are blended last.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Parts {
     pub ends: Ends,
+    pub models: u32,
+    pub blended: u32,
+}
+
+impl Parts {
+    fn faces(&self) -> u32 {
+        self.ends[LAYERS - 1][ORDER.len() - 1]
+    }
+
+    /// Where the models begin, counted in models from the section's first quad.
+    fn first_model(&self) -> u32 {
+        self.faces().div_ceil(MODEL)
+    }
+
+    /// Places taken, in [`Quad`]s.
+    fn size(&self) -> u32 {
+        (self.first_model() + self.models + self.blended) * MODEL
+    }
+
+    fn quads(&self) -> u32 {
+        self.faces() + self.models + self.blended
+    }
 }
 
 impl Placed {
-    fn count(&self) -> u32 {
-        self.ends[LAYERS - 1][ORDER.len() - 1]
+    /// Of the solid models, counted in models from the start of the page.
+    pub fn first_model(&self) -> u32 {
+        self.first / MODEL + self.parts.first_model()
+    }
+
+    /// Of the blended ones.
+    pub fn first_blended(&self) -> u32 {
+        self.first_model() + self.parts.models
     }
 }
 
@@ -81,7 +120,7 @@ impl Placed {
 struct Waiting {
     ticket: u64,
     quads: Vec<Quad>,
-    ends: Ends,
+    parts: Parts,
     links: FaceLinks,
 }
 
@@ -135,6 +174,8 @@ pub(super) struct Transfer<'a> {
     pub page_quads: u32,
     pub first: u32,
     pub quads: &'a [Quad],
+    /// Those of them that are blended.
+    pub blended: &'a [ModelQuad],
     /// Of the mesh that these quads are, to take effect together with them.
     pub links: FaceLinks,
 }
@@ -201,24 +242,43 @@ impl Store {
                 (ticket, Vec::new())
             }
         };
-        let layers = [&mesh.opaque, &mesh.cutout, &mesh.translucent];
-        let count = layers.into_iter().flatten().map(Vec::len).sum();
+        let layers = [&mesh.opaque, &mesh.cutout];
+        // Glass and the like are sorted together with water, so they take its format.
+        let glass = || mesh.translucent.iter().flatten();
+        let mut parts = Parts {
+            models: mesh.models.len() as u32,
+            blended: (glass().count() + mesh.blended.len()) as u32,
+            ..Parts::default()
+        };
+        parts.ends[LAYERS - 1][ORDER.len() - 1] =
+            layers.into_iter().flatten().map(Vec::len).sum::<usize>() as u32;
+        let count = parts.size() as usize;
         if quads.capacity() < count {
             self.recycle(quads);
             quads = self.buffer(count);
         }
         quads.clear();
-        let mut ends = Ends::default();
-        for (layer, ends) in layers.into_iter().zip(&mut ends) {
+        for (layer, ends) in layers.into_iter().zip(&mut parts.ends) {
             for (direction, end) in ORDER.into_iter().zip(ends) {
                 quads.extend_from_slice(&layer[direction.index()]);
                 *end = quads.len() as u32;
             }
         }
+        if parts.models + parts.blended > 0 {
+            // Drawn by nothing.
+            quads.resize((parts.first_model() * MODEL) as usize, Quad([0; 3]));
+        }
+        quads.extend_from_slice(bytemuck::cast_slice(&mesh.models));
+        for &quad in glass() {
+            // Only bits that are no quad have no such form, and those show nothing.
+            let quad = ModelQuad::from_quad(quad).unwrap_or(ModelQuad([0; model_layout::WORDS]));
+            quads.extend_from_slice(bytemuck::cast_slice(&quad.0));
+        }
+        quads.extend_from_slice(bytemuck::cast_slice(&mesh.blended));
         let waiting = Waiting {
             ticket,
             quads,
-            ends,
+            parts,
             links: mesh.links,
         };
         self.waiting.insert(pos, waiting);
@@ -231,13 +291,12 @@ impl Store {
         }
     }
 
-    pub fn remove(&mut self, pos: SectionPos) {
+    /// Returns the place in the buffer of origins that the section had.
+    pub fn remove(&mut self, pos: SectionPos) -> Option<u32> {
         if let Some(waiting) = self.waiting.remove(&pos) {
             self.recycle(waiting.quads);
         }
-        let Some(index) = self.index.remove(&pos) else {
-            return;
-        };
+        let index = self.index.remove(&pos)?;
         self.positions.swap_remove(index as usize);
         let placed = self.placed.swap_remove(index as usize);
         if let Some(moved) = self.positions.get(index as usize) {
@@ -246,6 +305,7 @@ impl Store {
         self.retire_quads(&placed);
         self.retired
             .push_back((self.frame, Retired::Slot(placed.slot)));
+        Some(placed.slot)
     }
 
     /// Starts a frame, which makes places free that were given up long enough ago.
@@ -278,7 +338,10 @@ impl Store {
             }
             // Its entry in the queue goes with the next look at the front.
             let Some(Waiting {
-                quads, ends, links, ..
+                quads,
+                parts,
+                links,
+                ..
             }) = self.waiting.remove(&pos)
             else {
                 break;
@@ -286,12 +349,12 @@ impl Store {
             self.changes_in_a_row = if new { 0 } else { self.changes_in_a_row + 1 };
             bytes += size;
 
-            let (page, first) = self.place(quads.len() as u32);
+            let (page, first) = self.place(parts.size());
             let mut placed = Placed {
                 page,
                 slot: 0,
                 first,
-                ends,
+                parts,
             };
             match self.index.entry(pos) {
                 Entry::Occupied(entry) => {
@@ -310,7 +373,8 @@ impl Store {
                     self.placed.push(placed);
                 }
             }
-            self.quads += quads.len() as u64;
+            self.quads += u64::from(parts.quads());
+            let blended = quads.len() - (parts.blended * MODEL) as usize;
             write(Transfer {
                 pos,
                 slot: placed.slot,
@@ -318,6 +382,7 @@ impl Store {
                 page_quads: self.pages[page as usize].len(),
                 first,
                 quads: &quads,
+                blended: bytemuck::cast_slice(&quads[blended..]),
                 links,
             });
             self.recycle(quads);
@@ -358,8 +423,8 @@ impl Store {
     }
 
     fn retire_quads(&mut self, placed: &Placed) {
-        let count = placed.count();
-        self.quads -= u64::from(count);
+        let count = placed.parts.size();
+        self.quads -= u64::from(placed.parts.quads());
         let quads = Retired::Quads {
             page: placed.page,
             first: placed.first,
@@ -405,27 +470,47 @@ mod tests {
 
     use super::*;
 
-    /// A mesh whose quads all say `mark`, with `count` in every third direction.
+    /// A mesh whose quads all say `mark`, with `count` in every third direction. Every other one
+    /// has some models, too.
     fn mesh(mark: u32, count: usize) -> SectionMesh {
         let mut mesh = SectionMesh::default();
+        let model = |k: usize| ModelQuad([mark + k as u32; model_layout::WORDS]);
+        let has_models = mark.is_multiple_of(2);
+        if has_models {
+            mesh.models.extend((0..count / 2).map(model));
+            mesh.blended.extend((0..count / 3).map(model));
+        }
         for (i, quads) in [&mut mesh.opaque, &mut mesh.cutout, &mut mesh.translucent]
             .into_iter()
             .flatten()
             .enumerate()
         {
-            if i % 3 == 0 {
+            if i % 3 == 0 && (i < 12 || has_models) {
                 quads.extend((0..count).map(|k| Quad([mark, i as u32, k as u32])));
             }
         }
         mesh
     }
 
+    /// What the section should be in the buffer.
     fn flat(mesh: &SectionMesh) -> Vec<Quad> {
-        [&mesh.opaque, &mesh.cutout, &mesh.translucent]
+        let mut quads: Vec<_> = [&mesh.opaque, &mesh.cutout]
             .into_iter()
             .flat_map(|layer| ORDER.map(|direction| layer[direction.index()].clone()))
             .flatten()
-            .collect()
+            .collect();
+        let has_models = !(mesh.models.is_empty() && mesh.blended.is_empty())
+            || mesh.translucent.iter().any(|quads| !quads.is_empty());
+        while has_models && quads.len() % 3 != 0 {
+            quads.push(Quad([0; 3]));
+        }
+        let glass = mesh.translucent.iter().flatten();
+        let glass = glass.map(|quad| ModelQuad::from_quad(*quad).unwrap());
+        let models = mesh.models.iter().copied().chain(glass);
+        for ModelQuad(words) in models.chain(mesh.blended.iter().copied()) {
+            quads.extend(words.as_chunks::<3>().0.iter().map(|words| Quad(*words)));
+        }
+        quads
     }
 
     /// The GPU's buffers, and a check that nothing is written where a recent frame reads.
@@ -453,7 +538,15 @@ mod tests {
             let sections = store.positions.iter().zip(&store.placed);
             let shown = sections.map(|(pos, placed)| {
                 assert_eq!(self.origins[&placed.slot], *pos);
-                let places = (placed.first..placed.first + placed.count()).map(|at| {
+                assert_eq!(placed.first % MODEL, 0);
+                let parts = &placed.parts;
+                let has_models = parts.models + parts.blended > 0;
+                let drawn = if has_models {
+                    parts.size()
+                } else {
+                    parts.faces()
+                };
+                let places = (placed.first..placed.first + drawn).map(|at| {
                     assert!(read.insert((placed.page, at)), "two sections in one place");
                     self.quads[&(placed.page, at)]
                 });
@@ -523,13 +616,15 @@ mod tests {
                         let mut sizes = vec![];
                         let bytes = store.transfer(budget, |transfer| {
                             sizes.push(transfer.quads.len() as u64 * 12);
+                            let blended: &[Quad] = bytemuck::cast_slice(transfer.blended);
+                            assert!(transfer.quads.ends_with(blended));
                             buffers.write(&transfer);
                         });
                         prop_assert_eq!(bytes, sizes.iter().sum::<u64>());
                         prop_assert!(bytes <= budget || sizes.len() == 1);
                         let shown = buffers.draw(&store);
-                        let total: usize = shown.values().map(Vec::len).sum();
-                        prop_assert_eq!(store.quads(), total as u64);
+                        let total: u32 = store.placed.iter().map(|p| p.parts.quads()).sum();
+                        prop_assert_eq!(store.quads(), u64::from(total));
                         for (pos, quads) in &shown {
                             let known = versions.get_mut(pos).expect("removed, but still drawn");
                             let at = known.iter().position(|v| v == quads);
@@ -561,7 +656,7 @@ mod tests {
             }
             prop_assert_eq!(store.quads(), 0);
             prop_assert_eq!(store.free_slots.len() as u32, store.next_slot);
-            let sizes: Vec<_> = store.pages.iter_mut().map(|page| page.allocate(40)).collect();
+            let sizes: Vec<_> = store.pages.iter_mut().map(|page| page.allocate(page.len())).collect();
             prop_assert!(sizes.iter().all(|start| *start == Some(0)));
         }
     }

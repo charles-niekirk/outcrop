@@ -149,6 +149,10 @@ fn sun(behind: vec3<f32>, turned: vec3<f32>, above: f32) -> vec3<f32> {
 fn fs_main(in: Varyings) -> @location(0) vec4<f32> {
     let direction = normalize(sky.forward + in.place.x * sky.right + in.place.y * sky.up);
     var colour = sky_colour(direction);
+    // Not even through the surface: that would show them where they are not.
+    if is_through_fluid(direction) {
+        return vec4<f32>(colour, 1.0);
+    }
     let turned = vec3<f32>(
         dot(direction, sky.sun),
         dot(direction, sky.along),

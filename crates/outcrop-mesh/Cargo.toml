@@ -25,6 +25,7 @@ harness = false
 
 [dependencies]
 bytemuck.workspace = true
+glam.workspace = true
 outcrop-content.workspace = true
 outcrop-types.workspace = true
 outcrop-world.workspace = true

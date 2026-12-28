@@ -38,12 +38,12 @@ entry. `Some(...)` may be left out around optional values.
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `properties` | list of `Axis` | `[]` | What tells the states of the block apart. See below |
+| `properties` | list of `Axis`, `Facing`, `Half`, `Mount`, `Level` | `[]` | What tells the states of the block apart. See below |
 | `shape` | `Cube`, `Cross`, `Slab`, `Stairs`, `Torch`, `Fluid`, `None` | `Cube` | Geometry. `None` draws nothing |
 | `render` | `Opaque`, `Cutout`, `Translucent` | `Opaque` | How the texture is drawn: solid, with holes, or blended |
 | `collision` | `true`, `false` | `false` for `None`, `Cross`, `Torch`, `Fluid`, else `true` | Whether bodies collide with the shape |
 | `light_emission` | 0 to 15 | `0` | Block light given off |
-| `light_filter` | 0 to 15 | `15` if the block occludes, else `0` | Light lost on the way in, but always at least 1. Through 0 (clear) sky light falls without loss. A block that gives light shines whatever its own filter is |
+| `light_filter` | 0 to 15 | `15` if the block occludes or is an opaque slab or stairs, else `0` | Light lost on the way in, but always at least 1. Through 0 (clear) sky light falls without loss. A block that gives light shines whatever its own filter is |
 | `textures` | list of 1, 3 or 6 names | `["block/<name>"]` | See below. Not allowed with shape `None` |
 | `tint` | `None`, `Grass`, `Foliage`, `Water` | `None` | Which colour of the surroundings the block takes on |
 | `replaceable` | `true`, `false` | `false` | Placing a block here replaces this one |
@@ -83,6 +83,27 @@ accepts properties in any order and fills in missing ones with their default;
 | Property | Values (first is the default) | Effect |
 | --- | --- | --- |
 | `Axis` (written `axis`) | `y`, `x`, `z` | The block turns a quarter turn, so that its top faces east (`x`) or south (`z`). Each face takes its texture along, but no texture is rotated within its face |
+| `Facing` (`facing`) | `north`, `south`, `west`, `east` | `Stairs` only. The side towards which they rise |
+| `Half` (`half`) | `bottom`, `top` | `Slab` and `Stairs` only. The half that is filled; upper stairs are upside down |
+| `Mount` (`mount`) | `floor`, `north`, `south`, `west`, `east` | `Torch` only. Whether it stands on the floor or leans from the wall on that side of it |
+| `Level` (`level`) | `0` to `7` | `Fluid` only. 0 is a source; the higher the number, the lower the surface |
+
+A property that means nothing for the block's shape is an error. `BlockRegistry::with` gives the
+same block with another value, for example to place stairs that face away from the player.
+
+### Shapes
+
+| Shape | Looks |
+| --- | --- |
+| `Cube` | The whole block |
+| `Cross` | Two upright planes along the diagonals, seen from both sides, for plants. Use `Cutout` |
+| `Slab` | Half a block |
+| `Stairs` | Half a block and half of the other half |
+| `Torch` | A stick with a head, cut out of one texture. See `xtask/src/textures/torch.rs` for where its parts lie. Use `Cutout` |
+| `Fluid` | A surface whose corners follow the levels around it. A fluid with the same fluid above it fills its block. A `Translucent` one is coloured by its depth and tint, and hides what is behind it the more the deeper it is; the texture gives only its waves |
+| `None` | Nothing |
+
+Slabs and stairs take the part of the texture that a whole block would show there.
 
 ## Items
 

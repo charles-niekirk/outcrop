@@ -52,12 +52,87 @@ pub fn is_in_the_way(props: &StateProps, pos: BlockPos, body: &Aabb) -> bool {
     parts.any(|part| part.translated(corner).overlaps(body))
 }
 
-/// The box around all of a block, counted from its lowest corner. A whole block if it stops
-/// nobody.
+/// A torch on the floor.
+const TORCH: [Aabb; 1] = [sixteenths([6, 0, 6], [10, 12, 10])];
+/// Torches on the walls in the north, south, west and east, from the foot at the wall to the head
+/// that leans away from it.
+const WALL_TORCHES: [[Aabb; 1]; 4] = [
+    [sixteenths([6, 3, 0], [10, 15, 7])],
+    [sixteenths([6, 3, 9], [10, 15, 16])],
+    [sixteenths([0, 3, 6], [7, 15, 10])],
+    [sixteenths([9, 3, 6], [16, 15, 10])],
+];
+/// As wide as its planes, and as high as most of what is painted on them.
+const PLANT: [Aabb; 1] = [sixteenths([2, 0, 2], [14, 13, 14])];
+
+const fn sixteenths(min: [u8; 3], max: [u8; 3]) -> Aabb {
+    let [a, b, c] = min;
+    let [d, e, f] = max;
+    Aabb::new(
+        DVec3::new(a as f64 / 16.0, b as f64 / 16.0, c as f64 / 16.0),
+        DVec3::new(d as f64 / 16.0, e as f64 / 16.0, f as f64 / 16.0),
+    )
+}
+
+/// What a look at the block hits, counted from its lowest corner: its boxes, and for what stops
+/// nobody a box around what is drawn. A whole block for anything else.
+pub fn looks_of(props: &StateProps) -> &'static [Aabb] {
+    match props.shape {
+        Shape::Torch => match props.facing {
+            Direction::North => &WALL_TORCHES[0],
+            Direction::South => &WALL_TORCHES[1],
+            Direction::West => &WALL_TORCHES[2],
+            Direction::East => &WALL_TORCHES[3],
+            Direction::Down | Direction::Up => &TORCH,
+        },
+        Shape::Cross => &PLANT,
+        _ if boxes_of(props).is_empty() => &FULL,
+        _ => boxes_of(props),
+    }
+}
+
+/// The box around all of [`looks_of`].
 pub fn outline_of(props: &StateProps) -> Aabb {
-    let parts = boxes_of(props).iter().copied();
+    let parts = looks_of(props).iter().copied();
     let around = |a: Aabb, b: Aabb| Aabb::new(a.min.min(b.min), a.max.max(b.max));
     parts.reduce(around).unwrap_or(FULL[0])
+}
+
+/// Where a ray from `origin` first meets a box: how far that is, in lengths of `dir`, and the side
+/// it comes in through. Inside the box that is at once, through the side that most faces back
+/// along the ray.
+pub fn enter(part: &Aabb, origin: DVec3, dir: DVec3) -> Option<(f64, Direction)> {
+    let back = |axis: usize| {
+        let sides = [
+            [Direction::West, Direction::East],
+            [Direction::Down, Direction::Up],
+            [Direction::North, Direction::South],
+        ];
+        sides[axis][usize::from(dir[axis] < 0.0)]
+    };
+    let (mut near, mut far, mut through) = (f64::NEG_INFINITY, f64::INFINITY, 0);
+    for axis in 0..3 {
+        let (low, high) = (part.min[axis] - origin[axis], part.max[axis] - origin[axis]);
+        if dir[axis] == 0.0 {
+            if low > 0.0 || high < 0.0 {
+                return None;
+            }
+            continue;
+        }
+        let (a, b) = (low / dir[axis], high / dir[axis]);
+        if a.min(b) > near {
+            (near, through) = (a.min(b), axis);
+        }
+        far = far.min(a.max(b));
+    }
+    if near > far || far < 0.0 {
+        return None;
+    }
+    if near >= 0.0 {
+        return Some((near, back(through)));
+    }
+    let main = (0..3).max_by(|&a, &b| dir[a].abs().total_cmp(&dir[b].abs()));
+    Some((0.0, back(main?)))
 }
 
 /// The distance from a point to the nearest point of a block. Zero inside it.
@@ -116,6 +191,73 @@ mod tests {
         assert!(!is_in_the_way(props("stone"), HERE, &standing));
         assert!(is_in_the_way(props("stone"), up, &standing));
         assert!(!is_in_the_way(props("water"), up, &standing));
+    }
+
+    #[test]
+    fn stairs_are_in_the_way_only_where_they_rise() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/base");
+        let content = Content::load(&[pack]).unwrap();
+        // Above the lower half, over each edge of the block in turn.
+        for (side, x, z) in [
+            ("north", 0.5, 0.0),
+            ("south", 0.5, 1.0),
+            ("west", 0.0, 0.5),
+            ("east", 1.0, 0.5),
+        ] {
+            let body = Body::PLAYER.bounds(DVec3::new(x, 64.5, z));
+            for facing in ["north", "south", "west", "east"] {
+                // Towards the side between, the step reaches under half of the body.
+                let opposite = ["north south", "south north", "west east", "east west"]
+                    .contains(&format!("{side} {facing}").as_str());
+                let name = format!("cobble_stairs[facing={facing},half=bottom]");
+                let props = content.blocks.props(content.blocks.state(&name).unwrap());
+                assert_eq!(
+                    is_in_the_way(props, HERE, &body),
+                    !opposite,
+                    "{name}, {side}"
+                );
+                assert_eq!(outline_of(props), FULL[0]);
+                let upper = name.replace("bottom", "top");
+                let props = content.blocks.props(content.blocks.state(&upper).unwrap());
+                assert!(is_in_the_way(props, HERE, &body), "{upper}");
+            }
+        }
+    }
+
+    proptest::proptest! {
+        /// Against small steps along the ray.
+        #[test]
+        fn a_ray_enters_a_box_where_small_steps_do(
+            origin in proptest::array::uniform3(-2.0..3.0_f64),
+            dir in proptest::array::uniform3(-1.0..1.0_f64),
+            shape in 0..3_usize,
+        ) {
+            let part = [&TORCH[0], &WALL_TORCHES[3][0], &PLANT[0]][shape];
+            let (origin, dir) = (DVec3::from(origin), DVec3::from(dir));
+            proptest::prop_assume!(dir.length() > 0.1);
+            let dir = dir.normalize();
+            let margin = |t: f64| {
+                let at = origin + dir * t;
+                (at - part.min).min(part.max - at).min_element()
+            };
+            let first = (0..8000).map(|i| f64::from(i) * 0.001).find(|t| margin(*t) >= 0.0);
+            match (enter(part, origin, dir), first) {
+                (Some((t, side)), Some(first)) => {
+                    proptest::prop_assert!((first - t).abs() <= 0.0011, "{first} {t}");
+                    if t > 0.0 {
+                        // It lies on the side that it names.
+                        let axis = side.axis() as usize;
+                        let ends = if side.is_positive() { part.max } else { part.min };
+                        proptest::prop_assert!((origin + dir * t - ends)[axis].abs() < 1e-9);
+                        proptest::prop_assert!(side.is_positive() == (dir[axis] < 0.0));
+                    }
+                }
+                // Steps can miss a corner that is cut off by less than one.
+                (Some((t, _)), None) => proptest::prop_assert!(margin(t + 0.001) < 0.0),
+                (None, Some(first)) => proptest::prop_assert!(false, "missed at {first}"),
+                (None, None) => {}
+            }
+        }
     }
 
     #[test]

@@ -124,9 +124,14 @@ impl Lighting {
         }
     }
 
+    /// Whether light is being made.
+    pub fn is_working(&self) -> bool {
+        self.jobs.counts(self.kind) != JobCounts::default()
+    }
+
     /// Whether light is being made, or answers wait to be taken in.
     pub fn is_busy(&self) -> bool {
-        self.jobs.counts(self.kind) != JobCounts::default()
+        self.is_working() || !self.answers.1.is_empty()
     }
 
     /// How many columns are getting light.
@@ -796,7 +801,7 @@ mod tests {
     /// Waits for the jobs, so that the next tick takes in everything.
     fn finish_jobs(sim: &Sim) {
         let start = Instant::now();
-        while sim.is_busy() {
+        while sim.is_working() {
             assert!(start.elapsed() < Duration::from_secs(30));
             std::thread::yield_now();
         }
