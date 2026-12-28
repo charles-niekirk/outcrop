@@ -13,12 +13,13 @@ const STEPS: i32 = 4;
 /// it is from one. The veins move from one field of noise to another and round again, and as the
 /// colours go by rank, every frame has the same of each.
 pub fn lava(frame: u32) -> Canvas {
+    // Close to each other, so that the pattern does not stand out over a whole lake of it.
     let shades = [
-        hex(0xFF_D05A),
-        hex(0xF9_A034),
-        hex(0xE8_7226),
-        hex(0xCF_5320),
-        hex(0xAF_3E1F),
+        hex(0xFB_B848),
+        hex(0xEF_9030),
+        hex(0xDE_7026),
+        hex(0xCA_5521),
+        hex(0xB5_451F),
     ];
     let key = frame as i32 / STEPS;
     let step = frame as i32 % STEPS;
@@ -32,6 +33,6 @@ pub fn lava(frame: u32) -> Canvas {
         let smooth = 3 * blend(205, x, y, 4, 4) + 2 * blend(206, x, y, 8, 4);
         (smooth - 5 * 128).abs() + blend(207, x, y, 2, 2) / 3
     };
-    let bands = noise::bands(208, crossing, &[7, 13, 24, 32, 24]);
+    let bands = noise::bands(208, crossing, &[5, 11, 24, 33, 27]);
     Canvas::from_fn(|x, y| with_alpha(shades[bands.at(x, y)], 0))
 }
