@@ -1,7 +1,7 @@
 //! What bodies collide with.
 
 use glam::DVec3;
-use outcrop_content::{BlockRegistry, Shape, StateProps};
+use outcrop_content::{BlockRegistry, Corner, Shape, StateProps};
 use outcrop_types::{BlockPos, BlockState, Direction, MAX_Y, MIN_Y};
 
 use crate::Aabb;
@@ -52,20 +52,64 @@ const SLABS: [[Aabb; 1]; 2] = [
     [part([0.0; 3], [1.0, 0.5, 1.0])],
     [part([0.0, 0.5, 0.0], [1.0; 3])],
 ];
-/// Stairs that fill the lower half and those that fill the upper half, each rising towards the
-/// north, south, west and east.
-const STAIRS: [[[Aabb; 2]; 4]; 2] = [stairs(0), stairs(1)];
+/// The boxes of stairs, and how many of them count. First the half that they fill, then what is
+/// raised: the side that they rise to, or the quarter that an outer corner leaves of it, and the
+/// other quarter of an inner corner.
+///
+/// That quarter has a box of its own, because a player may be standing there when stairs bend:
+/// nobody is held by a box that they are in, and all others go on holding them.
+type Stairs = ([Aabb; 3], usize);
 
-const fn stairs(half: usize) -> [[Aabb; 2]; 4] {
-    // The step lies in the other half.
-    let (y0, y1) = if half == 0 { (0.5, 1.0) } else { (0.0, 0.5) };
+/// By half, facing and corner, each by its number.
+static STAIRS: [[[Stairs; Corner::ALL.len()]; 6]; 2] = {
+    let mut all = [[[(SHAPELESS, 0); Corner::ALL.len()]; 6]; 2];
+    let mut half = 0;
+    while half < 2 {
+        let mut side = 0;
+        while side < 6 {
+            let mut corner = 0;
+            while corner < Corner::ALL.len() {
+                all[half][side][corner] = stairs(half, Direction::ALL[side], Corner::ALL[corner]);
+                corner += 1;
+            }
+            side += 1;
+        }
+        half += 1;
+    }
+    all
+};
+const SHAPELESS: [Aabb; 3] = [FULL[0]; 3];
+
+const fn stairs(half: usize, facing: Direction, corner: Corner) -> Stairs {
     let slab = SLABS[half][0];
-    [
-        [slab, part([0.0, y0, 0.0], [1.0, y1, 0.5])],
-        [slab, part([0.0, y0, 0.5], [1.0, y1, 1.0])],
-        [slab, part([0.0, y0, 0.0], [0.5, y1, 1.0])],
-        [slab, part([0.5, y0, 0.0], [1.0, y1, 1.0])],
-    ]
+    let raised = SLABS[1 - half][0];
+    let ahead = side_of(raised, facing);
+    let Some(side) = corner.side(facing) else {
+        return ([slab, ahead, ahead], 2);
+    };
+    match corner {
+        Corner::OuterLeft | Corner::OuterRight => {
+            let quarter = side_of(ahead, side);
+            ([slab, quarter, quarter], 2)
+        }
+        _ => {
+            let quarter = side_of(side_of(raised, side), facing.opposite());
+            ([slab, ahead, quarter], 3)
+        }
+    }
+}
+
+/// The half of a box on this side of the middle of its block.
+const fn side_of(mut part: Aabb, side: Direction) -> Aabb {
+    match side {
+        Direction::Down => part.max.y = 0.5,
+        Direction::Up => part.min.y = 0.5,
+        Direction::North => part.max.z = 0.5,
+        Direction::South => part.min.z = 0.5,
+        Direction::West => part.max.x = 0.5,
+        Direction::East => part.min.x = 0.5,
+    }
+    part
 }
 
 /// The boxes of a block state. They fill the same eighths of the block as
@@ -75,13 +119,9 @@ pub fn boxes_of(props: &StateProps) -> &'static [Aabb] {
         _ if !props.collision => &[],
         Shape::Slab => &SLABS[usize::from(props.upper)],
         Shape::Stairs => {
-            let side = match props.facing {
-                Direction::South => 1,
-                Direction::West => 2,
-                Direction::East => 3,
-                _ => 0,
-            };
-            &STAIRS[usize::from(props.upper)][side]
+            let (parts, count) =
+                &STAIRS[usize::from(props.upper)][props.facing.index()][props.corner as usize];
+            &parts[..*count]
         }
         _ => &FULL,
     }

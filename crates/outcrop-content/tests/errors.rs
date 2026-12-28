@@ -474,6 +474,7 @@ fn a_property_has_to_suit_the_shape() {
         ("properties: [Half]", "half"),
         ("shape: Fluid, properties: [Mount]", "mount"),
         ("shape: Torch, properties: [Level]", "level"),
+        ("shape: Slab, properties: [Corner]", "corner"),
     ] {
         let entry = format!("{{ \"x\": ({fields}) }}");
         let message = refuse(&[("blocks/a.ron", &entry)], "blocks/a.ron");

@@ -3,7 +3,7 @@
 
 mod common;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 
 use common::{MIDDLE, World, neighbour};
@@ -21,7 +21,7 @@ const PACK: &str = r#"{
     "stone": (),
     "glass": (render: Translucent),
     "slab": (shape: Slab, properties: [Half]),
-    "stairs": (shape: Stairs, properties: [Facing, Half]),
+    "stairs": (shape: Stairs, properties: [Facing, Half, Corner]),
     "clear_slab": (shape: Slab, render: Translucent, properties: [Half]),
     "plant": (shape: Cross, render: Cutout, tint: Grass),
     "torch": (shape: Torch, render: Cutout, properties: [Mount], light_emission: 14),
@@ -203,6 +203,52 @@ fn sides_that_touch_are_left_out() {
     assert!(quads.iter().all(|q| q.cutout == q.double_sided));
 }
 
+/// Of any two that touch, in every state, just that is drawn where one is filled and the other is
+/// not: none of what they hide from each other, and all of the rest.
+#[test]
+fn any_two_slabs_or_stairs_hide_what_they_share_and_no_more() {
+    let is_solid = |s: &BlockState| {
+        let props = registry().props(*s);
+        matches!(props.shape, Shape::Slab | Shape::Stairs) && props.render == RenderLayer::Opaque
+    };
+    let all = (0..registry().len()).map(|i| BlockState(i as u16));
+    let all: Vec<_> = all.filter(is_solid).collect();
+    assert_eq!(all.len(), 2 + 2 * 4 * 5);
+    for &one in &all {
+        for towards in [Direction::Up, Direction::South, Direction::East] {
+            // Each other one next to one of these, all in one section and none touching.
+            let mut world = World::empty();
+            let place = |i: usize| [i % 8 * 4, i / 64 * 4, i / 8 % 8 * 4].map(|c| c as i32 + 1);
+            let (dx, dy, dz) = towards.offset();
+            let mut filled = HashSet::new();
+            for (i, &other) in all.iter().enumerate() {
+                let [x, y, z] = place(i);
+                for (at, state) in [([x, y, z], one), ([x + dx, y + dy, z + dz], other)] {
+                    world.states[common::index(at.map(|c| c + MIDDLE))] = state;
+                    let octants = registry().props(state).octants();
+                    filled.extend((0..8).filter(|i| octants >> i & 1 == 1).map(|i| {
+                        let [x, y, z] = at.map(|c| 2 * c);
+                        [x + (i & 1), y + (i >> 2), z + (i >> 1 & 1)]
+                    }));
+                }
+            }
+            let mesh = mesh(&world.neighbourhood());
+            let quads = fields(&mesh.models);
+            for side in Direction::ALL {
+                let (dx, dy, dz) = side.offset();
+                let open = (filled.iter())
+                    .filter(|[x, y, z]| !filled.contains(&[x + dx, y + dy, z + dz]))
+                    .count() as i32;
+                let drawn = quads.iter().filter(|quad| quad.side == Some(side));
+                // Twice the area in sixteenths, of which an eighth's side has 8 by 8.
+                let drawn: i32 = drawn.map(|quad| normal(quad).abs().element_sum()).sum();
+                let name = registry().name(one);
+                assert_eq!(drawn, 128 * open, "{side:?} of {name} next to {towards:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn plants_and_torches_have_the_light_of_their_block() {
     let mut world = placed(&[([5; 3], "plant"), ([8, 5, 5], "torch[mount=west]")]);
@@ -229,6 +275,70 @@ fn slabs_are_as_bright_as_what_is_around_them() {
     for quad in fields(&mesh.models) {
         for corner in quad.corners {
             assert_eq!(corner.light, Light::FULL_SKY, "{quad:?}");
+        }
+    }
+}
+
+fn all_stairs() -> impl Iterator<Item = BlockState> {
+    let all = (0..registry().len()).map(|i| BlockState(i as u16));
+    all.filter(|&state| registry().props(state).shape == Shape::Stairs)
+}
+
+/// An inner corner has two whole sides that stand next to each other, straight stairs have one and
+/// an outer corner has none. Only these take light from the ground: from both of its corners at
+/// the foot of such a side, and from one at the end of it.
+#[test]
+fn the_ground_beside_stairs_is_darker_where_a_whole_side_stands() {
+    let at = [5, 5, 5];
+    let level = |side: &Direction| side.offset().1 == 0;
+    let mut most = [0; 5];
+    for side in Direction::ALL.into_iter().filter(level) {
+        let (dx, _, dz) = side.offset();
+        let ground = [at[0] + dx, at[1] - 1, at[2] + dz];
+        let darkened = |beside: BlockState| {
+            let mut world = placed(&[(ground, "stone")]);
+            world.states[common::index(at.map(|c| c + MIDDLE))] = beside;
+            let mesh = mesh(&world.neighbourhood());
+            let tops = mesh.opaque[Direction::Up.index()].iter();
+            let mut tops = tops.map(|quad| quad.fields().unwrap());
+            let top = tops.find(|top| top.block.map(|c| c as i32) == ground);
+            let top = top.unwrap();
+            assert_eq!(top.light, [Light::FULL_SKY; 4]);
+            top.ao.into_iter().filter(|&ao| ao < 3).count()
+        };
+        assert_eq!(darkened(BlockState::AIR), 0);
+        assert_eq!(darkened(state("stone")), 2);
+        for stairs in all_stairs() {
+            let props = registry().props(stairs);
+            let is_whole = |side: Direction| {
+                let (dx, _, dz) = side.offset();
+                let quarters = (0..8).filter(|i| {
+                    let [x, z] = [i & 1, i >> 1 & 1].map(|c| 2 * c - 1);
+                    x * dx + z * dz > 0 && props.octants() >> i & 1 == 1
+                });
+                quarters.count() == 4
+            };
+            let ends = Direction::ALL.into_iter().filter(level);
+            let ends = ends.filter(|end| end.axis() != side.axis() && is_whole(*end));
+            let should = if is_whole(side) { 2 } else { ends.count() };
+            let name = registry().name(stairs);
+            assert_eq!(darkened(stairs), should, "{side:?} of {name}");
+            most[props.corner as usize] = should.max(most[props.corner as usize]);
+        }
+    }
+    assert_eq!(most, [2, 0, 0, 2, 2]);
+}
+
+/// Neither of the sides that a corner has inside its own block, which is dark, is black.
+#[test]
+fn corners_are_as_bright_as_what_is_around_them() {
+    for stairs in all_stairs() {
+        let mut world = placed(&[]);
+        let i = common::index([5 + MIDDLE; 3]);
+        (world.states[i], world.lights[i]) = (stairs, Light::DARK);
+        for quad in fields(&mesh(&world.neighbourhood()).models) {
+            let light = quad.corners.map(|corner| corner.light);
+            assert_eq!(light, [Light::FULL_SKY; 4], "{}", registry().name(stairs));
         }
     }
 }

@@ -14,7 +14,7 @@ use glam::Vec3;
 use outcrop_client::{Action, ActionState, Client, Player, ViewDistance};
 use outcrop_content::Content;
 use outcrop_jobs::JobPool;
-use outcrop_physics::outline_of;
+use outcrop_physics::{FULL, outline_of};
 use outcrop_protocol::{ColumnGenerator, WorldStore};
 use outcrop_render::{
     Camera, CullingView, Fog, FrameInput, FrameStats, Gpu, MovingBlocks, Outline, OutlineBox,
@@ -321,11 +321,17 @@ impl Game {
     fn target(&self) -> Option<OutlineBox> {
         let hit = self.client.target()?;
         let state = self.client.world.block(hit.pos)?;
-        let part = outline_of(self.content.blocks.props(state));
+        let props = self.content.blocks.props(state);
+        // What is made of eighths is drawn as they are, and anything else has a box around it.
+        let (part, octants) = match props.octants() {
+            0 => (outline_of(props), u8::MAX),
+            octants => (FULL[0], octants),
+        };
         Some(OutlineBox {
             pos: hit.pos,
             min: part.min.as_vec3(),
             size: (part.max - part.min).as_vec3(),
+            octants,
         })
     }
 

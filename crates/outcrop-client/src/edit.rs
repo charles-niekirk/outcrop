@@ -6,13 +6,18 @@
 //! ends that: the server has said what is there by then, whether it agreed or not, so what it
 //! said is shown. Nothing is ever undone step by step, and so nothing can be undone twice. The
 //! same goes for light, which is only a guess until the server's comes, or fails to.
+//!
+//! Stairs next to an edit join it or let go in the same moment. That is no edit of its own: it
+//! follows from what the server last said and from the edits that are open, and is worked out anew
+//! whenever one of these changes. So what the server says of these stairs is seen at once.
 
 use std::sync::Arc;
 
 use glam::DVec3;
 use outcrop_content::{BlockRegistry, Content, Property, StateProps};
 use outcrop_physics::{
-    Aabb, FULL, REACH, enter, is_breakable, is_in_the_way, is_target, looks_of, place_at,
+    Aabb, FULL, REACH, enter, is_breakable, is_in_the_way, is_target, joined_around, looks_of,
+    place_at, placed_state,
 };
 use outcrop_protocol::ClientMsg;
 use outcrop_types::{Axis, BlockPos, BlockState, Direction, ItemId, LocalPos, SectionPos};
@@ -201,6 +206,7 @@ impl Edit {
             hit.face
         };
         let state = turned(blocks, block, face, aim)?;
+        let state = placed_state(blocks, |pos| world.block(pos), pos, state);
         (!is_in_the_way(blocks.props(state), pos, body)).then_some(Self {
             pos,
             state,
@@ -253,7 +259,8 @@ impl Aim {
 
 /// The state that a block is placed in, against the side `face` of another: each of its
 /// properties takes the value that follows from how it was placed, and the others stay as they
-/// are in `block`. `None` if it cannot be fixed to that side.
+/// are in `block`. `None` if it cannot be fixed to that side. What follows from the blocks around
+/// it comes after this, see [`placed_state`].
 fn turned(
     blocks: &BlockRegistry,
     block: BlockState,
@@ -338,6 +345,15 @@ struct Guess {
     wait: f64,
 }
 
+/// Stairs next to an open edit that join otherwise by it than the server has said so far. Only the
+/// corner is another one, which makes no difference to their light.
+#[derive(Clone, Copy, Debug)]
+struct Bent {
+    pos: BlockPos,
+    /// What the server last said is there.
+    truth: BlockState,
+}
+
 /// How long a guess stays. Long enough for light that comes with the answer, also if it takes a
 /// few frames to read. Light that comes even later is still taken in then.
 const PATIENCE: f64 = 0.25;
@@ -351,6 +367,8 @@ pub(crate) struct Edits {
     places: Vec<Place>,
     /// Never at one of the `places`.
     guesses: Vec<Guess>,
+    /// Each next to one of the `places`, and never at one.
+    bent: Vec<Bent>,
     refused: u32,
 }
 
@@ -373,10 +391,12 @@ impl Edits {
     /// Shows an edit that is on its way to the server under the number [`Self::next`].
     pub fn predict(&mut self, world: &mut ClientWorld, blocks: &BlockRegistry, edit: &Edit) {
         self.seq += 1;
-        let (Some(truth), Some(light)) = (world.block(edit.pos), world.light(edit.pos)) else {
+        let (Some(there), Some(light)) = (world.block(edit.pos), world.light(edit.pos)) else {
             return;
         };
         // What is seen there may still be a guess, which must not pass for the server's word.
+        let bent = self.bent.iter().position(|bent| bent.pos == edit.pos);
+        let truth = bent.map_or(there, |i| self.bent.swap_remove(i).truth);
         let guess = self.guesses.iter().position(|guess| guess.pos == edit.pos);
         let light = guess.map_or(light, |i| self.guesses.swap_remove(i).light);
         let i = (self.places.iter())
@@ -395,12 +415,51 @@ impl Edits {
         let place = &mut self.places[i];
         (place.seq, place.shown) = (self.seq, edit.state);
         show(world, blocks, place);
+        self.join(world, blocks);
+    }
+
+    /// Lets stairs at and next to open edits join what is around them now, as the server will when
+    /// it gets to these edits, and all others be as it says.
+    fn join(&mut self, world: &mut ClientWorld, blocks: &BlockRegistry) {
+        for place in &mut self.places {
+            let joined = blocks.joined(place.shown, place.pos, |pos| world.block(pos));
+            if let Some(joined) = joined.filter(|joined| *joined != place.shown) {
+                place.shown = joined;
+                show(world, blocks, place);
+            }
+        }
+        // One corner does not depend on another, so the order makes no difference.
+        for place in &self.places {
+            let around = joined_around(blocks, |pos| world.block(pos), place.pos);
+            for (pos, joined) in around.into_iter().flatten() {
+                let Some(there) = world.block(pos).filter(|there| *there != joined) else {
+                    continue;
+                };
+                if self.places.iter().any(|place| place.pos == pos) {
+                    continue;
+                }
+                if !self.bent.iter().any(|bent| bent.pos == pos) {
+                    self.bent.push(Bent { pos, truth: there });
+                }
+                set_corner(world, pos, joined);
+            }
+        }
+        let places = &self.places;
+        self.bent.retain(|bent| {
+            let mut sides = Direction::ALL.into_iter().map(|side| bent.pos.step(side));
+            let follows = sides.any(|pos| places.iter().any(|place| place.pos == pos));
+            if !follows {
+                set_corner(world, bent.pos, bent.truth);
+            }
+            follows
+        });
     }
 
     /// Blocks are not what they were, says the server.
     pub fn change_blocks(
         &mut self,
         world: &mut ClientWorld,
+        registry: &BlockRegistry,
         section: SectionPos,
         mut blocks: Vec<(LocalPos, BlockState)>,
     ) {
@@ -415,7 +474,13 @@ impl Edits {
                 place.map(|place| place.truth = state).is_none()
             });
         }
+        let is_told = |pos: BlockPos| {
+            let mut told = blocks.iter().map(|&(local, _)| section.block(local));
+            pos.section() == section && told.any(|told| told == pos)
+        };
+        self.bent.retain(|bent| !is_told(bent.pos));
         world.set_blocks(section, &blocks);
+        self.join(world, registry);
     }
 
     pub fn change_light(
@@ -442,6 +507,7 @@ impl Edits {
         let pos = column.pos;
         world.load(column);
         self.guesses.retain(|guess| guess.pos.column() != pos);
+        self.bent.retain(|bent| bent.pos.column() != pos);
         for place in &mut self.places {
             if place.pos.column() == pos
                 && let (Some(truth), Some(light)) = (world.block(place.pos), world.light(place.pos))
@@ -450,20 +516,29 @@ impl Edits {
                 show(world, blocks, place);
             }
         }
+        self.join(world, blocks);
     }
 
     /// The server has dealt with all edits up to number `seq`, and has said before this what is
     /// there now.
-    pub fn answer(&mut self, world: &mut ClientWorld, seq: u32, accepted: bool) {
+    pub fn answer(
+        &mut self,
+        world: &mut ClientWorld,
+        blocks: &BlockRegistry,
+        seq: u32,
+        accepted: bool,
+    ) {
         self.refused += u32::from(!accepted);
         self.places.retain(|place| {
             if place.seq > seq {
                 return true;
             }
             // Light that belongs to an accepted edit comes after the answer. Until then what was
-            // guessed is better than what was there before.
-            let guessed = place.truth == place.shown && place.truth != place.before;
-            if guessed {
+            // guessed is better than what was there before. Stairs may join otherwise by an edit that
+            // is still open, which makes no difference to their light.
+            let is_as_shown = blocks.alone(place.truth) == blocks.alone(place.shown);
+            if is_as_shown && place.truth != place.before {
+                set_corner(world, place.pos, place.truth);
                 self.guesses.push(Guess {
                     pos: place.pos,
                     light: place.light,
@@ -474,6 +549,7 @@ impl Edits {
             }
             false
         });
+        self.join(world, blocks);
     }
 
     /// Gives up guesses that the server has not replaced. A guess can be wrong where the server
@@ -487,6 +563,13 @@ impl Edits {
             }
             !over
         });
+    }
+}
+
+/// Shows other stairs of the same kind, which does nothing to their light.
+fn set_corner(world: &mut ClientWorld, pos: BlockPos, state: BlockState) {
+    if let Some(light) = world.light(pos) {
+        world.set_voxel(pos, state, light, true);
     }
 }
 

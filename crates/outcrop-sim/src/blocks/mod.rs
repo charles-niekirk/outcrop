@@ -1,26 +1,28 @@
-//! Blocks that do something by themselves: they fall, flow and spread.
+//! Blocks that do something by themselves: they fall, flow, spread and join.
 //!
-//! What a block does is named in its pack, see [`outcrop_content::Behaviour`]. Here is a type for
-//! each of these that implements [`Behaviour`]. A block hears when it or one of its neighbours has
-//! changed, usually asks to be woken some ticks later, and acts only then. So a change spreads
-//! step by step, and in every tick there is a bounded part of it to do. What does not fit waits
-//! its turn, see [`Updates`].
+//! What a block does is named in its pack, see [`outcrop_content::Behaviour`], but for stairs,
+//! which join because of their shape. Here is a type for each of these that implements
+//! [`Behaviour`]. A block hears when it or one of its neighbours has changed, usually asks to be
+//! woken some ticks later, and acts only then. So a change spreads step by step, and in every tick
+//! there is a bounded part of it to do. What does not fit waits its turn, see [`Updates`].
 //!
 //! Terrain that comes out of the generator hears of nothing until something next to it changes,
 //! so new land lies still, whatever hangs or stands there.
 
 mod falling;
 mod fluid;
+mod join;
 mod spread;
 mod ticks;
 
 use bevy_ecs::prelude::*;
-use outcrop_content::{Behaviour as Named, BlockRegistry};
+use outcrop_content::{Behaviour as Named, BlockRegistry, Shape};
 use outcrop_types::{BlockPos, BlockState, Direction, WorldTime};
 use outcrop_world::PendingFall;
 
 use falling::Falling;
 pub(crate) use falling::send;
+use join::Joins;
 use spread::Dice;
 pub(crate) use ticks::{Updates, around};
 
@@ -76,6 +78,11 @@ fn acts(behaviour: &Named) -> &dyn Behaviour {
     }
 }
 
+/// Whether the block does this besides what its pack names, which follows from its shape.
+fn joins(blocks: &BlockRegistry, state: BlockState) -> bool {
+    blocks.props(state).shape == Shape::Stairs
+}
+
 /// The world as a [`Behaviour`] sees and changes it.
 struct Surroundings<'a> {
     chunks: &'a mut Chunks,
@@ -105,7 +112,8 @@ impl Surroundings<'_> {
     /// Puts one solid block in the place of another. Nothing around it hears of that: a lake or a
     /// slope that came out of the generator must not begin to move because grass grew next to it.
     fn repaint(&mut self, pos: BlockPos, state: BlockState) {
-        self.chunks.set_block_quietly(pos, state);
+        let old = self.chunks.set_block_quietly(pos, state);
+        self.changes += usize::from(old.is_some_and(|old| old != state));
     }
 
     /// Has the block woken after `delay` ticks. Of those that are due in one tick, the lowest
@@ -122,19 +130,25 @@ impl Surroundings<'_> {
     /// Lets the block at `pos` hear that something has changed.
     fn tell(&mut self, pos: BlockPos) {
         let blocks = self.blocks;
-        if let Some(state) = self.get(pos)
-            && let Some(behaviour) = blocks.behaviour(state)
-        {
-            acts(behaviour).on_neighbour_changed(self, pos, state);
+        if let Some(state) = self.get(pos) {
+            if let Some(behaviour) = blocks.behaviour(state) {
+                acts(behaviour).on_neighbour_changed(self, pos, state);
+            }
+            if joins(blocks, state) {
+                Joins.on_neighbour_changed(self, pos, state);
+            }
         }
     }
 
     fn wake_up(&mut self, pos: BlockPos) {
         let blocks = self.blocks;
-        if let Some(state) = self.get(pos)
-            && let Some(behaviour) = blocks.behaviour(state)
-        {
-            acts(behaviour).on_scheduled(self, pos, state);
+        if let Some(state) = self.get(pos) {
+            if let Some(behaviour) = blocks.behaviour(state) {
+                acts(behaviour).on_scheduled(self, pos, state);
+            }
+            if joins(blocks, state) {
+                Joins.on_scheduled(self, pos, state);
+            }
         }
     }
 }

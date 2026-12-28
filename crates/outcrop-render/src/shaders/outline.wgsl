@@ -1,5 +1,11 @@
-// The edges of one box as twelve thin bars, and a cross in the middle of the picture.
+// The edges of a box, or of a part of one, as thin bars, and a cross in the middle of the picture.
 // `frame.wgsl` is put in front of this file.
+
+// Its two ends. `low` has the lower coordinates.
+struct Line {
+    low: vec3<f32>,
+    high: vec3<f32>,
+}
 
 struct Outline {
     // The block that the box is counted from.
@@ -10,6 +16,8 @@ struct Outline {
     size: vec3<f32>,
     // Of the target, in pixels.
     target_size: vec2<f32>,
+    // In the unit box. `MOST_LINES` in `outline.rs`.
+    lines: array<Line, 54>,
 }
 
 @group(1) @binding(0) var<uniform> outline: Outline;
@@ -40,15 +48,9 @@ fn vs_bar(
         case 1u: { corner = vec3<f32>(uv.x, uv.y, side); }
         default: { corner = vec3<f32>(side, uv.x, uv.y); }
     }
-    // Four bars along each axis, one for each pair of sides on the other two.
-    let a = f32(instance & 1u);
-    let b = f32((instance >> 1u) & 1u);
-    var end: vec3<f32>;
-    switch instance / 4u {
-        case 0u: { end = vec3<f32>(corner.x, a, b); }
-        case 1u: { end = vec3<f32>(a, corner.y, b); }
-        default: { end = vec3<f32>(a, b, corner.z); }
-    }
+    let line = outline.lines[instance];
+    // The two ends differ along one axis only, so this is one of them.
+    let end = mix(line.low, line.high, corner);
     let middle = camera_relative(outline.block, outline.min + end * outline.size);
     let half = HALF_WIDTH * length(middle);
     return frame.view_projection * vec4<f32>(middle + (corner * 2.0 - 1.0) * half, 1.0);

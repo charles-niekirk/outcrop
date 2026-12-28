@@ -106,7 +106,8 @@ pub enum Expectation {
     Near { x: f64, y: f64, z: f64, within: f64 },
     /// At most this often, the server has put the player somewhere else.
     Corrections(u32),
-    /// The player sees this block state there, such as `log[axis=x]`.
+    /// The player sees this block state there, such as `log[axis=x]`. Properties that are left out
+    /// have their first value.
     Block { x: i32, y: i32, z: i32, is: String },
     /// At most this many edits have been refused, and none waits for its answer.
     Refused(u32),
@@ -412,8 +413,12 @@ impl<'a> Player<'a> {
             }
             Expectation::Block { x, y, z, ref is } => {
                 let there = client.world.block(BlockPos::new(x, y, z));
-                let there = there.map(|state| self.game.content().blocks.name(state));
-                ensure!(there.as_ref() == Some(is), "there is {there:?}");
+                // By state, not by name: a script from before a block got one more property means
+                // the first value of it, as a world from then does.
+                let blocks = &self.game.content().blocks;
+                let wanted = blocks.state(is).context("no block has that state")?;
+                let name = there.map(|state| blocks.name(state));
+                ensure!(there == Some(wanted), "there is {name:?}");
             }
             Expectation::Refused(most) => {
                 let (refused, open) = (client.refused_edits(), client.unanswered_edits());
@@ -845,6 +850,9 @@ mod tests {
             "Quads(99000000)",
             "Near(x: 0.0, y: 9000.0, z: 0.0, within: 9.0)",
             r#"Block(x: 0, y: 200, z: 0, is: "stone")"#,
+            // Neither a block nor a value that there is.
+            r#"Block(x: 0, y: 200, z: 0, is: "no_such_block")"#,
+            r#"Block(x: 0, y: 200, z: 0, is: "log[axis=w]")"#,
         ] {
             let steps = parse(&format!("[WaitLoaded, Expect({wrong})]")).unwrap();
             let mut player = Player::new(&gpu, SIZE, setup(), Pace::Simulated).unwrap();

@@ -7,6 +7,7 @@ mod behaviour;
 mod block;
 mod item;
 mod load;
+mod stairs;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -19,6 +20,7 @@ pub use block::{
     Tint,
 };
 pub use item::{ItemProps, ItemRegistry};
+pub use stairs::Corner;
 
 /// Everything loaded from the content packs. Immutable, so it is shared as an `Arc`.
 #[derive(Debug)]

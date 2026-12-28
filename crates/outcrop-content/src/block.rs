@@ -10,6 +10,7 @@ use serde::de::{Deserializer, Error as _};
 
 use crate::behaviour::{Behaviour, BehaviourDef};
 use crate::load::{Definition, Source, Sources, content_error};
+use crate::stairs::Corner;
 
 /// The block of an empty voxel. It is built in, because [`BlockState::AIR`] is part of the
 /// contract and no pack may change what it means.
@@ -101,6 +102,9 @@ pub enum Property {
     Mount,
     /// How far a fluid has come from its source, which is 0. The further, the lower it stands.
     Level,
+    /// How stairs join others that meet them at a right angle. Follows from what is around them,
+    /// see [`BlockRegistry::joined`].
+    Corner,
 }
 
 impl Property {
@@ -112,6 +116,7 @@ impl Property {
             Self::Half => "half",
             Self::Mount => "mount",
             Self::Level => "level",
+            Self::Corner => "corner",
         }
     }
 
@@ -123,6 +128,14 @@ impl Property {
             Self::Half => &["bottom", "top"],
             Self::Mount => &["floor", "north", "south", "west", "east"],
             Self::Level => &["0", "1", "2", "3", "4", "5", "6", "7"],
+            // As in `Corner::ALL`.
+            Self::Corner => &[
+                "straight",
+                "outer_left",
+                "outer_right",
+                "inner_left",
+                "inner_right",
+            ],
         }
     }
 
@@ -130,7 +143,7 @@ impl Property {
     const fn suits(self, shape: Shape) -> bool {
         match self {
             Self::Axis => true,
-            Self::Facing => matches!(shape, Shape::Stairs),
+            Self::Facing | Self::Corner => matches!(shape, Shape::Stairs),
             Self::Half => matches!(shape, Shape::Slab | Shape::Stairs),
             Self::Mount => matches!(shape, Shape::Torch),
             Self::Level => matches!(shape, Shape::Fluid),
@@ -153,6 +166,7 @@ impl Property {
             Self::Half => state.upper = value == "top",
             // Fits: there are few levels.
             Self::Level => state.level = index as u8,
+            Self::Corner => state.corner = Corner::ALL[index],
         }
     }
 }
@@ -186,6 +200,8 @@ pub struct StateProps {
     pub upper: bool,
     /// Of a fluid: 0 at a source, up to 7 where it ends.
     pub level: u8,
+    /// Of stairs.
+    pub corner: Corner,
 }
 
 /// The eighths of a block on the side `direction`, see [`StateProps::octants`].
@@ -213,7 +229,17 @@ impl StateProps {
         match self.shape {
             Shape::Cube => u8::MAX,
             Shape::Slab => half,
-            Shape::Stairs => half | eighths(self.facing),
+            Shape::Stairs => {
+                let ahead = eighths(self.facing);
+                let raised = match self.corner.side(self.facing) {
+                    None => ahead,
+                    Some(side) => match self.corner {
+                        Corner::OuterLeft | Corner::OuterRight => ahead & eighths(side),
+                        _ => ahead | eighths(side),
+                    },
+                };
+                half | raised
+            }
             Shape::Cross | Shape::Torch | Shape::Fluid | Shape::None => 0,
         }
     }
@@ -241,6 +267,7 @@ const AIR_PROPS: StateProps = StateProps {
     facing: Direction::North,
     upper: false,
     level: 0,
+    corner: Corner::Straight,
 };
 
 /// A block as written in a pack.
@@ -516,6 +543,7 @@ impl BlockRegistry {
                 },
                 upper: false,
                 level: 0,
+                corner: Corner::Straight,
             };
             if def.placeholder {
                 if !registry.placeholder.is_air() {

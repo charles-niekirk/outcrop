@@ -4,7 +4,7 @@ mod common;
 
 use common::{Voxel, base_content, camera, draw, mesh_of, renderer, state, terrain};
 use glam::{DVec3, Vec3};
-use outcrop_content::{BlockRegistry, Shape, Tint};
+use outcrop_content::{BlockRegistry, Corner, Shape, Tint};
 use outcrop_render::{
     FluidView, Fog, FrameInput, Gpu, Image, Renderer, Translucent,
     testing::{self, Tolerance},
@@ -59,10 +59,11 @@ fn states(blocks: &BlockRegistry, shapes: &[Shape]) -> Vec<BlockState> {
         .collect()
 }
 
-/// Slabs, then stairs, on open ground.
+/// Slabs, then stairs without corners, on open ground.
 fn steps(gpu: &Gpu) -> Renderer {
     let voxel = |blocks: &BlockRegistry, BlockPos { x, y, z }| {
-        let steps = states(blocks, &[Shape::Slab, Shape::Stairs]);
+        let mut steps = states(blocks, &[Shape::Slab, Shape::Stairs]);
+        steps.retain(|&state| blocks.props(state).corner == Corner::Straight);
         assert_eq!(steps.len(), 2 * 2 + 2 * 8);
         lit(match (x, y, z) {
             (_, ..=0, _) => state(blocks, "snow_block"),
@@ -72,6 +73,92 @@ fn steps(gpu: &Gpu) -> Renderer {
         })
     };
     scene(gpu, voxel, [[0; 3], [0; 3]])
+}
+
+/// A row for each way that stairs rise, from the north to the east, with an outer corner to the left
+/// and to the right and an inner one to either side. Two materials take turns. Those that are upside
+/// down hang in the air, to be seen from below.
+fn corners(gpu: &Gpu, upper: bool) -> Renderer {
+    let voxel = |blocks: &BlockRegistry, BlockPos { x, y, z }| {
+        let corners = states(blocks, &[Shape::Stairs])
+            .into_iter()
+            .filter(|&state| {
+                let props = blocks.props(state);
+                props.corner != Corner::Straight && props.upper == upper
+            });
+        let corners: Vec<_> = corners.collect();
+        assert_eq!(corners.len(), 2 * 4 * 4);
+        let height = if upper { 6 } else { 1 };
+        lit(match (x, y, z) {
+            (_, ..=0, _) => state(blocks, "snow_block"),
+            (1..=7, _, 1..=7) if y == height && x % 2 == 1 && z % 2 == 1 => {
+                let (column, row) = (x / 2, z / 2);
+                let material = (column + row) % 2;
+                corners[(16 * material + 4 * row + column) as usize]
+            }
+            _ => BlockState::AIR,
+        })
+    };
+    scene(gpu, voxel, [[0; 3], [0; 3]])
+}
+
+#[test]
+fn corners_of_stairs_match_golden() {
+    let Some(gpu) = testing::gpu() else { return };
+    let mut renderer = corners(&gpu, false);
+    let frame = FrameInput::new(camera(DVec3::new(5.2, 5.2, 9.6), -6.0, -46.0, SIZE));
+    matches("shapes_corners", &gpu, &mut renderer, &frame);
+}
+
+#[test]
+fn corners_of_stairs_upside_down_match_golden() {
+    let Some(gpu) = testing::gpu() else { return };
+    let mut renderer = corners(&gpu, true);
+    let frame = FrameInput::new(camera(DVec3::new(5.2, 1.9, 9.6), -6.0, 46.0, SIZE));
+    matches("shapes_corners_upside_down", &gpu, &mut renderer, &frame);
+}
+
+/// A roof of three steps and one under it that hangs upside down, as they join by themselves.
+#[test]
+fn a_roof_of_stairs_matches_golden() {
+    let Some(gpu) = testing::gpu() else { return };
+    let mut renderer = scene(&gpu, roof, [[0; 3], [0; 3]]);
+    let frame = FrameInput::new(camera(DVec3::new(11.8, 6.6, 12.6), -38.0, -27.0, SIZE));
+    matches("shapes_roof", &gpu, &mut renderer, &frame);
+}
+
+/// Rings of stairs around the block at 5, 5. The lowest one is upside down.
+fn roof(blocks: &BlockRegistry, pos: BlockPos) -> Voxel {
+    let ring = |BlockPos { x, y, z }: BlockPos| {
+        let (dx, dz) = (x - 5, z - 5);
+        // Out to four blocks, then one less with each step up.
+        let (size, half) = match y {
+            2 => (4, "top"),
+            3..=5 => (6 - y + 1, "bottom"),
+            _ => return None,
+        };
+        let away = dx.abs().max(dz.abs());
+        if away != size {
+            return (away < size).then(|| state(blocks, "bricks"));
+        }
+        // Corners belong to the north or the south.
+        let facing = match (dx, dz) {
+            (_, dz) if dz == -size => "south",
+            (_, dz) if dz == size => "north",
+            (dx, _) if dx < 0 => "east",
+            _ => "west",
+        };
+        let name = format!("cobble_stairs[facing={facing},half={half}]");
+        Some(state(blocks, &name))
+    };
+    let there = |pos: BlockPos| {
+        let ground = (pos.y <= 0).then(|| state(blocks, "snow_block"));
+        let post = (pos.y == 1 && (3..=7).contains(&pos.x) && (3..=7).contains(&pos.z))
+            .then(|| state(blocks, "planks"));
+        ground.or(post).or(ring(pos)).unwrap_or(BlockState::AIR)
+    };
+    let joined = blocks.joined(there(pos), pos, |pos| Some(there(pos)));
+    lit(joined.unwrap())
 }
 
 #[test]
