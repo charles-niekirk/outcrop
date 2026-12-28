@@ -121,8 +121,20 @@ impl ColumnGenerator for Floor {
 struct Wire {
     now: u32,
     delay: u32,
+    /// Steps that light takes longer than all else, as if the client had no time left to read it.
+    /// What comes after it waits.
+    light_delay: u32,
     up: VecDeque<(u32, ClientMsg)>,
     down: VecDeque<(u32, ServerMsg)>,
+}
+
+impl Wire {
+    /// What the server sends in this step.
+    fn send_down(&mut self, msg: ServerMsg) {
+        let is_light = matches!(msg, ServerMsg::LightChanged { .. });
+        let late = if is_light { self.light_delay } else { 0 };
+        self.down.push_back((self.now + self.delay + late, msg));
+    }
 }
 
 /// The client's end of the wire.
@@ -313,9 +325,8 @@ impl Game {
             self.server.send(msg).unwrap();
         }
         self.sim.tick();
-        let at = wire.now + wire.delay;
         while let Some(msg) = self.server.try_recv().unwrap() {
-            wire.down.push_back((at, msg));
+            wire.send_down(msg);
         }
         drop(wire);
         self.client.receive(&mut self.screen, None).unwrap();
@@ -343,9 +354,8 @@ impl Game {
                 self.server.send(msg).unwrap();
             }
             self.sim.tick();
-            let at = wire.now + wire.delay;
             while let Some(msg) = self.server.try_recv().unwrap() {
-                wire.down.push_back((at, msg));
+                wire.send_down(msg);
             }
         }
         self.client.receive(&mut self.screen, None).unwrap();
@@ -1669,6 +1679,78 @@ fn refused_stairs_go_at_once_while_others_beside_them_are_open() {
         }
         game.check();
     });
+}
+
+/// Stairs are accepted while others beside them are still open, by which they join otherwise than
+/// the server has said so far. Only the corner is another one, so they were guessed rightly: it
+/// gets dark in them once, and not bright again until the server's light comes.
+#[test]
+fn stairs_accepted_beside_an_open_edit_stay_dark() {
+    for (refuses, light_delay) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
+        each(|mut game, delay| {
+            game.wire.lock().unwrap().light_delay = light_delay;
+            assert!(game.client.take("planks_stairs"));
+            for spot in &SPOTS {
+                // The player is over the place beside it, or under it.
+                let beside = spot.pos.step(Direction::North);
+                let next = Spot {
+                    pos: beside,
+                    against: spot.against.step(Direction::North),
+                    stand: spot.stand - DVec3::Z,
+                    ..*spot
+                };
+                spot.go(&mut game);
+                next.go(&mut game);
+                if refuses {
+                    game.other
+                        .go(beside.min_corner() + DVec3::new(0.5, 0.1, 0.5));
+                    game.rest();
+                }
+                let refused = game.client.refused_edits();
+                let light = |game: &Game| {
+                    let light = game.client.world.light(spot.pos).unwrap();
+                    (light.sky(), light.block())
+                };
+                let mut frames = vec![light(&game)];
+                assert!(frames[0].0 > 0);
+                let near = if spot.half == "top" { 0.001 } else { 0.999 };
+                game.look_at(spot.against.min_corner() + DVec3::new(0.5, near, 0.5));
+                game.click(Action::Place);
+                frames.push(light(&game));
+                let alone = game.seen(spot.pos);
+                assert_ne!(alone, BlockState::AIR);
+                game.client.player.look(yaw(Direction::West), next.pitch);
+                game.click(Action::Place);
+                frames.push(light(&game));
+                let mut is_between = false;
+                for _ in 0..12 + 2 * delay {
+                    let is_there = game.seen(beside) != BlockState::AIR;
+                    assert_eq!(game.seen(spot.pos) != alone, is_there);
+                    is_between |= is_there && game.client.unanswered_edits() == 1;
+                    spot.check_corners(&game);
+                    game.step(&ActionState::default());
+                    frames.push(light(&game));
+                }
+                // The first was accepted while the second was open, or this would show nothing.
+                assert_eq!(is_between, delay > 0);
+                let one_way = frames.windows(2).all(|pair| pair[0] >= pair[1]);
+                assert!(
+                    one_way,
+                    "{delay} late, light {light_delay} more, {}: {frames:?}",
+                    spot.half
+                );
+                assert_eq!(frames.last(), Some(&(0, 0)));
+                assert_eq!(game.client.refused_edits() - refused, u32::from(refuses));
+                assert_eq!(game.seen(beside) == BlockState::AIR, refuses);
+                game.rest();
+                game.check_world();
+                game.other.go(DVec3::new(-2.5, 66.0, -2.5));
+                game.sim.set_block(beside, BlockState::AIR).unwrap();
+                game.rest();
+            }
+            game.check();
+        });
+    }
 }
 
 /// Stairs are broken, others are put beside them, and only the first of these is refused. The

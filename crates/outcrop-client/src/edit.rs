@@ -346,7 +346,7 @@ struct Guess {
 }
 
 /// Stairs next to an open edit that join otherwise by it than the server has said so far. Only the
-/// corner is another one, so their light is the server's.
+/// corner is another one, which makes no difference to their light.
 #[derive(Clone, Copy, Debug)]
 struct Bent {
     pos: BlockPos,
@@ -534,9 +534,11 @@ impl Edits {
                 return true;
             }
             // Light that belongs to an accepted edit comes after the answer. Until then what was
-            // guessed is better than what was there before.
-            let guessed = place.truth == place.shown && place.truth != place.before;
-            if guessed {
+            // guessed is better than what was there before. Stairs may join otherwise by an edit that
+            // is still open, which makes no difference to their light.
+            let is_as_shown = blocks.alone(place.truth) == blocks.alone(place.shown);
+            if is_as_shown && place.truth != place.before {
+                set_corner(world, place.pos, place.truth);
                 self.guesses.push(Guess {
                     pos: place.pos,
                     light: place.light,
