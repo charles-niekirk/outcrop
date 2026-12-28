@@ -95,8 +95,8 @@ pub fn run<D: Device, E: Display>(
                         tracing::warn!("no sound until there is a device again: {why}");
                         told = true;
                     }
-                    on.store(false, Ordering::Relaxed);
                     mixer.disconnect();
+                    on.store(false, Ordering::Relaxed);
                 }
             } else {
                 match open() {
@@ -106,13 +106,14 @@ pub fn run<D: Device, E: Display>(
                         }
                         silent = 0;
                         mixer.connect(manager);
-                        on.store(true, Ordering::Relaxed);
                         // What was to be played meanwhile is old news. The rest still holds.
                         for command in inbox.try_iter() {
                             if !matches!(command, Command::Play { .. }) {
                                 mixer.handle(command);
                             }
                         }
+                        // Only now: what is played on seeing this is new.
+                        on.store(true, Ordering::Relaxed);
                     }
                     Err(error) => {
                         if !told {
