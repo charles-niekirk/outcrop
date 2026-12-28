@@ -58,7 +58,9 @@ struct Land {
 }
 
 impl Land {
-    /// With the 3×3 columns around the origin active, and a few more.
+    /// With the 3×3 columns around the origin active, and a few more. All that come are there and
+    /// lit, and the client has what it can see: a test that begins while columns still arrive goes
+    /// by how fast the machine is.
     fn new() -> Self {
         let jobs = Arc::new(JobPool::new(2).unwrap());
         let config = ServerConfig {
@@ -76,11 +78,18 @@ impl Land {
             .unwrap();
         let mut land = Self { sim, client };
         let started = Instant::now();
-        while !around(ColumnPos::new(0, 0)).all(|pos| land.chunks().updates.is_active(pos)) {
+        // A whole tick with nothing on its way before it or after it has changed nothing, and nor
+        // will the next one.
+        let mut quiet = false;
+        while !quiet {
+            quiet = !land.sim.is_busy();
             land.tick();
+            quiet &= !land.sim.is_busy() && land.chunks().counts().1 == 0;
             assert!(started.elapsed().as_secs() < 30, "stuck");
             std::thread::yield_now();
         }
+        let mut near = around(ColumnPos::new(0, 0));
+        assert!(near.all(|pos| land.chunks().updates.is_active(pos)));
         land
     }
 
@@ -428,8 +437,10 @@ fn stairs_wait_for_a_missing_neighbour_and_do_not_guess() {
     land.set(here, west("inner_right"));
     for _ in 0..20 {
         land.tick();
+        // Or there would be nothing to wait for.
+        assert!(land.chunks().get(column(edge + 1)).is_none());
+        assert_eq!(land.get(here), west("inner_right"));
     }
-    assert_eq!(land.get(here), west("inner_right"));
 
     // The player comes nearer.
     let go = ClientMsg::Move(outcrop_protocol::MoveInput {
