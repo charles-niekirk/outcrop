@@ -423,7 +423,12 @@ mod tests {
     fn no_sound_of_the_pack_reaches_full_scale() {
         let mut mixer = mixer();
         let east = Some(DVec3::X * NEAR);
-        let materials = [Material::Stone, Material::Gravel, Material::Leaves, Material::Glass];
+        let materials = [
+            Material::Stone,
+            Material::Gravel,
+            Material::Leaves,
+            Material::Glass,
+        ];
         let ids = (materials.into_iter())
             .flat_map(|m| [SoundId::Step(m), SoundId::Break(m), SoundId::Place(m)])
             .chain([SoundId::Splash, SoundId::Drip]);
