@@ -524,9 +524,10 @@ pub fn make_folder(folder: &Path) -> Result<()> {
 mod tests {
     use std::sync::Arc;
 
-    use outcrop_protocol::ColumnGenerator;
+    use outcrop_protocol::{ColumnGenerator, WorldStore};
     use outcrop_render::testing;
-    use outcrop_types::ColumnPos;
+    use outcrop_save::RedbStore;
+    use outcrop_types::{BiomeId, ColumnPos};
     use outcrop_world::Column;
 
     use super::*;
@@ -767,6 +768,44 @@ mod tests {
             assert_eq!(quick[39].1.quads > 0, terrain);
             for (i, (a, b)) in quick.iter().zip(run(terrain, true)).enumerate() {
                 assert_eq!(*a, b, "frame {i}");
+            }
+        }
+    }
+
+    /// Old worlds do not say which biomes they have. The generator does, also from inside of what
+    /// is put around it here and for every script.
+    #[test]
+    fn an_old_world_gets_its_biomes_in_a_script_too() {
+        let Some(gpu) = testing::gpu() else { return };
+        let pos = ColumnPos::new(0, 0);
+        let mark = BlockPos::new(3, 200, 5);
+        for moody in [false, true] {
+            for transport in [TransportKind::Local, TransportKind::Serialized] {
+                let folder = tempfile::tempdir().unwrap();
+                let mut setup = setup();
+                setup.transport = transport;
+                setup.view = ViewDistance::new(2);
+                let bricks = setup.content.blocks.state("bricks").unwrap();
+                let new = setup.generator.generate(pos);
+                assert!(!new.biomes().contains(&BiomeId::UNKNOWN));
+                let mut old = new.clone();
+                old.set(mark, bricks);
+                old.biomes_mut().fill(BiomeId::UNKNOWN);
+                let mut store = RedbStore::open(folder.path(), &setup.content).unwrap();
+                store.save_columns(&[Arc::new(old)]).unwrap();
+                drop(store);
+
+                setup.keep_in(folder.path(), None).unwrap();
+                if moody {
+                    setup.generator = Arc::new(Moody(setup.generator));
+                }
+                let mut player = Player::new(&gpu, (32, 18), setup, Pace::Simulated).unwrap();
+                player.play(&[Step::WaitLoaded], None).unwrap();
+                let world = &player.game.client().world;
+                assert_eq!(world.block(mark), Some(bricks), "not the saved column");
+                let biomes = world.column(pos).unwrap().biomes();
+                assert!(biomes == new.biomes(), "moody: {moody}, {transport:?}");
+                player.close().unwrap();
             }
         }
     }

@@ -200,7 +200,7 @@ impl Density {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use outcrop_types::{MAX_Y, column_index};
     use proptest::prelude::*;
@@ -215,7 +215,7 @@ mod tests {
     /// What was found out about lattice points, which are given by their numbers from the origin of
     /// the world. Only to save time.
     #[derive(Default)]
-    struct Known {
+    pub struct Known {
         values: HashMap<[i32; 3], f32>,
         floats: HashMap<[i32; 3], bool>,
     }
@@ -237,6 +237,16 @@ mod tests {
         shape.base - (y * 4) as f32 + shape.roughness * noise[0][0][0]
     }
 
+    /// The same, but without the rocks that float.
+    pub fn density_at(terrain: &Terrain, known: &mut Known, point: [i32; 3]) -> f32 {
+        let value = value(terrain, known, point);
+        if value > 0.0 && floats(terrain, known, point) {
+            GONE
+        } else {
+            value
+        }
+    }
+
     /// The slow way: one block at a time, every lattice point from its world position, nothing
     /// skipped.
     fn is_solid(terrain: &Terrain, known: &mut Known, x: i32, y: i32, z: i32) -> bool {
@@ -244,12 +254,7 @@ mod tests {
         let t = |v: i32| v.rem_euclid(4) as f32 / 4.0;
         let mut corner = |dx: i32, dy: i32, dz: i32| {
             let point = [cell(x) + dx, cell(y) + dy, cell(z) + dz];
-            let value = value(terrain, known, point);
-            if value > 0.0 && floats(terrain, known, point) {
-                GONE
-            } else {
-                value
-            }
+            density_at(terrain, known, point)
         };
         let mut along_y = |dx, dz| lerp(corner(dx, 0, dz), corner(dx, 1, dz), t(y));
         let mut along_z = |dx| lerp(along_y(dx, 0), along_y(dx, 1), t(z));
@@ -309,6 +314,74 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// With the rocks that float still there.
+    fn undropped(terrain: &Terrain, pos: ColumnPos) -> Density {
+        let mut layers = [[[0.0; POINTS]; POINTS]; LAYERS];
+        let [x, z] = [pos.x, pos.z].map(|v| std::array::from_fn(|i| lattice(v, i as i32)));
+        let shapes = terrain.land.column(pos).shapes;
+        let (first, count) = terrain.fill(&x, &z, &shapes, &mut layers);
+        Density {
+            first,
+            count,
+            layers,
+        }
+    }
+
+    /// Seed 1 has a rock in the air here, across the border of two columns. If the terrain changes,
+    /// look for another one: few places have any, so neither the hashes nor the test above need to
+    /// come across one.
+    #[test]
+    fn a_rock_that_floats_across_a_border_is_gone_on_both_sides() {
+        const WEST: ColumnPos = ColumnPos::new(42, 35);
+        let terrain = Terrain::new(1, content());
+        let mut known = Known::default();
+        // The blocks that each column loses at the border.
+        let [west, east] = [(WEST, 31), (WEST.offset(1, 0), 0)].map(|(pos, border)| {
+            let before = undropped(&terrain, pos);
+            let after = terrain.density(pos, &terrain.land.column(pos));
+            assert_eq!((after.first, after.count), (before.first, before.count));
+            // The rock is gone as a whole, and nothing else has changed.
+            let mut gone = 0;
+            for y in 0..before.count {
+                for (z, x) in (0..POINTS).flat_map(|z| (0..POINTS).map(move |x| (z, x))) {
+                    let was = before.layers[y][z][x];
+                    let point = [
+                        pos.x * CELLS as i32 + x as i32,
+                        MIN_Y / CELL as i32 + (before.first + y) as i32,
+                        pos.z * CELLS as i32 + z as i32,
+                    ];
+                    let floats = was > 0.0 && floats(&terrain, &mut known, point);
+                    gone += usize::from(floats);
+                    let expected = if floats { GONE } else { was };
+                    assert_eq!(after.layers[y][z][x], expected, "{pos:?} {x} {y} {z}");
+                }
+            }
+            assert!(gone > 0, "no rock floats in {pos:?} any more");
+
+            let mut lost = HashSet::new();
+            let (mut was, mut is) = ([false; COLUMN_AREA], [false; COLUMN_AREA]);
+            for y in before.solid_below()..before.open_from() {
+                before.solid(y, &mut was);
+                after.solid(y, &mut is);
+                assert!(
+                    was.iter().zip(&is).all(|(was, is)| was >= is),
+                    "more at {y}"
+                );
+                let border = (0..SECTION_SIZE).map(|z| (z, column_index(border, z)));
+                lost.extend(
+                    border
+                        .filter(|&(_, i)| was[i] && !is[i])
+                        .map(|(z, _)| (y, z)),
+                );
+            }
+            lost
+        });
+        assert!(
+            !west.is_disjoint(&east),
+            "it does not cross: {west:?} {east:?}"
+        );
     }
 
     #[test]

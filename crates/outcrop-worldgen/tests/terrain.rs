@@ -32,6 +32,7 @@ fn spread(generator: &TerrainGenerator, edge: i32, step: i32) -> Vec<Column> {
 }
 
 /// Every layer is one that some rule of the biome lays there, and all else is its ground.
+/// Which rule it has to be is tested in `surface`, against a slow reference.
 #[test]
 fn layers_follow_the_rules() {
     let content = content();

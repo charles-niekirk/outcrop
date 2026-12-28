@@ -569,6 +569,37 @@ fn the_colour_around_the_eye_goes_over_from_one_biome_to_the_next() {
     }
 }
 
+/// The same blocks in another biome: the colours change, also those next door.
+#[test]
+fn a_column_with_other_biomes_is_meshed_again_with_its_neighbours() {
+    let content = &*CONTENT;
+    let grass = content
+        .blocks
+        .state("grass_block")
+        .expect("in the base pack");
+    let biome = |name| content.biomes.id(name).expect("in the base pack");
+    let mut world = ClientWorld::new(Arc::clone(content), Arc::clone(&JOBS));
+    let mut screen = Screen::default();
+    let column = |pos, biome| {
+        let mut column = Column::empty(pos);
+        column.sections[4] = Arc::new(Section::uniform(grass));
+        column.biomes_mut().fill(biome);
+        Arc::new(column)
+    };
+    square(2).for_each(|pos| world.load(column(pos, biome("plains"))));
+    settle(&mut world, &camera(EYE), &mut screen);
+    let before = screen.meshes.clone();
+
+    let changed = ColumnPos::new(0, 0);
+    world.load(column(changed, biome("desert")));
+    settle(&mut world, &camera(EYE), &mut screen);
+    check(&world, content, &screen);
+    for pos in square(1) {
+        let section = pos.section(4);
+        assert!(screen.meshes[&section] != before[&section], "{pos:?}");
+    }
+}
+
 #[test]
 fn unloading_and_leaving_take_back_jobs() {
     let content = content();
