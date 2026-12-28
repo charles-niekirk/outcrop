@@ -82,7 +82,8 @@ impl Client {
         self.corrections
     }
 
-    /// How many blocks the player sees differently from the server, until it has answered.
+    /// How many blocks the player may see differently from the server, until it has answered:
+    /// those that they edited, and stairs next to them.
     pub fn unanswered_edits(&self) -> usize {
         self.edits.len()
     }
@@ -161,7 +162,8 @@ impl Client {
             }
             ServerMsg::ColumnUnloaded(pos) => self.world.unload(pos, sink),
             ServerMsg::BlocksChanged { section, blocks } => {
-                self.edits.change_blocks(&mut self.world, section, blocks);
+                self.edits
+                    .change_blocks(&mut self.world, &self.content.blocks, section, blocks);
             }
             ServerMsg::LightChanged { section, light } => {
                 self.edits
@@ -171,7 +173,8 @@ impl Client {
                 if !accepted {
                     tracing::debug!(seq, "the server refused an edit");
                 }
-                self.edits.answer(&mut self.world, seq, accepted);
+                self.edits
+                    .answer(&mut self.world, &self.content.blocks, seq, accepted);
             }
             ServerMsg::CorrectPosition {
                 seq,

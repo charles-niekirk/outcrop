@@ -45,6 +45,31 @@ pub fn place_at(
     (pos.in_world() && blocks.props(get(pos)?).replaceable).then_some(pos)
 }
 
+/// The state that a block has once it is at `pos`, whatever corner of stairs `state` says it is.
+/// Where not all around it is loaded, stairs are straight until it is.
+pub fn placed_state(
+    blocks: &BlockRegistry,
+    get: impl Fn(BlockPos) -> Option<BlockState>,
+    pos: BlockPos,
+    state: BlockState,
+) -> BlockState {
+    (blocks.joined(state, pos, get)).unwrap_or_else(|| blocks.alone(state))
+}
+
+/// The stairs next to `pos`, as they join now that the block there is another one. Some may be as
+/// they were. All others that change by an edit do so later, by themselves.
+pub fn joined_around(
+    blocks: &BlockRegistry,
+    get: impl Fn(BlockPos) -> Option<BlockState>,
+    pos: BlockPos,
+) -> [Option<(BlockPos, BlockState)>; 6] {
+    Direction::ALL.map(|side| {
+        let pos = pos.step(side);
+        let there = get(pos).filter(|there| blocks.props(*there).shape == Shape::Stairs)?;
+        Some((pos, blocks.joined(there, pos, &get)?))
+    })
+}
+
 /// Whether the block would be in the way of a body, whose box is `body`.
 pub fn is_in_the_way(props: &StateProps, pos: BlockPos, body: &Aabb) -> bool {
     let corner = pos.min_corner();

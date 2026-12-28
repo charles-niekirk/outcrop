@@ -11,9 +11,10 @@ use std::collections::VecDeque;
 
 use bevy_ecs::prelude::*;
 use glam::DVec3;
-use outcrop_content::Content;
+use outcrop_content::{BlockRegistry, Content};
 use outcrop_physics::{
-    Body, EYE_HEIGHT, REACH, distance_to, is_breakable, is_in_the_way, place_at,
+    Body, EYE_HEIGHT, REACH, distance_to, is_breakable, is_in_the_way, joined_around, place_at,
+    placed_state,
 };
 use outcrop_protocol::{ClientMsg, ServerMsg};
 use outcrop_types::{BlockPos, BlockState, ItemId};
@@ -121,6 +122,20 @@ fn is_placeable(content: &Content, state: BlockState) -> bool {
         && placed.any(|places| blocks.block_of(places) == block)
 }
 
+/// Puts a block where a player wants it, and lets the stairs next to it join it or let go. In the
+/// same tick, so that nobody ever sees them otherwise.
+fn set(chunks: &mut Chunks, blocks: &BlockRegistry, pos: BlockPos, state: BlockState) -> bool {
+    if chunks.set_block(pos, state).is_none() {
+        return false;
+    }
+    let get = |pos: BlockPos| Some(chunks.get(pos.column())?.get(pos));
+    for (pos, joined) in joined_around(blocks, get, pos).into_iter().flatten() {
+        // Quietly: what a corner is means nothing to those around it.
+        chunks.set_block_quietly(pos, joined);
+    }
+    true
+}
+
 /// Does what a player asks, if it is possible. `feet` says where all players stand, this one
 /// included.
 pub(crate) fn apply(
@@ -143,7 +158,7 @@ pub(crate) fn apply(
                 && near
                 && pos.in_world()
                 && get(chunks, pos).is_some_and(|there| is_breakable(blocks.props(there)))
-                && chunks.set_block(pos, BlockState::AIR).is_some();
+                && set(chunks, blocks, pos, BlockState::AIR);
             editor.answer(seq, accepted);
             if !accepted && near {
                 editor.doubt(pos);
@@ -160,12 +175,17 @@ pub(crate) fn apply(
                 .then(|| place_at(blocks, |pos| get(chunks, pos), against, face))
                 .flatten()
                 .filter(|_| is_placeable(content, state))
-                .filter(|&pos| {
+                // Which corner it is follows from what is there. The client only guessed.
+                .map(|pos| {
+                    let state = placed_state(blocks, |pos| get(chunks, pos), pos, state);
+                    (pos, state)
+                })
+                .filter(|&(pos, state)| {
                     let props = blocks.props(state);
                     let mut bodies = feet.iter().map(|feet| Body::PLAYER.bounds(*feet));
                     !bodies.any(|body| is_in_the_way(props, pos, &body))
                 });
-            let accepted = into.is_some_and(|pos| chunks.set_block(pos, state).is_some());
+            let accepted = into.is_some_and(|(pos, state)| set(chunks, blocks, pos, state));
             editor.answer(seq, accepted);
             if !accepted && near {
                 editor.doubt(against);

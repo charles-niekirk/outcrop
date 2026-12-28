@@ -379,6 +379,83 @@ fn no_more_than_so_many_blocks_are_woken_in_a_tick_and_all_are() {
     assert_eq!(left, [ALL, ALL - WOKEN_PER_TICK, 0]);
 }
 
+/// Any field of stairs that are all the wrong corner, much larger than what is done in a tick.
+#[test]
+fn stairs_are_put_right_a_bounded_number_in_a_tick() {
+    const WIDTH: i32 = 48;
+    let mut land = Land::new();
+    let room = Room::new(WIDTH, 1);
+    let mut before = Vec::new();
+    for (i, pos) in room.places().enumerate() {
+        let i = i as i32;
+        let facing = ["north", "south", "west", "east"][(i.wrapping_mul(0x9E37) >> 5 & 3) as usize];
+        let name = format!("cobble_stairs[facing={facing},corner=inner_left]");
+        land.set(pos, state(&name));
+        before.push((pos, state(&name)));
+    }
+    let mut most = 0;
+    let mut wrong = 0;
+    while land.chunks().updates.waiting() > 0 {
+        land.tick();
+        let now = land.blocks(&room);
+        let changed = now.iter().zip(&before).filter(|(a, b)| a != b).count();
+        (most, wrong) = (most.max(changed), wrong + changed);
+        before = now;
+    }
+    assert_eq!(most, CHANGES_PER_TICK);
+    // Each changed once: none of them had to follow another.
+    assert!(wrong > CHANGES_PER_TICK && wrong < before.len(), "{wrong}");
+    let chunks = land.chunks();
+    let get = |pos: BlockPos| Some(chunks.get(pos.column())?.get(pos));
+    for (pos, there) in before {
+        let joined = content().blocks.joined(there, pos, get);
+        assert_eq!(joined, Some(there), "{pos:?}");
+    }
+}
+
+/// Stairs at the edge of what is loaded: whether there are others next to them, nobody knows.
+#[test]
+fn stairs_wait_for_a_missing_neighbour_and_do_not_guess() {
+    let mut land = Land::new();
+    let column = |x| ColumnPos::new(x, 0);
+    let edge = (0..).find(|&x| land.chunks().get(column(x + 1)).is_none());
+    let edge = edge.unwrap();
+    assert!(!land.chunks().updates.is_active(column(edge)));
+    // The last block of the last column, and one behind it that bends it.
+    let here = BlockPos::new(edge * 32 + 31, GROUND, 5);
+    let behind = here.step(Direction::East);
+    let west = |corner| state(&format!("cobble_stairs[facing=west,corner={corner}]"));
+    land.set(here, west("inner_right"));
+    for _ in 0..20 {
+        land.tick();
+    }
+    assert_eq!(land.get(here), west("inner_right"));
+
+    // The player comes nearer.
+    let go = ClientMsg::Move(outcrop_protocol::MoveInput {
+        seq: 1,
+        position: glam::DVec3::new(f64::from(here.x), 100.0, 5.0),
+        velocity: glam::Vec3::ZERO,
+        yaw: 0.0,
+        pitch: 0.0,
+        on_ground: false,
+        sneaking: false,
+        flying: true,
+    });
+    land.client.send(go).unwrap();
+    let started = Instant::now();
+    while !land.chunks().updates.is_active(column(edge)) {
+        land.tick();
+        assert!(started.elapsed().as_secs() < 30, "stuck");
+        std::thread::yield_now();
+    }
+    land.rest();
+    assert_eq!(land.get(here), west("straight"));
+    land.set(behind, state("planks_stairs[facing=south]"));
+    land.rest();
+    assert_eq!(land.get(here), west("inner_left"));
+}
+
 /// A client in the same process keeps the last list until it has the next one.
 #[test]
 fn the_list_of_what_falls_is_used_again() {
