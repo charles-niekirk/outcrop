@@ -29,7 +29,7 @@ const PACK: &str = r#"{
     "lava": (shape: Fluid),
     // They hide nothing, but they darken what is next to a side they fill.
     "slab": (shape: Slab, properties: [Half]),
-    "stairs": (shape: Stairs, properties: [Facing, Half]),
+    "stairs": (shape: Stairs, properties: [Facing, Half, Corner]),
     // This one lets light through, and is like air.
     "clear_slab": (shape: Slab, render: Translucent),
 }"#;
@@ -540,7 +540,17 @@ fn paint<T: Copy>(voxels: &mut [T], boxes: &[(Box3, T)]) {
 
 fn any_state() -> impl Strategy<Value = BlockState> {
     // One past the end: damaged data, which reads as air.
-    (0..=registry().len() as u16).prop_map(BlockState)
+    let all = (0..=registry().len() as u16).map(BlockState);
+    let mut blocks: Vec<Vec<_>> = Vec::new();
+    for state in all {
+        let block = |state| registry().block_of(state);
+        match blocks.last_mut() {
+            Some(states) if block(states[0]) == block(state) => states.push(state),
+            _ => blocks.push(vec![state]),
+        }
+    }
+    // First the block, or most would be the one with the most states.
+    prop::sample::select(blocks).prop_flat_map(prop::sample::select)
 }
 
 proptest! {

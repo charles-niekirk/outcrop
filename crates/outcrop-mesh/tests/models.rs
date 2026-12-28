@@ -3,7 +3,7 @@
 
 mod common;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 
 use common::{MIDDLE, World, neighbour};
@@ -21,7 +21,7 @@ const PACK: &str = r#"{
     "stone": (),
     "glass": (render: Translucent),
     "slab": (shape: Slab, properties: [Half]),
-    "stairs": (shape: Stairs, properties: [Facing, Half]),
+    "stairs": (shape: Stairs, properties: [Facing, Half, Corner]),
     "clear_slab": (shape: Slab, render: Translucent, properties: [Half]),
     "plant": (shape: Cross, render: Cutout, tint: Grass),
     "torch": (shape: Torch, render: Cutout, properties: [Mount], light_emission: 14),
@@ -201,6 +201,52 @@ fn sides_that_touch_are_left_out() {
     assert_eq!(quads.iter().filter(|q| q.double_sided).count(), 2);
     assert_eq!(quads.len(), 2 + 5 + 6);
     assert!(quads.iter().all(|q| q.cutout == q.double_sided));
+}
+
+/// Of any two that touch, in every state, just that is drawn where one is filled and the other is
+/// not: none of what they hide from each other, and all of the rest.
+#[test]
+fn any_two_slabs_or_stairs_hide_what_they_share_and_no_more() {
+    let is_solid = |s: &BlockState| {
+        let props = registry().props(*s);
+        matches!(props.shape, Shape::Slab | Shape::Stairs) && props.render == RenderLayer::Opaque
+    };
+    let all = (0..registry().len()).map(|i| BlockState(i as u16));
+    let all: Vec<_> = all.filter(is_solid).collect();
+    assert_eq!(all.len(), 2 + 2 * 4 * 5);
+    for &one in &all {
+        for towards in [Direction::Up, Direction::South, Direction::East] {
+            // Each other one next to one of these, all in one section and none touching.
+            let mut world = World::empty();
+            let place = |i: usize| [i % 8 * 4, i / 64 * 4, i / 8 % 8 * 4].map(|c| c as i32 + 1);
+            let (dx, dy, dz) = towards.offset();
+            let mut filled = HashSet::new();
+            for (i, &other) in all.iter().enumerate() {
+                let [x, y, z] = place(i);
+                for (at, state) in [([x, y, z], one), ([x + dx, y + dy, z + dz], other)] {
+                    world.states[common::index(at.map(|c| c + MIDDLE))] = state;
+                    let octants = registry().props(state).octants();
+                    filled.extend((0..8).filter(|i| octants >> i & 1 == 1).map(|i| {
+                        let [x, y, z] = at.map(|c| 2 * c);
+                        [x + (i & 1), y + (i >> 2), z + (i >> 1 & 1)]
+                    }));
+                }
+            }
+            let mesh = mesh(&world.neighbourhood());
+            let quads = fields(&mesh.models);
+            for side in Direction::ALL {
+                let (dx, dy, dz) = side.offset();
+                let open = (filled.iter())
+                    .filter(|[x, y, z]| !filled.contains(&[x + dx, y + dy, z + dz]))
+                    .count() as i32;
+                let drawn = quads.iter().filter(|quad| quad.side == Some(side));
+                // Twice the area in sixteenths, of which an eighth's side has 8 by 8.
+                let drawn: i32 = drawn.map(|quad| normal(quad).abs().element_sum()).sum();
+                let name = registry().name(one);
+                assert_eq!(drawn, 128 * open, "{side:?} of {name} next to {towards:?}");
+            }
+        }
+    }
 }
 
 #[test]
