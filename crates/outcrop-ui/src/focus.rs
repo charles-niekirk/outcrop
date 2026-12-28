@@ -5,14 +5,19 @@
 //! it was used. In each frame at most one is. What comes after that waits for the next frame,
 //! because what was used may have changed the screen.
 
-use crate::{EditKey, PointerButton, Rect, Ui, UiEvent, Way, field::Editing};
+use crate::{
+    EditKey, PointerButton, Rect, Ui, UiEvent, Way,
+    field::{Editing, Ended},
+};
 
 /// Virtual pixels per notch of the wheel.
 const NOTCH: f32 = 24.0;
-/// How far the content of a list without widgets moves at a time.
-const LINE: i32 = 24;
+/// How far the content of a list moves at a time where it has nothing for the focus to go to.
+const STEP: i32 = 24;
 /// Kept visible around the widget that a list scrolls to, for the mark of the focus.
 const MARGIN: i32 = 2;
+/// How much of a widget shows at least while it has the focus, unless it is smaller.
+const SLIVER: i32 = 6;
 
 /// Tells widgets apart from one frame to the next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -27,7 +32,7 @@ pub(crate) enum Kind {
         more: bool,
     },
     Field,
-    /// A list without any widget in it, which has the focus itself in order to be read.
+    /// A list that shows no widget at the moment, and so has the focus itself in order to be read.
     Reader,
 }
 
@@ -47,13 +52,39 @@ impl Widget {
     fn seen(&self) -> Rect {
         self.rect.intersect(self.clip)
     }
+
+    /// Whether enough of it can be seen for it to have the focus.
+    fn is_shown(&self) -> bool {
+        shows(self.rect, self.clip)
+    }
+
+    /// The innermost list that moves when the focus goes on from here.
+    fn moves(&self) -> Option<Id> {
+        if self.kind == Kind::Reader {
+            Some(self.id)
+        } else {
+            self.list
+        }
+    }
+}
+
+fn shows(rect: Rect, clip: Rect) -> bool {
+    let seen = rect.intersect(clip);
+    !seen.is_empty() && seen.w >= rect.w.min(SLIVER) && seen.h >= rect.h.min(SLIVER)
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct List {
     pub id: Id,
+    /// The list that this one is in.
+    pub parent: Option<Id>,
+    pub layer: u8,
     /// Where its content shows.
     pub view: Rect,
+    /// What the content is cut off at, which is a little further out.
+    pub window: Rect,
+    /// What the list itself is cut off at.
+    pub clip: Rect,
     /// How far the content has moved up.
     pub offset: i32,
     /// The height of all of it.
@@ -66,6 +97,25 @@ impl List {
     pub fn furthest(&self) -> i32 {
         (self.content - self.view.h).max(0)
     }
+}
+
+/// A list and those around it, from the inside.
+fn chain(lists: &[List], from: Option<Id>) -> impl Iterator<Item = &List> {
+    let find = |id: Id| lists.iter().find(|list| list.id == id);
+    std::iter::successors(from.and_then(find), move |list| list.parent.and_then(find))
+}
+
+/// Whether a widget shows in the lists that it is in, up to but without `common`. What is around
+/// that may have to move first.
+fn shows_below(lists: &[List], widget: &Widget, common: Option<Id>) -> bool {
+    let inner = chain(lists, widget.list).take_while(|list| Some(list.id) != common);
+    let clip = inner.fold(Rect::EVERYTHING, |clip, list| clip.intersect(list.window));
+    shows(widget.rect, clip)
+}
+
+/// Whether nothing in this list can have the focus unless it moves. `widgets` are those in it.
+pub(crate) fn needs_reader(lists: &[List], widgets: &[Widget], list: &List) -> bool {
+    list.furthest() > 0 && !widgets.iter().any(|w| shows_below(lists, w, list.parent))
 }
 
 /// What happened to the widget with the focus.
@@ -85,14 +135,20 @@ pub(crate) struct Memory {
     pub widgets: Vec<Widget>,
     pub lists: Vec<List>,
     pub focus: Option<Id>,
-    /// Where that was, in case it goes away.
+    /// Where that was and in which list, in case it goes away.
     pub focus_rect: Rect,
+    focus_list: Option<Id>,
     /// What a button of the pointer went down on.
     pub held: Option<(Id, PointerButton)>,
+    /// What had the focus when a direction was last pressed, for its repeats.
+    pressed_on: Option<Id>,
     pub editing: Option<Editing>,
+    pub ended: Option<(Id, Ended)>,
     /// Something was used in the last frame, so the screen may have other widgets by now than
     /// those it had then. They are only known after a frame without input.
     pub used: bool,
+    /// Everything may be somewhere else: the screen has another size, or was under another one.
+    pub moved: bool,
 }
 
 impl Memory {
@@ -100,24 +156,44 @@ impl Memory {
         self.widgets.iter().find(|widget| widget.id == id)
     }
 
+    /// Keeps where the widget with the focus is.
+    pub fn note_focus(&mut self) {
+        if let Some(&widget) = self.focus.and_then(|id| self.find(id)) {
+            self.focus_rect = widget.rect;
+            self.focus_list = widget.moves();
+        }
+    }
+
+    /// Another screen takes over. What was going on ends, and only what was typed stays.
+    pub fn cover(&mut self) {
+        self.held = None;
+        self.pressed_on = None;
+        self.stop_typing();
+        self.moved = true;
+    }
+
     fn top_layer(&self) -> u8 {
-        top_layer(&self.widgets)
+        self.widgets.iter().map(|w| w.layer).max().unwrap_or(0)
     }
 
     /// The widget that can be seen at this place.
     fn at(&self, place: Option<(i32, i32)>) -> Option<Widget> {
         let (x, y) = place?;
         let top = self.top_layer();
-        let mut widgets = self.widgets.iter().rev();
-        widgets
-            .find(|widget| widget.layer == top && widget.seen().contains(x, y))
-            .copied()
+        let mut hits = (self.widgets.iter().rev())
+            .filter(|widget| widget.layer == top && widget.seen().contains(x, y));
+        let reader = hits.clone().next();
+        // A list has a part of a widget in it even while it has the focus itself.
+        let hit = hits.find(|widget| widget.kind != Kind::Reader);
+        hit.or(reader).copied()
     }
 
     /// Ends typing and keeps what was typed.
     fn stop_typing(&mut self) {
         if let Some(editing) = self.editing.take() {
             self.focus = Some(editing.id);
+            // The letters are still among the widgets, and are gone in the next frame.
+            self.used |= editing.picker.is_some();
         }
     }
 
@@ -130,17 +206,20 @@ impl Memory {
         std::mem::replace(&mut list.offset, to) != to
     }
 
-    /// Gives a widget the focus and scrolls to it. Whether that moved anything.
-    fn focus_on(&mut self, widget: Widget) -> bool {
-        self.focus = Some(widget.id);
-        let siblings = || self.widgets.iter().filter(|w| w.list == widget.list);
-        let is_first = siblings().next().is_some_and(|w| w.id == widget.id);
-        let is_last = siblings().next_back().is_some_and(|w| w.id == widget.id);
-        let Some(list) = self.lists.iter().find(|l| Some(l.id) == widget.list) else {
-            return false;
-        };
-        let top = widget.rect.y - list.view.y + list.offset;
-        let bottom = top + widget.rect.h;
+    /// Whether a widget is in a list, or in one that is in it.
+    fn is_in(&self, widget: &Widget, list: Id) -> bool {
+        chain(&self.lists, widget.list).any(|l| l.id == list)
+    }
+
+    /// How far a list has to move for a widget in it to be seen, which is at `rect`, and which list
+    /// is around that one.
+    fn scroll_for(&self, widget: Id, rect: Rect, list: Id) -> Option<(i32, Option<Id>)> {
+        let list = self.lists.iter().find(|l| l.id == list)?;
+        let inside = || self.widgets.iter().filter(|w| self.is_in(w, list.id));
+        let is_first = inside().next().is_some_and(|w| w.id == widget);
+        let is_last = inside().next_back().is_some_and(|w| w.id == widget);
+        let top = rect.y - list.view.y + list.offset;
+        let bottom = top + rect.h;
         // What is above the first widget can only be read if the list goes there with it.
         let to = if list.complete && is_first && bottom <= list.view.h {
             0
@@ -151,42 +230,191 @@ impl Memory {
             // The top counts if there is no room for all of it.
             list.offset.max(lowest).min(top - MARGIN)
         };
-        let (list, by) = (list.id, to - list.offset);
-        self.scroll(list, by)
+        Some((to.clamp(0, list.furthest()) - list.offset, list.parent))
     }
 
-    /// Where the focus goes from `from`.
-    fn neighbour(&self, from: &Widget, way: Way) -> Option<Widget> {
-        let candidates = self.reachable(from);
-        let score = |to: &Widget| distance(from.rect, to.rect, way);
-        let scored = candidates.filter_map(|to| Some((score(&to)?, to)));
-        scored.min_by_key(|(score, _)| *score).map(|(_, to)| to)
+    /// Gives a widget the focus and scrolls to it. Whether that moved anything.
+    fn focus_on(&mut self, widget: Widget) -> bool {
+        self.focus = Some(widget.id);
+        let mut moved = false;
+        let mut rect = widget.rect;
+        let mut next = widget.list;
+        while let Some(list) = next {
+            let Some((by, around)) = self.scroll_for(widget.id, rect, list) else {
+                break;
+            };
+            moved |= self.scroll(list, by);
+            rect = rect.moved(-by);
+            next = around;
+        }
+        moved
     }
 
-    /// What the focus may go to: what can be seen, and in its own list also what cannot.
-    fn reachable(&self, from: &Widget) -> impl Iterator<Item = Widget> + use<'_> {
-        let from = *from;
-        let own = move |to: &Widget| to.list.is_some() && to.list == from.list;
+    /// Whether nothing is passed over unseen on the way to a widget.
+    fn is_near(&self, widget: Widget) -> bool {
+        let mut rect = widget.rect;
+        chain(&self.lists, widget.list).all(|list| {
+            let by = self.scroll_for(widget.id, rect, list.id);
+            let by = by.map_or(0, |(by, _)| by);
+            rect = rect.moved(-by);
+            by.abs() <= list.view.h
+        })
+    }
+
+    /// The widgets that the focus can go to from `from`: those that show, and those that would if
+    /// a list moved that `from` is in as well.
+    fn reachable(&self, from: Widget) -> impl Iterator<Item = Widget> + use<'_> {
+        let own = move || chain(&self.lists, from.moves());
+        let shows = move |to: &Widget| {
+            let common = own().find(|list| self.is_in(to, list.id));
+            common.map_or_else(
+                || to.is_shown(),
+                |common| shows_below(&self.lists, to, Some(common.id)),
+            )
+        };
         self.widgets
             .iter()
-            .filter(move |to| to.layer == from.layer && to.id != from.id)
-            .filter(move |to| own(to) || !to.seen().is_empty())
+            .filter(move |to| to.layer == from.layer && to.id != from.id && shows(to))
             .copied()
     }
 
-    /// The one after `from` in the order in which they are called, or before it.
-    fn following(&self, from: &Widget, forward: bool) -> Option<Widget> {
-        let place = |id| self.widgets.iter().position(|w| w.id == id).unwrap_or(0);
-        let (count, start) = (self.widgets.len(), place(from.id));
-        self.reachable(from).min_by_key(|to| {
-            let ahead = (place(to.id) + count - start) % count;
-            if forward { ahead } else { count - ahead }
-        })
+    fn nearest(
+        from: &Widget,
+        way: Way,
+        candidates: impl Iterator<Item = Widget>,
+    ) -> Option<Widget> {
+        let scored = candidates.filter_map(|to| Some((distance(from.rect, to.rect, way)?, to)));
+        scored.min_by_key(|(score, _)| *score).map(|(_, to)| to)
     }
-}
 
-pub(crate) fn top_layer(widgets: &[Widget]) -> u8 {
-    widgets.iter().map(|w| w.layer).max().unwrap_or(0)
+    /// Goes from a widget to the one on that side. Lists first go to their end, a step at a time
+    /// where nothing is near, so that everything in them can be seen. Whether anything moved.
+    fn go(&mut self, from: Widget, way: Way) -> bool {
+        let step = match way {
+            Way::Up => -STEP,
+            Way::Down => STEP,
+            Way::Left | Way::Right => {
+                let shown = self.reachable(from).filter(Widget::is_shown);
+                let hidden = self.reachable(from).filter(|to| self.is_near(*to));
+                let to = Self::nearest(&from, way, shown);
+                let to = to.or_else(|| Self::nearest(&from, way, hidden));
+                return to.is_some_and(|to| self.focus_on(to));
+            }
+        };
+        let mut next = from.moves();
+        while let Some(list) = next {
+            let inside = self.reachable(from).filter(|to| self.is_in(to, list));
+            if let Some(to) = Self::nearest(&from, way, inside)
+                && self.is_near(to)
+            {
+                return self.focus_on(to);
+            }
+            if self.scroll(list, step) {
+                if from.kind == Kind::Reader && list == from.id {
+                    // What is read should not lie half outside of the list around it.
+                    self.focus_on(from);
+                }
+                return true;
+            }
+            next = chain(&self.lists, Some(list)).nth(1).map(|list| list.id);
+        }
+        let to = Self::nearest(&from, way, self.reachable(from));
+        to.is_some_and(|to| self.focus_on(to))
+    }
+
+    /// Where a widget comes in the order in which they are called.
+    fn place_of(&self, widget: &Widget) -> usize {
+        let place = self.widgets.iter().position(|w| w.id == widget.id);
+        place.unwrap_or(0)
+    }
+
+    /// Goes to the widget that is called after `from`, or before it, and from the last to the
+    /// first. Whether anything moved.
+    fn go_on(&mut self, from: Widget, forward: bool) -> bool {
+        let start = self.place_of(&from);
+        let mut next = from.moves();
+        while let Some(list) = next {
+            let is_ahead = |to: &Widget| {
+                if from.kind == Kind::Reader && self.is_in(to, from.id) {
+                    // It is called after everything in it, but nothing of that shows now.
+                    let middle = from.rect.y + from.rect.h / 2;
+                    (to.rect.y > middle) == forward
+                } else {
+                    (self.place_of(to) > start) == forward
+                }
+            };
+            let to = {
+                let inside = self.reachable(from).filter(|to| self.is_in(to, list));
+                let mut ahead = inside.filter(is_ahead);
+                if forward { ahead.next() } else { ahead.last() }
+            };
+            if let Some(to) = to {
+                return self.focus_on(to);
+            }
+            // There may be more than what is known.
+            let step = if forward { STEP } else { -STEP };
+            let around = chain(&self.lists, Some(list)).nth(1).map(|list| list.id);
+            let is_complete = chain(&self.lists, Some(list)).any(|l| l.id == list && l.complete);
+            if !is_complete && self.scroll(list, step) {
+                return true;
+            }
+            next = around;
+        }
+        let count = self.widgets.len();
+        let to = self.reachable(from).min_by_key(|to| {
+            let ahead = (self.place_of(to) + count - start) % count;
+            if forward { ahead } else { count - ahead }
+        });
+        to.is_some_and(|to| self.focus_on(to))
+    }
+
+    /// Finds the focus for the next frame, after everything was drawn. It is always on something
+    /// that can be seen.
+    pub fn settle_focus(&mut self) {
+        let top = self.top_layer();
+        let known = self.focus.and_then(|id| self.find(id)).copied();
+        let can_stay = known.filter(|w| w.layer == top);
+        let mut chosen = can_stay.filter(Widget::is_shown);
+        if let Some(widget) = can_stay
+            && chosen.is_none()
+            && self.moved
+            && self.focus_on(widget)
+        {
+            // It comes back into view in the next frame.
+            self.used = true;
+            chosen = Some(widget);
+        }
+        let shown = |w: &&Widget| w.layer == top && w.is_shown();
+        // It is gone or out of sight: a line that was deleted, for example. What is next to it is
+        // next, in the same list if possible. If something has opened above it, or if the screen
+        // is new, that is read from its beginning.
+        if chosen.is_none() && self.focus.is_some() && known.is_none_or(|w| w.layer == top) {
+            let rect = known.map_or(self.focus_rect, |w| w.rect);
+            let list = known.map_or(self.focus_list, |w| w.moves());
+            let middle = |r: Rect| (2 * r.x + r.w, 2 * r.y + r.h);
+            let (x, y) = middle(rect);
+            let away = |w: &&Widget| {
+                let (to_x, to_y) = middle(w.rect);
+                (to_x - x).abs() + (to_y - y).abs()
+            };
+            let near = |list: Option<Id>| {
+                let inside =
+                    |w: &&Widget| list.is_none_or(|list| w.id == list || self.is_in(w, list));
+                let widgets = self.widgets.iter().filter(shown);
+                widgets.filter(inside).min_by_key(away).copied()
+            };
+            let mut lists = chain(&self.lists, list).map(|list| Some(list.id));
+            chosen = lists.find_map(near).or_else(|| near(None));
+        }
+        let chosen = chosen.or_else(|| self.widgets.iter().find(shown).copied());
+        self.focus = chosen.map(|w| w.id);
+        self.note_focus();
+        // Nobody types where it cannot be seen.
+        let typing = self.editing.as_ref().filter(|e| e.picker.is_none());
+        if typing.is_some_and(|editing| self.focus != Some(editing.id)) {
+            self.editing = None;
+        }
+    }
 }
 
 /// How far `to` is from `from` for somebody who goes this way. None if it does not lie there. What
@@ -214,20 +442,25 @@ fn distance(from: Rect, to: Rect, way: Way) -> Option<(i32, i32)> {
 impl Ui {
     /// Goes through what the player did, up to the first thing that a widget has to act on.
     pub(crate) fn take_input(&mut self) {
+        // What the last frame knew may be wrong by now.
+        let quiet = std::mem::take(&mut self.memory.used) || self.memory.moved;
         while let Some(&event) = self.queue.front() {
-            // A drag goes on to the last place that is known. Everything else waits.
-            let drags = matches!(event, UiEvent::Pointer { .. });
-            if self.ended.is_some() || (self.fired.is_some() && !drags) {
+            // A slider follows the pointer in every frame. Everything else waits.
+            let drags = matches!(event, UiEvent::Pointer { .. }) && self.held_slider().is_some();
+            if self.memory.ended.is_some() || ((quiet || self.fired.is_some()) && !drags) {
                 return;
             }
             // The field takes these when it is called.
             let is_text = matches!(event, UiEvent::Text(_) | UiEvent::Edit(_));
-            let is_caret = matches!(event, UiEvent::Move(Way::Left | Way::Right));
+            let is_caret = matches!(
+                event,
+                UiEvent::Move(Way::Left | Way::Right) | UiEvent::Repeat(Way::Left | Way::Right)
+            );
             if is_text && self.memory.editing.is_some() || is_caret && self.is_typing() {
                 return;
             }
             self.queue.pop_front();
-            if self.handle(event) {
+            if self.handle(event) || self.memory.used {
                 return;
             }
         }
@@ -247,19 +480,25 @@ impl Ui {
                 if typing {
                     self.memory.stop_typing();
                 }
-                self.go(way)
+                self.memory.pressed_on = self.memory.focus;
+                self.go(way, false)
+            }
+            UiEvent::Repeat(way) => {
+                if typing {
+                    self.memory.stop_typing();
+                }
+                self.go(way, true)
             }
             UiEvent::Next | UiEvent::Previous => {
                 self.memory.stop_typing();
                 let memory = &mut self.memory;
-                let from = memory.focus.and_then(|id| memory.find(id));
-                let to = from.and_then(|from| memory.following(from, event == UiEvent::Next));
-                to.is_some_and(|to| memory.focus_on(to))
+                let from = memory.focus.and_then(|id| memory.find(id)).copied();
+                from.is_some_and(|from| memory.go_on(from, event == UiEvent::Next))
             }
             UiEvent::Confirm if typing => self.end_typing(true),
-            UiEvent::Confirm => self.fire(Fired::Confirm),
+            UiEvent::Confirm => self.fire(self.memory.focus, Fired::Confirm),
             UiEvent::Alternate if typing => false,
-            UiEvent::Alternate => self.fire(Fired::Alternate),
+            UiEvent::Alternate => self.fire(self.memory.focus, Fired::Alternate),
             UiEvent::Cancel => {
                 if self.memory.editing.is_some() {
                     return self.end_typing(false);
@@ -285,11 +524,13 @@ impl Ui {
                 let held = self.memory.held.take();
                 let hit = self.memory.at(self.pointer);
                 match hit {
-                    Some(hit) if held == Some((hit.id, button)) && hit.kind == Kind::Button => self
-                        .fire(match button {
+                    Some(hit) if held == Some((hit.id, button)) && hit.kind == Kind::Button => {
+                        let fired = match button {
                             PointerButton::Primary => Fired::Confirm,
                             PointerButton::Secondary => Fired::Alternate,
-                        }),
+                        };
+                        self.fire(Some(hit.id), fired)
+                    }
                     _ => false,
                 }
             }
@@ -298,52 +539,77 @@ impl Ui {
                 // Not a number and infinities end here.
                 let whole = if whole.is_finite() { whole } else { 0.0 };
                 self.scroll_rest = whole.fract();
+                let by = -(whole.trunc() as i32).max(-i32::MAX);
                 let memory = &mut self.memory;
-                let over =
-                    |list: &&List| self.pointer.is_some_and(|(x, y)| list.view.contains(x, y));
-                let list = memory.lists.iter().rev().find(over).map(|list| list.id);
-                let of_focus = || memory.focus.and_then(|id| memory.find(id)?.list);
-                let list = list.or_else(of_focus);
-                list.is_some_and(|list| {
-                    memory.scroll(list, (whole.trunc() as i32).saturating_neg())
-                })
+                let top = memory.top_layer();
+                let over = |list: &&List| {
+                    let seen = list.view.intersect(list.clip);
+                    let is_over = self.pointer.is_some_and(|(x, y)| seen.contains(x, y));
+                    is_over && list.layer == top
+                };
+                let of_focus = || memory.focus.and_then(|id| memory.find(id)?.moves());
+                // A list comes before the one that it is in.
+                let list = memory.lists.iter().find(over).map(|list| list.id);
+                let mut next = list.or_else(of_focus);
+                while let Some(list) = next {
+                    if memory.scroll(list, by) {
+                        return true;
+                    }
+                    next = chain(&memory.lists, Some(list)).nth(1).map(|l| l.id);
+                }
+                false
             }
             // Nobody is typing.
             UiEvent::Text(_) | UiEvent::Edit(_) => false,
         }
     }
 
-    fn fire(&mut self, fired: Fired) -> bool {
-        self.fired = Some(fired);
-        true
+    fn fire(&mut self, widget: Option<Id>, fired: Fired) -> bool {
+        self.fired = widget.map(|widget| (widget, fired));
+        self.fired.is_some()
     }
 
-    fn go(&mut self, way: Way) -> bool {
+    fn go(&mut self, way: Way, repeated: bool) -> bool {
         let memory = &mut self.memory;
         let Some(from) = memory.focus.and_then(|id| memory.find(id)).copied() else {
             return false;
         };
-        match (from.kind, way) {
-            (Kind::Slider { less: true, .. }, Way::Left) => return self.fire(Fired::Less),
-            (Kind::Slider { more: true, .. }, Way::Right) => return self.fire(Fired::More),
-            (Kind::Reader, Way::Up) if memory.scroll(from.id, -LINE) => return true,
-            (Kind::Reader, Way::Down) if memory.scroll(from.id, LINE) => return true,
-            _ => {}
+        if let (Kind::Slider { less, more }, Way::Left | Way::Right) = (from.kind, way) {
+            let (has_room, fired) = match way {
+                Way::Left => (less, Fired::Less),
+                _ => (more, Fired::More),
+            };
+            // Whoever holds the direction means the widget that they began on, and not one that
+            // the focus came to since, nor what is beyond the end of the slider.
+            if repeated && !(has_room && memory.pressed_on == Some(from.id)) {
+                return false;
+            }
+            if has_room {
+                return self.fire(Some(from.id), fired);
+            }
         }
-        let to = memory.neighbour(&from, way);
-        to.is_some_and(|to| memory.focus_on(to))
+        memory.go(from, way)
+    }
+
+    /// The slider that the pointer drags.
+    fn held_slider(&self) -> Option<Id> {
+        let (id, button) = self.memory.held?;
+        let widget = self.memory.find(id)?;
+        let is_slider = matches!(widget.kind, Kind::Slider { .. });
+        (is_slider && button == PointerButton::Primary).then_some(id)
     }
 
     /// The pointer gives the focus to what it moves over, so that only one thing is marked.
     fn point_to(&mut self, (x, y): (i32, i32), typing: bool) {
-        let memory = &mut self.memory;
-        if let Some((held, button)) = memory.held {
-            let is_slider = |w: &Widget| matches!(w.kind, Kind::Slider { .. });
-            if button == PointerButton::Primary && memory.find(held).is_some_and(is_slider) {
-                self.fired = Some(Fired::At(x));
-            }
-        } else if !typing && let Some(hit) = memory.at(Some((x, y))) {
-            memory.focus = Some(hit.id);
+        if let Some(slider) = self.held_slider() {
+            self.memory.focus = Some(slider);
+            self.fire(Some(slider), Fired::At(x));
+        } else if self.memory.held.is_none()
+            && !typing
+            && let Some(hit) = self.memory.at(Some((x, y)))
+            && hit.is_shown()
+        {
+            self.memory.focus = Some(hit.id);
         }
     }
 
@@ -358,12 +624,17 @@ impl Ui {
         let Some(hit) = hit else {
             return false;
         };
+        if !hit.is_shown() {
+            // A sliver at the edge of a list: too little to tell what it is, so it is shown first.
+            memory.focus_on(hit);
+            return true;
+        }
         memory.focus = Some(hit.id);
         memory.held = Some((hit.id, button));
         let takes_place = matches!(hit.kind, Kind::Slider { .. } | Kind::Field);
         match self.pointer {
             Some((x, _)) if takes_place && button == PointerButton::Primary => {
-                self.fire(Fired::At(x))
+                self.fire(Some(hit.id), Fired::At(x))
             }
             _ => false,
         }
@@ -374,43 +645,15 @@ impl Ui {
         let edit = match *self.queue.front()? {
             UiEvent::Text(c) => Edit::Insert(c),
             UiEvent::Edit(key) => Edit::Key(key),
-            UiEvent::Move(Way::Left) if !letters_only => Edit::Back,
-            UiEvent::Move(Way::Right) if !letters_only => Edit::Forward,
+            UiEvent::Move(way) | UiEvent::Repeat(way) if !letters_only => match way {
+                Way::Left => Edit::Back,
+                Way::Right => Edit::Forward,
+                Way::Up | Way::Down => return None,
+            },
             _ => return None,
         };
         self.queue.pop_front();
         Some(edit)
-    }
-
-    /// Finds the focus for the next frame, after everything was drawn.
-    pub(crate) fn settle_focus(&mut self) {
-        let top = top_layer(&self.widgets);
-        let memory = &mut self.memory;
-        let known = self.widgets.iter().find(|w| Some(w.id) == memory.focus);
-        let chosen = match known {
-            Some(widget) if widget.layer == top => Some(widget),
-            // Something has opened above it, which is to be read from its beginning. The same goes
-            // for a new screen.
-            Some(_) => None,
-            None if memory.focus.is_none() => None,
-            // It is gone: a line that was deleted, for example. What is next to it is next.
-            None => {
-                let middle = |r: Rect| (2 * r.x + r.w, 2 * r.y + r.h);
-                let (x, y) = middle(memory.focus_rect);
-                let visible = |w: &&Widget| w.layer == top && !w.seen().is_empty();
-                self.widgets.iter().filter(visible).min_by_key(|w| {
-                    let (to_x, to_y) = middle(w.rect);
-                    (to_x - x).abs() + (to_y - y).abs()
-                })
-            }
-        };
-        let first = || {
-            let mut widgets = self.widgets.iter();
-            widgets.find(|w| w.layer == top && !w.seen().is_empty())
-        };
-        let chosen = chosen.or_else(first);
-        memory.focus = chosen.map(|w| w.id);
-        memory.focus_rect = chosen.map_or(memory.focus_rect, |w| w.rect);
     }
 }
 

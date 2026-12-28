@@ -91,9 +91,25 @@ impl ScreenStack {
         self.apply(ScreenAction::push(screen));
     }
 
-    /// Closes all of them.
-    pub fn clear(&mut self) {
+    /// Closes the one on top, as [`ScreenAction::Pop`] does. Whether there was one.
+    pub fn pop(&mut self, ui: &mut Ui) -> bool {
+        let was_open = !self.is_empty();
+        self.apply(ScreenAction::Pop);
+        self.forget_if_empty(ui);
+        was_open
+    }
+
+    /// Closes all of them, and forgets what the player did that none has acted on yet.
+    pub fn clear(&mut self, ui: &mut Ui) {
         self.entries.clear();
+        self.forget_if_empty(ui);
+    }
+
+    /// What was meant for the last screen is not for the one that opens next.
+    fn forget_if_empty(&self, ui: &mut Ui) {
+        if self.is_empty() {
+            ui.drop_input();
+        }
     }
 
     /// Whether there is none, so that the player is in the world.
@@ -106,8 +122,8 @@ impl ScreenStack {
     }
 
     /// Runs one frame. After it, [`Ui::draw_list`] has what is to be seen. What the player did
-    /// before is acted on now; do not hand `ui` anything while there is no screen, or the next
-    /// one gets it.
+    /// before is acted on now, and forgotten if there is no screen. That goes for the place of the
+    /// pointer, too, so say where it is when the first screen opens.
     pub fn frame(&mut self, ui: &mut Ui, ctx: &mut ScreenCtx) {
         ui.start_frame(ctx.elapsed);
         let covering = self.entries.iter().rposition(|entry| entry.screen.covers());
@@ -132,6 +148,7 @@ impl ScreenStack {
             }
         }
         self.apply(action);
+        self.forget_if_empty(ui);
     }
 
     fn apply(&mut self, action: ScreenAction) {
@@ -147,6 +164,9 @@ impl ScreenStack {
                 screen
             }
         };
+        if let Some(below) = self.entries.last_mut() {
+            below.memory.cover();
+        }
         self.entries.push(Entry {
             screen,
             memory: Memory::default(),

@@ -1,11 +1,11 @@
 //! Shared by the tests and the benchmark, neither of which uses all of it.
 #![allow(dead_code)]
 
-use std::path::PathBuf;
+use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use outcrop_ui::{
-    Anchor, Art, Icon, Lang, Screen, ScreenAction, ScreenCtx, ScreenStack, Slot, Ui, UiEvent, Way,
-    Width, raw,
+    Anchor, Art, Icon, Lang, PointerButton, Response, Screen, ScreenAction, ScreenCtx, ScreenStack,
+    Slot, Ui, UiEvent, Way, Width, raw,
 };
 
 pub fn packs() -> [PathBuf; 1] {
@@ -91,5 +91,78 @@ impl Screen for Full {
             });
         });
         ScreenAction::Stay
+    }
+}
+
+const SIZE: (u32, u32) = (1280, 720);
+const SCALE: f32 = 3.0;
+
+/// A screen from a closure, which keeps what it wants to say in `log`.
+pub struct Closure<F>(pub F);
+
+impl<F: FnMut(&mut Ui) -> ScreenAction> Screen for Closure<F> {
+    fn ui(&mut self, ui: &mut Ui, _: &mut ScreenCtx) -> ScreenAction {
+        (self.0)(ui)
+    }
+}
+
+pub type Log = Rc<RefCell<Vec<String>>>;
+
+pub struct Table {
+    pub ui: Ui,
+    pub stack: ScreenStack,
+    pub log: Log,
+}
+
+impl Table {
+    pub fn new(mut draw: impl FnMut(&mut Ui, &mut Vec<String>) -> ScreenAction + 'static) -> Self {
+        let log = Log::default();
+        let mut stack = ScreenStack::new();
+        let kept = Rc::clone(&log);
+        stack.push(Closure(move |ui: &mut Ui| draw(ui, &mut kept.borrow_mut())));
+        let mut table = Self {
+            ui: ui(SIZE),
+            stack,
+            log,
+        };
+        table.run();
+        assert_eq!(table.said(), [""; 0], "nothing happens by itself");
+        table
+    }
+
+    pub fn run(&mut self) {
+        run(&mut self.stack, &mut self.ui);
+    }
+
+    /// What happened since the last call.
+    pub fn said(&self) -> Vec<String> {
+        std::mem::take(&mut self.log.borrow_mut())
+    }
+
+    pub fn after(&mut self, events: impl IntoIterator<Item = UiEvent>) -> Vec<String> {
+        events.into_iter().for_each(|event| self.ui.push(event));
+        self.run();
+        self.said()
+    }
+
+    /// Moves the pointer to a place in virtual pixels.
+    pub fn point(x: i32, y: i32) -> UiEvent {
+        UiEvent::Pointer {
+            x: (x as f32 + 0.5) * SCALE,
+            y: (y as f32 + 0.5) * SCALE,
+        }
+    }
+}
+
+pub const PRESS: UiEvent = UiEvent::Press(PointerButton::Primary);
+pub const RELEASE: UiEvent = UiEvent::Release(PointerButton::Primary);
+pub const OK: UiEvent = UiEvent::Confirm;
+
+pub fn note(log: &mut Vec<String>, name: &str, response: Response) {
+    if response.clicked {
+        log.push(name.to_owned());
+    }
+    if response.alternate {
+        log.push(format!("{name} alternate"));
     }
 }

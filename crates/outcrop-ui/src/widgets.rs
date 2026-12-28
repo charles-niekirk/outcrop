@@ -134,10 +134,11 @@ impl Ui {
     }
 
     /// A whole number in a range, changed by `step` at a time. The text of `name` gets it as `{0}`.
-    /// Whether the player has just changed it.
+    /// Whether the player has just changed it. Nothing else changes it: a value outside of the
+    /// range stays until then.
     ///
-    /// Left and right change it, and go on to what is beside it only at the ends of the range. So
-    /// it is best put on a line of its own.
+    /// Left and right change it, and go on to what is beside it only when they are pressed anew at
+    /// the end of the range.
     pub fn slider(
         &mut self,
         name: &str,
@@ -150,11 +151,11 @@ impl Ui {
         let before = *value;
         let rect = self.take(CONTROL);
         let id = self.id_of(key(name));
-        let kind = Kind::Slider {
-            less: before > min,
-            more: before < max,
+        let kind = |value: i32| Kind::Slider {
+            less: value > min,
+            more: value < max,
         };
-        let response = self.register(id, rect, kind);
+        let response = self.register(id, rect, kind(before));
 
         let knob = art::KNOB;
         let (w, h) = (i32::from(knob.w), i32::from(knob.h));
@@ -162,13 +163,12 @@ impl Ui {
         let from = rect.x + 2;
         let room = i64::from((rect.w - 4 - w).max(1));
         let span = i64::from(max) - i64::from(min);
-        let fired = self.fired.filter(|_| response.focused);
-        *value = match fired {
-            Some(Fired::Less) => before.saturating_sub(step),
-            Some(Fired::More) => before.saturating_add(step),
+        let changed = match self.fired_on(id) {
+            Some(Fired::Less) => Some(before.saturating_sub(step)),
+            Some(Fired::More) => Some(before.saturating_add(step)),
             Some(Fired::At(x)) => {
                 let at = i64::from(x - from - w / 2).clamp(0, room);
-                if at == room {
+                Some(if at == room {
                     // Also where the steps do not end there.
                     max
                 } else {
@@ -176,14 +176,20 @@ impl Ui {
                     // To the nearest step.
                     let steps = (2 * at * span + room * step) / (2 * room * step);
                     (i64::from(min) + steps * step).min(max.into()) as i32
-                }
+                })
             }
-            _ => before,
+            _ => None,
+        };
+        if let Some(changed) = changed {
+            *value = changed.clamp(min, max);
+            // The next frame goes by this, and may get more to do than one thing.
+            if let Some(widget) = self.widgets.last_mut() {
+                widget.kind = kind(*value);
+            }
         }
-        .clamp(min, max);
 
         self.slice(rect, art::INSET);
-        let share = i64::from(*value) - i64::from(min);
+        let share = i64::from((*value).clamp(min, max)) - i64::from(min);
         let at = (room * share / span.max(1)) as i32;
         // Filled up to the handle, which is thin, so that the text over it can be read.
         let filled = Rect::new(from, rect.y + 2, at, h);
@@ -225,7 +231,7 @@ impl Ui {
         let id = self.id(&name);
         let response = self.register(id, rect, Kind::Button);
         if selected {
-            self.slice(rect, art::INSET_ACTIVE);
+            self.slice(rect, art::SLOT_SELECTED);
         } else {
             self.button_face(rect, response);
         }
@@ -255,16 +261,18 @@ impl Ui {
                 .push(inside, Sheet::Icons, [x, y, w, h], colour, self.clip);
         }
         if slot.count > 1 {
-            let style = TextStyle {
-                align: Align::End,
-                shadow: true,
-                ..TextStyle::default()
-            };
-            // Its feet stand on the edge of the picture.
-            let corner = Rect::new(rect.x + 1, rect.bottom() - LINE, SLOT - 2, LINE);
             let mut digits = [0; 10];
             let count = digits_of(slot.count, &mut digits);
-            self.draw_line(count, corner, style);
+            let x = rect.right() - 2 - self.text_width(count);
+            // Its feet stand on the edge of the picture.
+            let y = rect.bottom() - LINE;
+            // A line around it, because a picture can have any colour.
+            for (dx, dy) in (0..9).map(|i| (i % 3 - 1, i / 3 - 1)) {
+                if (dx, dy) != (0, 0) {
+                    self.draw_text(count, x + dx, y + dy, 1, OUTLINE, false);
+                }
+            }
+            self.draw_text(count, x, y, 1, Tone::Normal.colour(self.enabled), false);
         }
         response
     }
@@ -280,6 +288,8 @@ impl Ui {
 /// The part of a slider before its handle.
 const FILLED: [u8; 4] = [0x4C, 0x41, 0x55, 0xFF];
 const FILLED_FOCUSED: [u8; 4] = [0x7A, 0x4C, 0x42, 0xFF];
+/// Around the number of a slot.
+const OUTLINE: [u8; 4] = [0x17, 0x10, 0x1C, 0xFF];
 /// What a picture is multiplied with where it cannot be used.
 const FADED: [u8; 4] = [0xC0, 0xB8, 0xC4, 0x80];
 /// Behind the picture in the slot with the focus.

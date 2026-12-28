@@ -9,8 +9,11 @@
 /// [`Ui::text_area`]: crate::Ui::text_area
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum UiEvent {
-    /// Go to the next widget on that side, or change a slider. Also for each repeat of a held key.
+    /// Go to the next widget on that side, or change a slider.
     Move(Way),
+    /// The same, again, because the key or the stick is still held. It goes on changing a slider,
+    /// but does not leave it at the end of its range, nor change one that it has only come to.
+    Repeat(Way),
     /// The next widget in reading order, and after the last one the first.
     Next,
     Previous,

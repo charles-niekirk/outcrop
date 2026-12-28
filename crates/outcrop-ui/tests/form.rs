@@ -4,7 +4,7 @@ mod common;
 
 use std::{cell::RefCell, rc::Rc};
 
-use common::{DOWN, LEFT, RIGHT, UP, run, ui};
+use common::{DOWN, LEFT, OK, PRESS, RELEASE, RIGHT, Table, UP, run, ui};
 use outcrop_ui::{
     Anchor, Screen, ScreenAction, ScreenCtx, ScreenStack, Ui, UiEvent, Way, Width, raw,
 };
@@ -62,7 +62,6 @@ fn open(form: Form) -> (ScreenStack, Ui) {
     (stack, ui)
 }
 
-const OK: UiEvent = UiEvent::Confirm;
 const BACK: UiEvent = UiEvent::Cancel;
 
 #[test]
@@ -144,21 +143,34 @@ fn cancel_goes_back_one_step_at_a_time() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
+    #![proptest_config(ProptestConfig::with_cases(256))]
 
     /// Whatever somebody does, it does not matter how it is spread over frames.
     #[test]
     fn frames_do_not_matter(
-        events in prop::collection::vec((0..7_usize, any::<bool>()), 0..80)
+        events in prop::collection::vec((0..14_usize, any::<bool>(), 0..427_i32, 0..240_i32), 0..80)
     ) {
-        let kinds = [UP, DOWN, LEFT, RIGHT, OK, OK, UiEvent::Next];
+        // Mostly what somebody does with a keyboard, and drags, clicks and the wheel.
+        let mut events: Vec<_> = (events.into_iter())
+            .map(|(kind, wait, x, y)| {
+                let at = Table::point(x, y);
+                let kinds = [
+                    UP, DOWN, LEFT, RIGHT, OK, OK, UiEvent::Next, UiEvent::Repeat(Way::Right),
+                    at, at, PRESS, RELEASE, UiEvent::Scroll(1.0), UiEvent::Scroll(-1.5),
+                ];
+                (kinds[kind], wait)
+            })
+            .collect();
+        // What the pointer passes within a frame does not count, and is not meant to.
+        let is_place = |event: &UiEvent| matches!(event, UiEvent::Pointer { .. });
+        events.dedup_by(|next, last| is_place(&next.0) && is_place(&last.0));
         let mut ends = vec![];
         for spread in [true, false] {
             let sent = Rc::default();
             let form = Form { sent: Rc::clone(&sent), ..Form::default() };
             let (mut stack, mut ui) = open(form);
-            for (kind, wait) in &events {
-                ui.push(kinds[*kind]);
+            for (event, wait) in &events {
+                ui.push(*event);
                 if spread && *wait {
                     run(&mut stack, &mut ui);
                 }

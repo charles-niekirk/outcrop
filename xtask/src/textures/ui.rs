@@ -332,7 +332,9 @@ fn widgets() -> Picture {
         part.slab(OUTLINE, light(35), SLATE, dark(40));
     });
     part(art::BUTTON_FOCUSED, &|part| {
-        part.slab(OUTLINE, light(80), light(22), dark(25));
+        // No lighter than the others, or what is written on it could not be read.
+        let lit = mix(MAUVE, PALE, 55);
+        part.slab(OUTLINE, lit, MAUVE, mix(MAUVE, OUTLINE, 40));
     });
     part(art::BUTTON_HELD, &|part| {
         let (w, h) = part.size();

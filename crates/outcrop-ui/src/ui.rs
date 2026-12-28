@@ -10,8 +10,7 @@ use crate::{
     Anchor, Art, DrawList, Lang, PointerButton, Rect, Text, UiEvent, Width,
     art::{self, Slice},
     draw::{Colour, Quad, SLICE_QUADS, WHITE},
-    field::Ended,
-    focus::{Fired, Id, Kind, List, Memory, Widget},
+    focus::{Fired, Id, Kind, List, Memory, Widget, needs_reader},
     text::Source,
 };
 
@@ -129,8 +128,10 @@ pub struct Ui {
     pub(crate) memory: Memory,
     /// Whether this screen is the one that the player uses.
     live: bool,
-    pub(crate) fired: Option<Fired>,
-    pub(crate) ended: Option<(Id, Ended)>,
+    /// The size has changed since the last frame of a live screen.
+    resized: bool,
+    /// What happened, and to which widget.
+    pub(crate) fired: Option<(Id, Fired)>,
     pub(crate) cancelled: bool,
 
     /// Of this frame. They change places with those in `memory`.
@@ -169,8 +170,8 @@ impl Ui {
             caret: None,
             memory: Memory::default(),
             live: false,
+            resized: false,
             fired: None,
-            ended: None,
             cancelled: false,
             widgets: Vec::new(),
             lists: Vec::new(),
@@ -198,8 +199,10 @@ impl Ui {
     pub fn resize(&mut self, size: (u32, u32), chosen: Option<u32>) {
         let scale = scale_for(size, chosen);
         let across = |pixels: u32| pixels.div_ceil(scale).min(1 << 14) as i32;
+        let size = (across(size.0), across(size.1));
+        self.resized |= (self.list.scale, self.size) != (scale, size);
         self.list.scale = scale;
-        self.size = (across(size.0), across(size.1));
+        self.size = size;
     }
 
     /// Something that the player did. It is acted on in the next frame, or in a later one if
@@ -252,6 +255,18 @@ impl Ui {
         Some([pixels(x), pixels(y), pixels(w), pixels(h)])
     }
 
+    /// Forgets what the player did, for when there is no screen that it was meant for.
+    pub(crate) fn drop_input(&mut self) {
+        self.queue.clear();
+        self.preedit.clear();
+        self.pointer = None;
+        self.scroll_rest = 0.0;
+    }
+
+    pub(crate) fn is_live(&self) -> bool {
+        self.live
+    }
+
     /// What the last frame drew.
     pub fn draw_list(&self) -> &DrawList {
         &self.list
@@ -272,9 +287,9 @@ impl Ui {
         self.fired = None;
         self.cancelled = false;
         if live {
-            if !std::mem::take(&mut self.memory.used) {
-                self.take_input();
-            }
+            self.memory.moved |= std::mem::take(&mut self.resized);
+            self.take_input();
+            self.memory.note_focus();
         } else {
             self.memory.held = None;
             self.memory.editing = None;
@@ -305,12 +320,8 @@ impl Ui {
     /// Ends it, and gives its memory back.
     pub(crate) fn end(&mut self, memory: &mut Memory) {
         if self.live {
-            // Not while a slider is dragged, which would only follow in every other frame.
-            let fired = self
-                .fired
-                .is_some_and(|fired| !matches!(fired, Fired::At(_)));
-            self.memory.used = fired || self.cancelled || self.ended.is_some();
-            self.ended = None;
+            let ended = self.memory.ended.take();
+            self.memory.used |= self.fired.is_some() || self.cancelled || ended.is_some();
         }
         let editing = self.memory.editing.as_ref().map(|editing| editing.id);
         if let Some(id) = editing {
@@ -320,30 +331,35 @@ impl Ui {
                 self.memory.editing = None;
             }
         }
-        self.settle_focus();
-        if self.live {
-            self.mark_focus();
-        }
         std::mem::swap(&mut self.memory.widgets, &mut self.widgets);
         std::mem::swap(&mut self.memory.lists, &mut self.lists);
+        self.memory.settle_focus();
+        if self.live {
+            self.memory.moved = false;
+            if self.memory.editing.is_none() {
+                self.preedit.clear();
+            }
+            self.mark_focus();
+        }
         std::mem::swap(&mut self.memory, memory);
     }
 
     /// On top of everything: a frame around the widget with the focus, and what it has to say.
     fn mark_focus(&mut self) {
         let focus = self.memory.focus;
-        let Some(&widget) = self.widgets.iter().find(|w| Some(w.id) == focus) else {
+        let Some(&widget) = focus.and_then(|id| self.memory.find(id)) else {
             return;
         };
         let around = widget.rect.grown(art::FOCUS_REACH);
         self.list.slice(around, art::FOCUS, WHITE, widget.clip);
         if self.has_tip {
-            self.draw_tip(widget.rect);
+            self.draw_tip(widget);
         }
     }
 
-    fn draw_tip(&mut self, beside: Rect) {
+    fn draw_tip(&mut self, of: Widget) {
         const PAD: i32 = 5;
+        let beside = of.rect;
         let tip = std::mem::take(&mut self.tip);
         let screen = self.screen();
         let room = (screen.w / 2).max(100);
@@ -355,13 +371,29 @@ impl Ui {
         }
         let (w, h) = (width + 2 * PAD, lines * LINE + 2 * PAD - 2);
         let x = beside.x.min(screen.w - w).max(0);
-        let below = beside.bottom() + GAP;
-        let y = if below + h <= screen.h {
-            below
-        } else {
-            (beside.y - GAP - h).max(0)
+        let y = beside.y.min(screen.h - h).max(0);
+        let below = Rect::new(x, beside.bottom() + GAP, w, h);
+        let places = [
+            below,
+            Rect::new(x, beside.y - GAP - h, w, h),
+            Rect::new(beside.right() + GAP, y, w, h),
+            Rect::new(beside.x - GAP - w, y, w, h),
+        ];
+        // Where it hides the least of what the player may want to go to next.
+        let hidden = |place: &Rect| -> i64 {
+            let others = self.memory.widgets.iter().filter(|w| w.id != of.id);
+            let parts = others.map(|w| w.rect.intersect(w.clip).intersect(*place));
+            parts
+                .map(|part| i64::from(part.w) * i64::from(part.h))
+                .sum()
         };
-        let rect = Rect::new(x, y, w, h);
+        let fits = |place: &Rect| place.intersect(screen) == *place;
+        let best = places.into_iter().filter(fits).min_by_key(hidden);
+        let rect = best.unwrap_or(Rect {
+            y: below.y.min(screen.h - h).max(0),
+            ..below
+        });
+        let (x, y) = (rect.x, rect.y);
         self.clip = screen;
         self.list.slice(rect, art::TOOLTIP, WHITE, screen);
         let mut rest = tip.as_str();
@@ -454,6 +486,8 @@ impl Ui {
         }
         for list in &mut self.lists[lists..] {
             list.view = list.view.moved(down);
+            list.window = list.window.moved(down);
+            list.clip = list.clip.moved(down).intersect(clip);
         }
         self.caret = self.caret.map(|caret| caret.moved(down)).or(caret);
         result
@@ -622,7 +656,8 @@ impl Ui {
         self.list.slice(rect, art::INSET, WHITE, self.clip);
         let first = self.widgets.len();
         let outer_clip = self.clip;
-        self.clip = view.grown(INSET - 2).intersect(outer_clip);
+        let window = view.grown(INSET - 2);
+        self.clip = window.intersect(outer_clip);
         let outer_list = self.in_list.replace(id);
         let outer_scope = std::mem::replace(&mut self.scope, id.0);
         let (result, content) = contents(self, view, offset);
@@ -632,7 +667,11 @@ impl Ui {
 
         let mut list = List {
             id,
+            parent: outer_list,
+            layer: self.layer,
             view,
+            window,
+            clip: self.clip,
             offset,
             content,
             complete,
@@ -640,9 +679,6 @@ impl Ui {
         // It may have become shorter.
         list.offset = offset.min(list.furthest());
         if list.furthest() > 0 {
-            if self.widgets.len() == first && self.enabled {
-                self.register(id, rect, Kind::Reader);
-            }
             let bar = Rect::new(view.right() + BAR_GAP, view.y - 2, BAR, view.h + 4);
             self.list.slice(bar, art::TRACK, WHITE, self.clip);
             let part = |length: i32| {
@@ -655,6 +691,9 @@ impl Ui {
             self.list.slice(thumb, art::THUMB, WHITE, self.clip);
         }
         self.lists.push(list);
+        if self.enabled && needs_reader(&self.lists, &self.widgets[first..], &list) {
+            self.register(id, rect, Kind::Reader);
+        }
         self.close(height);
         result
     }
@@ -751,13 +790,19 @@ impl Ui {
         });
         let focused = self.live && self.memory.focus == Some(id);
         self.last_focused = focused;
-        let fired = self.fired.filter(|_| focused);
+        let fired = self.fired_on(id);
         Response {
             clicked: fired == Some(Fired::Confirm),
             alternate: fired == Some(Fired::Alternate),
             focused,
             held: self.live && self.memory.held == Some((id, PointerButton::Primary)),
         }
+    }
+
+    /// What happened to this widget in this frame.
+    pub(crate) fn fired_on(&self, id: Id) -> Option<Fired> {
+        let (widget, fired) = self.fired.filter(|_| self.enabled)?;
+        (widget == id).then_some(fired)
     }
 
     /// Something to say about the widget before, beside which it shows while that has the focus.

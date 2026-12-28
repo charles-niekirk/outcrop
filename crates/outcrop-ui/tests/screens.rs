@@ -4,85 +4,12 @@ mod common;
 
 use std::{cell::RefCell, collections::BTreeSet, ops::RangeInclusive, rc::Rc};
 
-use common::{DOWN, LEFT, RIGHT, UP, run, ui};
+use common::{Closure, DOWN, LEFT, OK, PRESS, RELEASE, RIGHT, Table, UP, note};
 use outcrop_ui::{
-    Anchor, EditKey, Lang, PointerButton, Response, Screen, ScreenAction, ScreenCtx, ScreenStack,
-    Slot, Text, Ui, UiEvent, Way, Width, art, raw,
+    Anchor, EditKey, Lang, PointerButton, Screen, ScreenAction, ScreenCtx, Slot, Text, Ui, UiEvent,
+    Way, Width, art, raw,
 };
 use proptest::prelude::*;
-
-const SIZE: (u32, u32) = (1280, 720);
-const SCALE: f32 = 3.0;
-
-/// A screen from a closure, which keeps what it wants to say in `log`.
-struct Closure<F>(F);
-
-impl<F: FnMut(&mut Ui) -> ScreenAction> Screen for Closure<F> {
-    fn ui(&mut self, ui: &mut Ui, _: &mut ScreenCtx) -> ScreenAction {
-        (self.0)(ui)
-    }
-}
-
-type Log = Rc<RefCell<Vec<String>>>;
-
-struct Table {
-    ui: Ui,
-    stack: ScreenStack,
-    log: Log,
-}
-
-impl Table {
-    fn new(mut draw: impl FnMut(&mut Ui, &mut Vec<String>) -> ScreenAction + 'static) -> Self {
-        let log = Log::default();
-        let mut stack = ScreenStack::new();
-        let kept = Rc::clone(&log);
-        stack.push(Closure(move |ui: &mut Ui| draw(ui, &mut kept.borrow_mut())));
-        let mut table = Self {
-            ui: ui(SIZE),
-            stack,
-            log,
-        };
-        table.run();
-        assert_eq!(table.said(), [""; 0], "nothing happens by itself");
-        table
-    }
-
-    fn run(&mut self) {
-        run(&mut self.stack, &mut self.ui);
-    }
-
-    /// What happened since the last call.
-    fn said(&self) -> Vec<String> {
-        std::mem::take(&mut self.log.borrow_mut())
-    }
-
-    fn after(&mut self, events: impl IntoIterator<Item = UiEvent>) -> Vec<String> {
-        events.into_iter().for_each(|event| self.ui.push(event));
-        self.run();
-        self.said()
-    }
-
-    /// Moves the pointer to a place in virtual pixels.
-    fn point(x: i32, y: i32) -> UiEvent {
-        UiEvent::Pointer {
-            x: (x as f32 + 0.5) * SCALE,
-            y: (y as f32 + 0.5) * SCALE,
-        }
-    }
-}
-
-const PRESS: UiEvent = UiEvent::Press(PointerButton::Primary);
-const RELEASE: UiEvent = UiEvent::Release(PointerButton::Primary);
-const OK: UiEvent = UiEvent::Confirm;
-
-fn note(log: &mut Vec<String>, name: &str, response: Response) {
-    if response.clicked {
-        log.push(name.to_owned());
-    }
-    if response.alternate {
-        log.push(format!("{name} alternate"));
-    }
-}
 
 /// Buttons `a`, `b` and `c` below each other in the top left corner: at y 4, 28 and 52.
 fn three_buttons(ui: &mut Ui, log: &mut Vec<String>) -> ScreenAction {
@@ -445,7 +372,7 @@ fn replacing_and_clearing() {
     table.after([OK]);
     assert_eq!(table.stack.len(), 1);
     assert!(!table.ui.draw_list().quads().is_empty());
-    table.stack.clear();
+    table.stack.clear(&mut table.ui);
     table.run();
     assert!(table.stack.is_empty());
     assert!(table.ui.draw_list().quads().is_empty());
@@ -606,4 +533,203 @@ fn every_text_can_be_written_with_the_font() {
         let missing = |c: &char| *c != '\n' && art::glyph(*c) == art::MISSING;
         assert_eq!(text.chars().find(missing), None, "in {key}");
     }
+}
+
+#[test]
+fn what_was_meant_for_the_last_screen_is_not_for_the_next() {
+    fn screen(log: &common::Log) -> impl Screen + use<> {
+        let log = Rc::clone(log);
+        Closure(move |ui: &mut Ui| {
+            if ui.button(raw("a")) {
+                log.borrow_mut().push("a".to_owned());
+            }
+            if ui.cancelled() {
+                return ScreenAction::Pop;
+            }
+            ScreenAction::Stay
+        })
+    }
+    let mut table = Table::new(|_, _| ScreenAction::Stay);
+    let log = Rc::clone(&table.log);
+    let closings: [fn(&mut Table); 3] = [
+        // Two presses in one slow frame, of which the first is enough.
+        |table| {
+            table.ui.push(UiEvent::Cancel);
+            table.ui.push(UiEvent::Cancel);
+            table.ui.push(OK);
+            table.run();
+        },
+        |table| {
+            table.ui.push(OK);
+            table.stack.clear(&mut table.ui);
+        },
+        |table| {
+            table.ui.push(OK);
+            assert!(table.stack.pop(&mut table.ui));
+            assert!(!table.stack.pop(&mut table.ui));
+        },
+    ];
+    for close in closings {
+        table.stack.clear(&mut table.ui);
+        table.stack.push(screen(&log));
+        table.run();
+        close(&mut table);
+        assert!(table.stack.is_empty() && !table.ui.is_busy());
+        table.stack.push(screen(&log));
+        assert_eq!(table.after([]), [""; 0]);
+        assert_eq!(table.stack.len(), 1);
+        assert_eq!(table.after([OK]), ["a"], "it hears what comes from now on");
+    }
+}
+
+#[test]
+fn the_game_can_close_the_screen_on_top() {
+    let mut table = Table::new(three_buttons);
+    table.after([DOWN]);
+    table.stack.push(Closure(|_: &mut Ui| ScreenAction::Stay));
+    table.run();
+    assert!(table.stack.pop(&mut table.ui));
+    assert_eq!(table.stack.len(), 1);
+    assert_eq!(table.after([OK]), ["b"]);
+}
+
+/// Sliders `p` and `q`, and a field `f`, at y 4, 28 and 52.
+fn sliders() -> Table {
+    let (mut p, mut q, mut text) = (5, 5, String::new());
+    Table::new(move |ui, log| {
+        ui.place(Anchor::TopLeft, 100, |ui| {
+            if ui.slider("p", &mut p, 0..=10, 1) {
+                log.push(format!("p{p}"));
+            }
+            if ui.slider("q", &mut q, 0..=10, 1) {
+                log.push(format!("q{q}"));
+            }
+            if ui.text_field(raw("f"), &mut text, 9).changed {
+                log.push(format!("f{text}"));
+            }
+        });
+        ScreenAction::Stay
+    })
+}
+
+#[test]
+fn a_drag_belongs_to_the_slider_that_it_began_on() {
+    let at = |x| Table::point(x, 10);
+    for downs in [1, 2] {
+        let mut table = sliders();
+        assert_eq!(table.after([at(102), PRESS]), ["p10"]);
+        table.after(vec![DOWN; downs]);
+        assert_eq!(table.after([at(8)]), ["p0"]);
+        assert_eq!(table.ui.text_area(), None);
+        // The mark is where something happens.
+        table.after([RELEASE]);
+        assert_eq!(table.after([RIGHT]), ["p1"]);
+    }
+}
+
+#[test]
+fn a_drag_ends_when_a_screen_covers_it() {
+    let mut table = sliders();
+    let at = |x| Table::point(x, 10);
+    assert_eq!(table.after([at(102), PRESS]), ["p10"]);
+    table.stack.push(Closure(|ui: &mut Ui| {
+        if ui.cancelled() {
+            return ScreenAction::Pop;
+        }
+        ScreenAction::Stay
+    }));
+    table.after([RELEASE, UiEvent::Cancel]);
+    assert_eq!(table.stack.len(), 1);
+    assert_eq!(table.after([at(8)]), [""; 0]);
+
+    // Typing ends as well, and keeps the text.
+    table.after([Table::point(10, 58), PRESS, RELEASE]);
+    assert_eq!(table.after([UiEvent::Text('x')]), ["fx"]);
+    table.stack.push(Closure(|_: &mut Ui| ScreenAction::Stay));
+    table.run();
+    table.stack.pop(&mut table.ui);
+    assert_eq!(table.after([UiEvent::Text('y')]), [""; 0]);
+    assert_eq!(table.ui.text_area(), None);
+}
+
+/// Settings may come from a file that somebody has edited.
+#[test]
+fn a_value_out_of_range_is_left_alone() {
+    let mut value = 64;
+    let mut table = Table::new(move |ui, log| {
+        if ui.slider("s", &mut value, 2..=32, 1) || value != 64 {
+            log.push(value.to_string());
+        }
+        ScreenAction::Stay
+    });
+    assert_eq!(table.after([]), [""; 0]);
+    assert_eq!(table.after([RIGHT]), [""; 0], "there is no more");
+    assert_eq!(table.after([LEFT])[0], "32");
+}
+
+#[test]
+fn unfinished_text_does_not_go_to_the_next_field() {
+    let mut table = Table::new(|ui, _| {
+        ui.place(Anchor::TopLeft, 100, |ui| {
+            for name in ["f", "g"] {
+                ui.text_field(raw(name), &mut String::new(), 9);
+            }
+        });
+        ScreenAction::Stay
+    });
+    let ways: [&[UiEvent]; 3] = [
+        &[OK, DOWN, OK],
+        &[UiEvent::Cancel, DOWN, OK],
+        &[Table::point(10, 34), PRESS, RELEASE],
+    ];
+    for way in ways {
+        table.after([UP, OK]);
+        let empty = table.ui.draw_list().quads().len();
+        table.ui.set_preedit("né");
+        table.after([]);
+        assert!(table.ui.draw_list().quads().len() > empty);
+        table.after(way.iter().copied());
+        assert!(table.ui.text_area().is_some());
+        assert_eq!(table.ui.draw_list().quads().len(), empty);
+        table.after([UiEvent::Cancel]);
+    }
+}
+
+#[test]
+fn holding_a_direction_does_not_leave_the_slider() {
+    let (mut p, mut q) = (8, 5);
+    let mut table = Table::new(move |ui, log| {
+        ui.row(&[Width::Share(1); 2], |ui| {
+            if ui.slider("p", &mut p, 0..=10, 1) {
+                log.push(format!("p{p}"));
+            }
+            if ui.slider("q", &mut q, 0..=10, 1) {
+                log.push(format!("q{q}"));
+            }
+        });
+        ScreenAction::Stay
+    });
+    let again = UiEvent::Repeat(Way::Right);
+    let held = [RIGHT, again, again, again];
+    assert_eq!(table.after(held), ["p9", "p10"]);
+    // Pressed anew it goes on, and holding that changes nothing.
+    assert_eq!(table.after(held), [""; 0]);
+    assert_eq!(table.after(held), ["q6", "q7", "q8", "q9"]);
+}
+
+#[test]
+fn a_step_right_after_a_drag_counts() {
+    let mut value = 5;
+    let mut table = Table::new(move |ui, log| {
+        ui.place(Anchor::TopLeft, 100, |ui| {
+            if ui.slider("s", &mut value, 0..=10, 1) {
+                log.push(value.to_string());
+            }
+        });
+        ScreenAction::Stay
+    });
+    let left = Table::point(8, 10);
+    let right = Table::point(102, 10);
+    assert_eq!(table.after([left, PRESS, RELEASE, LEFT, RIGHT]), ["0", "1"]);
+    assert_eq!(table.after([right, PRESS, RELEASE, LEFT]), ["10", "9"]);
 }

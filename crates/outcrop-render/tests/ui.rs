@@ -9,7 +9,10 @@ use outcrop_render::{
     testing::{self, Tolerance},
     wgpu,
 };
-use outcrop_ui::{Art, Icon, Lang, ScreenCtx, ScreenStack, Ui, UiEvent, Way, gallery::Gallery};
+use outcrop_ui::{
+    Art, Icon, Lang, Screen, ScreenAction, ScreenCtx, ScreenStack, Ui, UiEvent, Way,
+    gallery::Gallery,
+};
 
 /// These stand for icons until there are some.
 const PICTURES: [&str; 5] = ["sandstone", "stone", "emberbell", "planks", "bricks"];
@@ -67,7 +70,10 @@ struct Stage {
 }
 
 impl Stage {
-    fn new(size: (u32, u32), screen: impl FnOnce(Vec<Icon>) -> Gallery) -> Option<Self> {
+    fn new<S: Screen + 'static>(
+        size: (u32, u32),
+        screen: impl FnOnce(Vec<Icon>) -> S,
+    ) -> Option<Self> {
         let gpu = testing::gpu()?;
         let art = Art::load(&packs()).expect("the base pack has the art");
         let lang = Lang::load(&packs(), "en").expect("and the texts");
@@ -188,4 +194,35 @@ fn without_a_screen_there_is_nothing() {
     assert!(testing::differing_pixels(&shown, &hidden, 8) > 0.5);
     let first = hidden.pixel(0, 0);
     assert!((0..240).all(|y| (0..400).all(|x| hidden.pixel(x, y) == first)));
+}
+
+/// More rectangles than there is room for at first: the last one still covers all others, and a
+/// smaller list after it shows nothing of them.
+#[test]
+fn a_very_long_list_is_drawn_to_its_end() {
+    struct Layers(usize);
+    impl Screen for Layers {
+        fn ui(&mut self, ui: &mut Ui, _: &mut ScreenCtx) -> ScreenAction {
+            for _ in 1..self.0 {
+                ui.backdrop([255, 0, 0, 255]);
+            }
+            ui.backdrop([0, 255, 0, 255]);
+            if ui.cancelled() {
+                self.0 = 1;
+            }
+            ScreenAction::Stay
+        }
+    }
+    let Some(mut stage) = Stage::new((40, 24), |_| Layers(5000)) else {
+        return;
+    };
+    let many = stage.shown_after(&[]);
+    assert_eq!(stage.ui.draw_list().quads().len(), 5000);
+    let few = stage.shown_after(&[UiEvent::Cancel]);
+    assert_eq!(stage.ui.draw_list().quads().len(), 1);
+    for image in [many, few] {
+        for (x, y) in [(0, 0), (39, 23), (20, 12)] {
+            assert_eq!(image.pixel(x, y)[..3], [0, 255, 0], "{x}, {y}");
+        }
+    }
 }

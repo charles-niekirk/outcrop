@@ -64,7 +64,7 @@ impl Ui {
         let hint = hint.into();
         let rect = self.take(CONTROL);
         let id = self.id_of(hint);
-        let widget = self.register(id, rect, Kind::Field);
+        self.register(id, rect, Kind::Field);
         let inside = Rect {
             x: rect.x + TEXT_EDGE,
             w: rect.w - 2 * TEXT_EDGE,
@@ -72,7 +72,7 @@ impl Ui {
         };
         let mut response = FieldResponse::default();
 
-        if let Some((_, how)) = self.ended.take_if(|(ended, _)| *ended == id) {
+        if let Some((_, how)) = self.ended_in(id) {
             match how {
                 Ended::Confirmed => response.submitted = true,
                 Ended::Cancelled(before) => {
@@ -81,7 +81,7 @@ impl Ui {
                 }
             }
         }
-        let clicked_at = match self.fired.filter(|_| widget.focused) {
+        let clicked_at = match self.fired_on(id) {
             Some(Fired::Confirm) => Some(None),
             Some(Fired::At(x)) => Some(Some(x)),
             _ => None,
@@ -99,6 +99,13 @@ impl Ui {
         response
     }
 
+    /// How typing in this field has just ended, if it has.
+    fn ended_in(&mut self, id: Id) -> Option<(Id, Ended)> {
+        let is_live = self.is_live();
+        let ended = &mut self.memory.ended;
+        ended.take_if(|(ended, _)| is_live && *ended == id)
+    }
+
     fn edits(&self, id: Id) -> bool {
         let editing = self.memory.editing.as_ref();
         editing.is_some_and(|editing| editing.id == id)
@@ -109,6 +116,8 @@ impl Ui {
         match &mut self.memory.editing {
             Some(editing) if editing.id == id => editing.caret = caret,
             editing => {
+                // It belongs to the field before.
+                self.preedit.clear();
                 *editing = Some(Editing {
                     id,
                     caret,
@@ -130,7 +139,7 @@ impl Ui {
         } else {
             Ended::Cancelled(editing.before)
         };
-        self.ended = Some((editing.id, how));
+        self.memory.ended = Some((editing.id, how));
         true
     }
 
