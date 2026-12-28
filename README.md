@@ -2,7 +2,7 @@
 
 A block sandbox built for speed, in Rust on [wgpu](https://wgpu.rs). Endless procedural terrain, block and sky light, caves, survival and creative play, for macOS, Windows and Linux.
 
-> **Status:** early. You can fly through an endless textured world, but not touch it yet. The [roadmap](docs/plan/ROADMAP.md) shows what comes next.
+> **Status:** early. You can walk and fly through an endless textured world, and dig and build in it. The [roadmap](docs/plan/ROADMAP.md) shows what comes next.
 
 ## Build
 
@@ -13,6 +13,8 @@ cargo run --release -p outcrop
 ```
 
 Click the window to look around with the mouse, and press Escape to let go of it. You start on foot: W, A, S and D or the arrow keys walk, Space jumps and swims up, left Ctrl sneaks and dives, and Shift sprints. F switches to flying, where Space or E rises, left Ctrl or Q sinks, and Shift is faster. O shows or hides the numbers.
+
+Once the mouse is captured, the left button breaks the block under the cross and the right button places one against it; hold them to go on. The mouse wheel, or X and C, chooses which block you place, and the numbers in the corner say which it is. Your world is saved as you play.
 
 On Ubuntu or Debian, install these first:
 

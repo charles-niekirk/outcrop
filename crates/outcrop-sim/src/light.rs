@@ -527,7 +527,7 @@ mod tests {
             self.transport.send(ClientMsg::Move(input)).unwrap();
         }
 
-        /// Does what a client does. Blocks are not sent yet, so only light is right.
+        /// Takes in columns and light. These tests do not look at blocks.
         fn read(&mut self) {
             loop {
                 match self.transport.try_recv() {

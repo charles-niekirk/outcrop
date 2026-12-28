@@ -14,6 +14,8 @@ use outcrop_types::SectionPos;
 pub trait MeshSink {
     /// Shows a section with these quads, instead of those it had. May be called with none.
     fn upload(&mut self, pos: SectionPos, mesh: &SectionMesh);
+    /// What was just uploaded for this section goes before everything else that waits.
+    fn hurry(&mut self, _pos: SectionPos) {}
     /// Which faces see each other through a section that has nothing to show. One that nothing
     /// was said of is open.
     fn set_links(&mut self, pos: SectionPos, links: FaceLinks);
@@ -24,6 +26,10 @@ pub trait MeshSink {
 impl MeshSink for Terrain {
     fn upload(&mut self, pos: SectionPos, mesh: &SectionMesh) {
         self.upload(pos, mesh);
+    }
+
+    fn hurry(&mut self, pos: SectionPos) {
+        self.hurry(pos);
     }
 
     fn set_links(&mut self, pos: SectionPos, links: FaceLinks) {
@@ -38,6 +44,9 @@ impl MeshSink for Terrain {
 /// Jobs handed out at once, per worker. Enough to keep them busy for a frame of 8 ms, and few
 /// enough that the order can still follow the player.
 const JOBS_PER_WORKER: usize = 16;
+
+/// Jobs on top of that for sections that the player has edited. As many as one block touches.
+const EDIT_JOBS: usize = 8;
 
 thread_local! {
     static SCRATCH: RefCell<Scratch> = RefCell::default();
@@ -88,7 +97,7 @@ impl Mesher {
     pub fn new(content: Arc<Content>, jobs: Arc<JobPool>) -> Self {
         // One worker stays free for other kinds of job.
         let workers = jobs.threads().saturating_sub(1).max(1);
-        let limit = workers * JOBS_PER_WORKER;
+        let limit = workers * JOBS_PER_WORKER + EDIT_JOBS;
         Self {
             kind: jobs.kind("mesh", workers),
             jobs,
@@ -101,9 +110,11 @@ impl Mesher {
         }
     }
 
-    /// How many more jobs may be handed out now.
-    pub fn room(&self) -> usize {
-        self.limit - self.out
+    /// How many more jobs may be handed out now, if the first `edited` of them are for what the
+    /// player has edited.
+    pub fn room(&self, edited: usize) -> usize {
+        let left = self.limit - self.out;
+        left.saturating_sub(EDIT_JOBS).max(left.min(edited))
     }
 
     /// Jobs whose answer has not been taken.
@@ -113,7 +124,7 @@ impl Mesher {
 
     /// Starts a job. Only while there is [`Self::room`].
     pub fn request(&mut self, around: Neighbourhood, rank: i64) -> (u64, JobId) {
-        debug_assert!(self.room() > 0);
+        debug_assert!(self.out < self.limit);
         self.requests += 1;
         self.out += 1;
         let request = self.requests;

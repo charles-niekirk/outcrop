@@ -54,6 +54,8 @@ pub(super) struct Store {
     /// The order in which `waiting` goes, for sections that are there already and for new ones.
     changes: Queue,
     new: Queue,
+    /// Those that go before both. They are in one of the others as well.
+    urgent: Queue,
     /// Changes that have gone since a new section had its turn.
     changes_in_a_row: u32,
     next_ticket: u64,
@@ -194,6 +196,7 @@ impl Store {
             waiting: FxHashMap::default(),
             changes: Queue::default(),
             new: Queue::default(),
+            urgent: Queue::default(),
             changes_in_a_row: 0,
             next_ticket: 0,
             spare: Vec::new(),
@@ -279,6 +282,13 @@ impl Store {
             links: mesh.links,
         };
         self.waiting.insert(pos, waiting);
+    }
+
+    /// Lets a section that is waiting go before all others.
+    pub fn hurry(&mut self, pos: SectionPos) {
+        if let Some(waiting) = self.waiting.get(&pos) {
+            self.urgent.push(pos, waiting.ticket, &self.waiting);
+        }
     }
 
     /// Returns the place in the buffer of origins that the section had.
@@ -382,6 +392,9 @@ impl Store {
 
     /// The section whose turn it is, and whether it is a new one.
     fn next(&mut self) -> Option<(SectionPos, bool)> {
+        if let Some(pos) = self.urgent.front(&self.waiting) {
+            return Some((pos, !self.index.contains_key(&pos)));
+        }
         let change = self.changes.front(&self.waiting);
         let new = self.new.front(&self.waiting);
         if new.is_none() {
@@ -552,6 +565,7 @@ mod tests {
     enum Step {
         Upload(i32, usize),
         Remove(i32),
+        Hurry(i32),
         /// With this budget in quads.
         Frame(u64),
     }
@@ -560,6 +574,7 @@ mod tests {
         prop_oneof![
             4 => (0..12, 0_usize..9).prop_map(|(at, count)| Step::Upload(at, count)),
             2 => (0..12).prop_map(Step::Remove),
+            1 => (0..12).prop_map(Step::Hurry),
             3 => (0_u64..100).prop_map(Step::Frame),
         ]
     }
@@ -594,6 +609,7 @@ mod tests {
                         wanted.remove(&pos);
                         versions.remove(&pos);
                     }
+                    Step::Hurry(x) => store.hurry(SectionPos::new(x, -x, 7)),
                     Step::Frame(quads) => {
                         let budget = quads.saturating_mul(12);
                         store.begin_frame();
@@ -656,6 +672,26 @@ mod tests {
         let mut order = vec![];
         store.transfer(u64::MAX, |transfer| order.push(transfer.pos));
         assert_eq!(order, [seen, new]);
+    }
+
+    #[test]
+    fn a_section_in_a_hurry_goes_before_all_others() {
+        let [seen, new, other] = [0, 1, 2].map(|x| SectionPos::new(x, 0, 0));
+        let mut store = Store::new(1000);
+        store.upload(seen, &mesh(0, 1));
+        store.transfer(u64::MAX, |_| ());
+        store.upload(seen, &mesh(1, 1));
+        store.upload(other, &mesh(1, 1));
+        store.upload(new, &mesh(1, 1));
+        store.hurry(new);
+        // Nothing waits here.
+        store.hurry(SectionPos::new(9, 9, 9));
+        let mut order = vec![];
+        for _ in 0..3 {
+            store.begin_frame();
+            store.transfer(1, |transfer| order.push(transfer.pos));
+        }
+        assert_eq!(order, [new, seen, other]);
     }
 
     /// With room for one section a frame, and every section on the screen changing all the time.

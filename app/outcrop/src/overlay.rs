@@ -77,6 +77,12 @@ impl Overlay {
             player.pitch.to_degrees(),
             player.velocity.length()
         )?;
+        let (at, count) = client.hand.place();
+        writeln!(
+            text,
+            "placing   {}  ({at} of {count})",
+            client.held().unwrap_or("nothing")
+        )?;
         writeln!(
             text,
             "columns   {} here, {} needed",
@@ -133,7 +139,8 @@ impl Overlay {
         )?;
         write!(
             text,
-            "\n{}\nF: fly or walk  click: look  Esc: let go\nO: hide this  V: culling view  T: later",
+            "\n{}\nleft: break  right: place  wheel, X, C: which block\n\
+             F: fly or walk  click: look  Esc: let go\nO: hide this  V: culling view  T: later",
             if player.is_flying() {
                 "flying: WASD, Space/E up, Ctrl/Q down, Shift fast"
             } else {

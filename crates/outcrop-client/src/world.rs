@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use glam::DVec3;
-use outcrop_content::{Content, Shape};
+use outcrop_content::{BlockRegistry, Content, Shape};
 use outcrop_jobs::{JobId, JobPool};
 use outcrop_mesh::{FLUID_REACH, FaceLinks, Neighbourhood, connectivity, fluid_surface};
 use outcrop_render::{Camera, FluidView};
@@ -11,7 +11,7 @@ use outcrop_types::{
     BlockPos, BlockState, ColumnPos, Direction, LocalPos, MAX_Y, MIN_Y, SECTION_SIZE,
     SECTIONS_PER_COLUMN, SectionPos,
 };
-use outcrop_world::{Column, LightSection};
+use outcrop_world::{Column, Light, LightSection};
 use rustc_hash::FxHashMap;
 
 use crate::MeshSink;
@@ -38,6 +38,8 @@ pub struct ClientWorld {
     queue: Vec<Queued>,
     /// Of sections that needed no job, for the sink, which is not there when they are found.
     links: Vec<(SectionPos, FaceLinks)>,
+    /// Sections with an edit of the player's that the sink does not have yet, each once.
+    edited: Vec<SectionPos>,
     /// Reused by [`Self::finish_meshes`].
     answers: Vec<Answer>,
     failed: usize,
@@ -59,6 +61,8 @@ struct SectionState {
     mesh: MeshState,
     /// Whether the sink has quads of it.
     shown: bool,
+    /// Whether it is in `ClientWorld::edited`.
+    edited: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -110,6 +114,7 @@ impl ClientWorld {
             columns: FxHashMap::default(),
             queue: Vec::new(),
             links: Vec::new(),
+            edited: Vec::new(),
             answers: Vec::new(),
             failed: 0,
             openings: Openings::default(),
@@ -127,6 +132,11 @@ impl ClientWorld {
         self.column(pos.column()).map(|column| column.get(pos))
     }
 
+    /// The light at a place, or `None` where nothing is known.
+    pub fn light(&self, pos: BlockPos) -> Option<Light> {
+        self.column(pos.column()).map(|column| column.light(pos))
+    }
+
     pub fn stats(&self) -> WorldStats {
         WorldStats {
             columns: self.columns.len(),
@@ -135,6 +145,11 @@ impl ClientWorld {
             failed: self.failed,
             meshed: self.meshed,
         }
+    }
+
+    /// Whether everything that the player has changed was handed to the sink.
+    pub fn has_shown_edits(&self) -> bool {
+        self.edited.is_empty()
     }
 
     /// Whether every section that can be meshed has been, and handed to the sink.
@@ -265,6 +280,7 @@ impl ClientWorld {
     pub fn unload(&mut self, pos: ColumnPos, sink: &mut impl MeshSink) {
         // First, or they would be said again of a column that is gone.
         self.pass_on_links(sink);
+        self.edited.retain(|section| section.column() != pos);
         let Some(slot) = self.columns.remove(&pos) else {
             return;
         };
@@ -289,34 +305,59 @@ impl ClientWorld {
         let Some(slot) = self.columns.get_mut(&section.column()) else {
             return;
         };
-        self.version += 1;
-        let column = Arc::make_mut(&mut slot.column);
         // One bit for each of the 27 sections that see a change.
-        let mut touched = 0_u32;
+        let mut touched = 0;
         for &(local, state) in blocks {
-            let old = column.set(section.block(local), state);
-            let reach = |at: u32| {
-                [
-                    -i32::from(at == 0),
-                    i32::from(at == SECTION_SIZE as u32 - 1),
-                ]
-            };
-            let [x, mut y, z] = [local.x(), local.y(), local.z()].map(reach);
-            // The surface of a fluid shows how deep it is, so it sees further down than the rest.
-            let is_fluid = |state| self.content.blocks.props(state).shape == Shape::Fluid;
-            if local.y() + FLUID_REACH >= SECTION_SIZE as u32 && (is_fluid(old) || is_fluid(state))
-            {
-                y[1] = 1;
+            let pos = section.block(local);
+            // The server also says what the client knows already, such as its own edits.
+            if slot.column.get(pos) != state {
+                let old = Arc::make_mut(&mut slot.column).set(pos, state);
+                touched |= seen_from(&self.content.blocks, local, [old, state]);
             }
-            for dy in y[0]..=y[1] {
-                for dz in z[0]..=z[1] {
-                    for dx in x[0]..=x[1] {
-                        touched |= 1 << ((dy + 1) * 9 + (dz + 1) * 3 + dx + 1);
-                    }
+        }
+        if touched != 0 {
+            self.version += 1;
+            self.touch(section, touched);
+        }
+    }
+
+    /// Changes one block and its light together. If `edited`, the player did it and wants to see
+    /// it before anything else. Does nothing if the section is not loaded.
+    pub(crate) fn set_voxel(
+        &mut self,
+        pos: BlockPos,
+        state: BlockState,
+        light: Light,
+        edited: bool,
+    ) {
+        let section = pos.section();
+        let slot = self.columns.get_mut(&pos.column());
+        let (Some(slot), Some(i)) = (slot, section.index_in_column()) else {
+            return;
+        };
+        if (slot.column.get(pos), slot.column.light(pos)) == (state, light) {
+            return;
+        }
+        let column = Arc::make_mut(&mut slot.column);
+        let old = column.set(pos, state);
+        if column.light[i].get(pos.local()) != light {
+            Arc::make_mut(&mut column.light[i]).set(pos.local(), light);
+        }
+        let touched = seen_from(&self.content.blocks, pos.local(), [old, state]);
+        self.version += 1;
+        self.touch(section, touched);
+        if edited {
+            for near in around(section, touched) {
+                if !self.is_surrounded(near.column()) {
+                    continue;
+                }
+                if let Some(state) = self.state(near)
+                    && !std::mem::replace(&mut state.edited, true)
+                {
+                    self.edited.push(near);
                 }
             }
         }
-        self.touch(section, touched);
     }
 
     /// Replaces the light of one section. Does nothing if it is not loaded.
@@ -332,9 +373,7 @@ impl ClientWorld {
 
     /// Marks those of the sections around `middle` whose bit is set.
     fn touch(&mut self, middle: SectionPos, touched: u32) {
-        for i in (0..27).filter(|i| touched >> i & 1 == 1) {
-            let [dx, dy, dz] = [i % 3 - 1, i / 9 - 1, i / 3 % 3 - 1];
-            let pos = SectionPos::new(middle.x + dx, middle.y + dy, middle.z + dz);
+        for pos in around(middle, touched) {
             self.mark(pos);
         }
     }
@@ -394,10 +433,10 @@ impl ClientWorld {
         }
     }
 
-    /// Hands sections to the job pool: those on the screen that have changed, then the nearest,
-    /// those in view first.
+    /// Hands sections to the job pool: those that the player has edited, then those on the screen
+    /// that have changed, then the nearest, those in view first.
     pub fn start_meshes(&mut self, camera: &Camera) {
-        let room = self.mesher.room();
+        let room = self.mesher.room(self.edited.len());
         if self.queue.is_empty() || room == 0 {
             return;
         }
@@ -413,8 +452,9 @@ impl ClientWorld {
             };
             let middle = pos.origin().min_corner() + DVec3::splat(f64::from(SECTION_SIZE) / 2.0);
             let distance = middle.distance_squared(camera.position) as i64;
+            // Each kind below all that follow, but still in order.
             *rank = match state.shown {
-                // Below all others, but still in order.
+                _ if state.edited => distance - (i64::MAX >> 1) - (i64::MAX >> 2),
                 true => distance - (i64::MAX >> 1),
                 false if frustum.sees_section(*pos) => distance,
                 false => distance * OUT_OF_VIEW,
@@ -486,9 +526,13 @@ impl ClientWorld {
         // Otherwise the section has changed since, or is gone.
         if let Some(state) = self.state(pos).filter(current) {
             state.mesh = MeshState::Done;
+            let edited = std::mem::take(&mut state.edited);
             if done {
                 if state.shown || !mesh.is_empty() {
                     sink.upload(pos, &mesh);
+                    if edited {
+                        sink.hurry(pos);
+                    }
                 } else {
                     sink.set_links(pos, mesh.links);
                 }
@@ -498,6 +542,9 @@ impl ClientWorld {
                 // It would panic again, so it waits for the next change.
                 tracing::error!(?pos, "a section could not be meshed");
                 self.failed += 1;
+            }
+            if edited {
+                self.edited.retain(|other| *other != pos);
             }
         }
         self.mesher.recycle(mesh);
@@ -531,6 +578,40 @@ fn near_reach(camera: &Camera) -> f64 {
     let tan = f64::from(camera.fov_y / 2.0).tan();
     let aspect = f64::from(camera.aspect);
     f64::from(Camera::NEAR) * (1.0 + tan * tan * (1.0 + aspect * aspect)).sqrt()
+}
+
+/// Which of the 27 sections around a voxel's have faces that depend on it, when it changes from one
+/// of `states` to the other: a bit for each, in `y`, `z`, `x` order.
+fn seen_from(blocks: &BlockRegistry, local: LocalPos, states: [BlockState; 2]) -> u32 {
+    let reach = |at: u32| {
+        [
+            -i32::from(at == 0),
+            i32::from(at == SECTION_SIZE as u32 - 1),
+        ]
+    };
+    let [x, mut y, z] = [local.x(), local.y(), local.z()].map(reach);
+    // The surface of a fluid shows how deep it is, so it sees further down than the rest.
+    let is_fluid = |state| blocks.props(state).shape == Shape::Fluid;
+    if local.y() + FLUID_REACH >= SECTION_SIZE as u32 && states.into_iter().any(is_fluid) {
+        y[1] = 1;
+    }
+    let mut seen = 0;
+    for dy in y[0]..=y[1] {
+        for dz in z[0]..=z[1] {
+            for dx in x[0]..=x[1] {
+                seen |= 1 << ((dy + 1) * 9 + (dz + 1) * 3 + dx + 1);
+            }
+        }
+    }
+    seen
+}
+
+/// Those of the 27 sections around `middle` whose bit is set.
+fn around(middle: SectionPos, bits: u32) -> impl Iterator<Item = SectionPos> {
+    (0..27).filter(move |i| bits >> i & 1 == 1).map(move |i| {
+        let [dx, dy, dz] = [i % 3 - 1, i / 9 - 1, i / 3 % 3 - 1];
+        SectionPos::new(middle.x + dx, middle.y + dy, middle.z + dz)
+    })
 }
 
 /// The 8 columns around one.
