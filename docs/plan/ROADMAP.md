@@ -25,14 +25,14 @@ Outcrop v0.1.0 in six phases after the bootstrap. Each PR has a brief in [`prs/`
 
 | PR | Scope | Depends | Model | Status |
 | --- | --- | --- | --- | --- |
-| [201](prs/PR-201.md) | Sky and block light | P1 | **O** | |
-| [202](prs/PR-202.md) | Movement and collision | P1 | **S** | |
-| [203](prs/PR-203.md) | Breaking and placing blocks | 201, 202 | **O** | |
-| [204](prs/PR-204.md) | Day/night cycle and sky | 201 | **S** | |
-| [205](prs/PR-205.md) | Non-cube shapes and water | 201 | **O** | |
-| [206](prs/PR-206.md) | Falling blocks and fluids | 203 | **O** | |
-| [207](prs/PR-207.md) | Saving and loading worlds | P1 | **S** | |
-| [208](prs/PR-208.md) | Cave culling | P1 | **S** | |
+| [201](prs/PR-201.md) | Sky and block light | P1 | **O** | merged |
+| [202](prs/PR-202.md) | Movement and collision | P1 | **S** | merged |
+| [203](prs/PR-203.md) | Breaking and placing blocks | 201, 202 | **O** | merged |
+| [204](prs/PR-204.md) | Day/night cycle and sky | 201 | **S** | merged |
+| [205](prs/PR-205.md) | Non-cube shapes and water | 201 | **O** | merged |
+| [206](prs/PR-206.md) | Falling blocks and fluids | 203 | **O** | merged |
+| [207](prs/PR-207.md) | Saving and loading worlds | P1 | **S** | merged |
+| [208](prs/PR-208.md) | Cave culling | P1 | **S** | merged |
 
 **Demo:** Dig a cave, light it with torches, flood it, drop sand into it, watch night fall, quit and reload.
 
