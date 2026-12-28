@@ -283,6 +283,46 @@ fn water_from_before_it_had_levels_is_a_source() {
     }
 }
 
+/// Stairs from before they had corners stand where they stood, and are straight. That they join is
+/// for the server to say, once something next to them changes.
+#[test]
+fn stairs_from_before_they_had_corners_are_straight() {
+    let dir = tempfile::tempdir().unwrap();
+    let content = content();
+    let state = |name: &str| content.blocks.state(name).unwrap();
+    let pos = ColumnPos::new(0, 0);
+    let old = "cobble_stairs[facing=west,half=top]";
+    let new = "cobble_stairs[facing=west,half=top,corner=straight]";
+    assert_eq!(content.blocks.name(state(old)), new);
+    // They would bend each other.
+    let north = "cobble_stairs[facing=north,half=top,corner=straight]";
+    let places = [
+        (BlockPos::new(1, 100, 3), new),
+        (BlockPos::new(1, 100, 4), north),
+    ];
+    let mut store = open(dir.path());
+    let mut column = Column::empty(pos);
+    column.stage = ColumnStage::Features;
+    for (at, name) in places {
+        column.set(at, state(name));
+    }
+    store.save_columns(&[Arc::new(column.clone())]).unwrap();
+    drop(store);
+
+    rename(dir.path(), new, old);
+    rename(dir.path(), north, "cobble_stairs[facing=north,half=top]");
+    // Also when it has been saved again since.
+    for _ in 0..2 {
+        let mut store = open(dir.path());
+        let back = store.load_column(pos).unwrap().unwrap();
+        for (at, name) in places {
+            assert_eq!(back.get(at), state(name));
+        }
+        assert_saved(&back, &with_heights(&content, column.clone()));
+        store.save_columns(&[Arc::new(back)]).unwrap();
+    }
+}
+
 /// Changes a table of a world behind the store's back.
 fn tamper<K: redb::Key + 'static>(
     dir: &Path,
