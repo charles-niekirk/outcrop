@@ -1,0 +1,8 @@
+// Ores: the blocks that the veins of data/ores are made of.
+{
+    "coal_ore": (hardness: 5.0),
+    "iron_ore": (hardness: 6.0),
+    "copper_ore": (hardness: 5.5),
+    "gold_ore": (hardness: 6.5),
+    "starstone_ore": (hardness: 8.0),
+}

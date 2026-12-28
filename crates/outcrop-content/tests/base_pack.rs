@@ -13,7 +13,7 @@ fn base() -> Arc<Content> {
     Content::load(&[pack]).expect("the base pack loads")
 }
 
-const BLOCKS: [&str; 29] = [
+const BLOCKS: [&str; 32] = [
     "air",
     "stone",
     "cobble",
@@ -43,6 +43,9 @@ const BLOCKS: [&str; 29] = [
     "grass_tuft",
     "emberbell",
     "lava",
+    "copper_ore",
+    "gold_ore",
+    "starstone_ore",
 ];
 
 fn textures_of<'a>(content: &'a Content, state: &str) -> [&'a str; 6] {
@@ -60,9 +63,9 @@ fn holds_the_first_blocks() {
     for name in BLOCKS {
         assert!(content.blocks.state(name).is_some(), "{name}");
     }
-    // 21 blocks of one state, the log of 3, two slabs of 2, two stairs of 40, 5 of the torch and
+    // 24 blocks of one state, the log of 3, two slabs of 2, two stairs of 40, 5 of the torch and
     // 8 levels each of water and lava.
-    assert_eq!(content.blocks.len(), 21 + 3 + 2 * 2 + 2 * 40 + 5 + 2 * 8);
+    assert_eq!(content.blocks.len(), 24 + 3 + 2 * 2 + 2 * 40 + 5 + 2 * 8);
     assert_eq!(content.blocks.state("air"), Some(BlockState::AIR));
 }
 
@@ -203,9 +206,11 @@ fn textures() {
             "clay",
             "coal_ore",
             "cobble",
+            "copper_ore",
             "dirt",
             "emberbell",
             "glass",
+            "gold_ore",
             "grass_block_side",
             "grass_block_top",
             "grass_tuft",
@@ -220,6 +225,7 @@ fn textures() {
             "sand",
             "sandstone",
             "snow_block",
+            "starstone_ore",
             "stone",
             "torch",
             "unknown",
@@ -301,7 +307,7 @@ fn items_place_their_blocks() {
         assert_eq!(props.places, content.blocks.state(name));
         assert_eq!(props.max_stack.get(), 64);
     }
-    assert_eq!(content.items.len(), 27);
+    assert_eq!(content.items.len(), 30);
 }
 
 #[test]
@@ -398,5 +404,19 @@ fn blended_colours_are_close() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn holds_the_ores() {
+    let content = base();
+    let stone = content.blocks.state("stone").unwrap();
+    let ores: Vec<_> = content.ores.iter().collect();
+    let names = ["coal", "copper", "gold", "iron", "starstone"];
+    assert_eq!(ores.len(), names.len());
+    for ((name, ore), expected) in ores.into_iter().zip(names) {
+        assert_eq!(name, expected);
+        assert_eq!(content.blocks.name(ore.block), format!("{name}_ore"));
+        assert_eq!(ore.host, stone);
     }
 }

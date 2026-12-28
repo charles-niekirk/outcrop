@@ -8,6 +8,7 @@ mod biome;
 mod block;
 mod item;
 mod load;
+mod ore;
 mod stairs;
 
 use std::path::PathBuf;
@@ -25,6 +26,7 @@ pub use block::{
     Tint,
 };
 pub use item::{ItemProps, ItemRegistry};
+pub use ore::{MAX_VEIN_SIZE, OreProps, OreRegistry, VeinHeight};
 pub use stairs::Corner;
 
 /// Everything loaded from the content packs. Immutable, so it is shared as an `Arc`.
@@ -33,6 +35,7 @@ pub struct Content {
     pub blocks: BlockRegistry,
     pub items: ItemRegistry,
     pub biomes: BiomeRegistry,
+    pub ores: OreRegistry,
     textures: Vec<String>,
 }
 
@@ -49,10 +52,12 @@ impl Content {
         let (blocks, textures) = BlockRegistry::build(sources.blocks)?;
         let items = ItemRegistry::build(sources.items, &blocks)?;
         let biomes = BiomeRegistry::build(sources.biomes, &blocks)?;
+        let ores = OreRegistry::build(sources.ores, &blocks)?;
         Ok(Arc::new(Self {
             blocks,
             items,
             biomes,
+            ores,
             textures,
         }))
     }

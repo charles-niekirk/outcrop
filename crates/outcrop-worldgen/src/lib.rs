@@ -5,8 +5,9 @@
 //! 1. **Terrain** depends on the column's position alone. 2D climate fields give a base height
 //!    and a roughness (`climate`), and the biome (`biome`). 3D noise breaks the ground up into a
 //!    density (`density`), from which small rocks that hang in the air are taken away
-//!    (`floating`). The surface rules of the biomes choose the blocks (`surface`). Finished
-//!    columns stay in a bounded cache.
+//!    (`floating`). The surface rules of the biomes choose the blocks (`surface`). Then caves are
+//!    taken out (`caves`) and ore is put into the rock that is left (`ores`). Finished columns
+//!    stay in a bounded cache.
 //! 2. **Features** may read the terrain of the 3×3 columns around it. Nothing does yet.
 //!
 //! Every machine must compute the same bits, so this crate uses `+ - * /`, `sqrt` and `libm`
@@ -14,13 +15,16 @@
 
 mod biome;
 mod cache;
+mod caves;
 mod climate;
 mod density;
 mod floating;
 mod noise;
+mod ores;
 mod spline;
 mod surface;
 
+use std::cell::OnceCell;
 use std::sync::Arc;
 
 use outcrop_content::Content;
@@ -32,11 +36,16 @@ use outcrop_types::{
 use outcrop_world::{Column, ColumnStage, Section};
 
 use cache::StageCache;
-use density::Terrain;
+use caves::Caves;
+use density::{Density, Terrain};
+use ores::Ores;
 use surface::Surface;
 
 /// Raise it with every change that gives a seed different terrain.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
+
+/// How far below the ground to look for caves under a place to start, in blocks.
+const SPAWN_GROUND: i32 = 6;
 
 /// How far from the origin to look for a place to start, in columns.
 const SPAWN_SEARCH: i32 = 128;
@@ -49,6 +58,8 @@ pub struct TerrainGenerator {
     content: Arc<Content>,
     terrain: Terrain,
     surface: Surface,
+    caves: Caves,
+    ores: Ores,
     /// All air. Columns start as a clone, so that they share their empty sections.
     empty: Column,
     /// Columns at stage `Terrain`.
@@ -67,6 +78,8 @@ impl TerrainGenerator {
         Ok(Self {
             terrain: Terrain::new(seed, Arc::clone(&content)),
             surface: Surface::new(seed, Arc::clone(&content)),
+            caves: Caves::new(seed),
+            ores: Ores::new(seed, Arc::clone(&content)),
             content,
             empty: Column::empty(ColumnPos::default()),
             finished: StageCache::new(),
@@ -80,6 +93,26 @@ impl TerrainGenerator {
     }
 
     fn make_terrain(&self, pos: ColumnPos) -> Column {
+        let (mut column, density) = self.make_surface(pos);
+        self.dig(&mut column, &density);
+        self.finish(&mut column);
+        column
+    }
+
+    /// The column as the surface rules leave it, with no caves and no ores.
+    ///
+    /// For tests and tools, which compare it with what [`generate`](ColumnGenerator::generate)
+    /// gives. Not cached.
+    #[doc(hidden)]
+    pub fn surface_only(&self, pos: ColumnPos) -> Column {
+        let (mut column, _) = self.make_surface(pos);
+        self.finish(&mut column);
+        column.stage = ColumnStage::Features;
+        column
+    }
+
+    /// Biomes and the ground as the surface rules make it. Heights are not set yet.
+    fn make_surface(&self, pos: ColumnPos) -> (Column, Density) {
         let mut column = self.empty.clone();
         column.pos = pos;
         column.stage = ColumnStage::Terrain;
@@ -87,14 +120,13 @@ impl TerrainGenerator {
         let land = self.terrain.land.column(pos);
         column.biomes_mut().copy_from_slice(&land.biomes);
         let density = self.terrain.density(pos, &land);
-        let section = |y: i32| ((y - MIN_Y).max(0) / SECTION_SIZE) as usize;
         // Sections with a chance of anything but deep rock or air.
         let deep = self.surface.deep(&land.biomes);
         let first = match deep {
-            Some(_) => section(density.solid_below() - Surface::DEPTH),
+            Some(_) => section_of(density.solid_below() - Surface::DEPTH),
             None => 0,
         };
-        let last = section((density.open_from() - 1).max(SEA_LEVEL)).min(SECTIONS_PER_COLUMN - 1);
+        let last = section_of((density.open_from() - 1).max(SEA_LEVEL));
 
         if let Some(deep) = deep {
             column.sections[..first].clone_from_slice(&deep[..first]);
@@ -102,7 +134,7 @@ impl TerrainGenerator {
         let mut walk = (self.surface).walk(pos, &land.biomes, &land.shore, &density);
         let mut solid = [false; COLUMN_AREA];
         let mut blocks = [BlockState::AIR; SECTION_VOLUME];
-        for i in (first..=last).rev() {
+        for i in (first..=last.min(SECTIONS_PER_COLUMN - 1)).rev() {
             let bottom = MIN_Y + i as i32 * SECTION_SIZE;
             let layers = blocks.as_chunks_mut::<COLUMN_AREA>().0.iter_mut();
             for (y, layer) in (bottom..bottom + SECTION_SIZE).zip(layers).rev() {
@@ -111,10 +143,46 @@ impl TerrainGenerator {
             }
             column.sections[i] = Arc::new(Section::from_blocks(&blocks));
         }
+        (column, density)
+    }
 
+    /// Takes out the caves and puts in the ores. Sections that neither reaches stay as they are,
+    /// and so stay shared.
+    fn dig(&self, column: &mut Column, density: &Density) {
+        let pos = column.pos;
+        let caves = self.caves.column(&self.terrain.land, pos, density);
+        let veins = self.ores.column(pos);
+        // What fills the caves at the bottom, by block column.
+        let fill: [BlockState; COLUMN_AREA] = std::array::from_fn(|i| {
+            let biome = self.content.biomes.get(column.biomes()[i]);
+            biome.map_or(BlockState::AIR, |biome| biome.ground.deep)
+        });
+        let mut blocks = [BlockState::AIR; SECTION_VOLUME];
+        let mut carved = Vec::new();
+        for (i, section) in column.sections.iter_mut().enumerate() {
+            carved.clear();
+            caves.carve(i, |y, index| carved.push((index, y)));
+            if carved.is_empty() && veins.is_empty(i) {
+                continue;
+            }
+            section.copy_to(&mut blocks);
+            // Ore first: what is carved is gone, whatever it was.
+            veins.place(i, &mut blocks);
+            for &(index, y) in &carved {
+                let column = index % COLUMN_AREA;
+                blocks[index] = if y < caves::DEEP_BELOW {
+                    fill[column]
+                } else {
+                    BlockState::AIR
+                };
+            }
+            *section = Arc::new(Section::from_blocks(&blocks));
+        }
+    }
+
+    fn finish(&self, column: &mut Column) {
         let blocks = &self.content.blocks;
         column.recompute_heights(|state| blocks.props(state).light_filter > 0);
-        column
     }
 
     /// Whether the middle of a column could be a good place to start, judging by the climate
@@ -126,9 +194,12 @@ impl TerrainGenerator {
         shape.roughness < 6.0 && shape.base > sea + 4.0 && shape.base < sea + 40.0
     }
 
-    /// A block column with level, dry ground around it and nothing above.
+    /// A block column with level, dry ground around it and nothing above. No cave opens there, nor
+    /// is there one right below.
     fn spawn_in(&self, pos: ColumnPos) -> Option<BlockPos> {
         let column = self.terrain(pos);
+        // The same without caves, made only if a place looks good.
+        let plain = OnceCell::new();
         let origin = pos.section(0).origin();
         let mut places = (1..SECTION_SIZE - 1)
             .flat_map(|z| (1..SECTION_SIZE - 1).map(move |x| (origin.x + x, origin.z + z)));
@@ -136,7 +207,19 @@ impl TerrainGenerator {
             let y = column.height(x, z);
             let level = (-1..=1).all(|dz| (-1..=1).all(|dx| column.height(x + dx, z + dz) == y));
             // Above the sea, `height` is the top of the ground: water is never higher.
-            (level && y > SEA_LEVEL + 1).then(|| BlockPos::new(x, y, z))
+            if !level || y <= SEA_LEVEL + 1 {
+                return None;
+            }
+            let plain = plain.get_or_init(|| self.surface_only(pos));
+            let whole = (-1..=1).all(|dz| {
+                (-1..=1).all(|dx| {
+                    let (x, z) = (x + dx, z + dz);
+                    plain.height(x, z) == column.height(x, z)
+                        && (y - SPAWN_GROUND..y)
+                            .all(|y| !column.get(BlockPos::new(x, y, z)).is_air())
+                })
+            });
+            whole.then(|| BlockPos::new(x, y, z))
         })
     }
 
@@ -185,6 +268,11 @@ impl ColumnGenerator for TerrainGenerator {
     fn version(&self) -> u32 {
         VERSION
     }
+}
+
+/// The section that a height lies in, counted from the lowest.
+fn section_of(y: i32) -> usize {
+    ((y - MIN_Y).max(0) / SECTION_SIZE) as usize
 }
 
 /// All columns within `radius`, in square rings outwards from the origin.

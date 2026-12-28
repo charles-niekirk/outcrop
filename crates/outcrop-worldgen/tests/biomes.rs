@@ -22,7 +22,8 @@ fn without_biomes(pos: ColumnPos) -> Column {
     column
 }
 
-/// A square of columns next to each other.
+/// A square of columns next to each other, before caves and ores: these tests are about the
+/// land, and an opening is not a cliff of it.
 struct Area {
     first: ColumnPos,
     edge: i32,
@@ -32,7 +33,7 @@ struct Area {
 impl Area {
     fn new(generator: &TerrainGenerator, first: ColumnPos, edge: i32) -> Self {
         let columns = (0..edge * edge)
-            .map(|i| generator.generate(first.offset(i % edge, i / edge)))
+            .map(|i| generator.surface_only(first.offset(i % edge, i / edge)))
             .collect();
         Self {
             first,

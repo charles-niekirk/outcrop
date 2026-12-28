@@ -65,3 +65,8 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - Changes that the server makes are silent, such as sand landing or water pouring, and so will other players be: they would need a message that says why a block changed (`outcrop-client/src/sound.rs`, PR-307).
 - Loops go on at their last level while the window is hidden or minimised, as no frames are drawn then, and sounds go on in a window without focus (`app/outcrop/src/window.rs`, PR-307).
 - PR-602: on Windows the audio thread has normal priority, as kira's `cpal-realtime` is off. Try it if sound crackles while the workers are busy (PR-307, not tried).
+- Caves rarely open on mountains: the thinning follows the density, which changes fast on rough ground, and the openings' noise is flat (`outcrop-worldgen/src/caves.rs`, PR-302).
+- Near coasts under very rough ground caves start deeper than they must, as the margin to water goes by `base - roughness` and not by where water is (`outcrop-worldgen/src/caves.rs`, PR-302).
+- `outcrop-worldgen`'s `map --slice` draws caves and ores in the same greys as other blocks, so cuts through the ground are hard to read (`examples/map.rs`, PR-302).
+- `block_edit_frames` counts until no section at all waits for upload, so a world that is still coming in adds frames although the edit's own meshes go first. With caves it reads 12 where the edits are there after 2 (`Game::has_shown_edits`, `app/outcrop/src/bench.rs`, PR-302).
+- Caves are about eight times the terrain quads to mesh, upload and keep: 1.2 GB of the 1.5 GB budget in the flythrough, before trees (`outcrop-render`, `outcrop-client`, PR-302).

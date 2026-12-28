@@ -1,0 +1,23 @@
+// Veins of ore in the rock. Fields are described in docs/content.md.
+{
+    "coal": (
+        block: "coal_ore", host: "stone",
+        height: (min: 0, peak: 80, max: 192), size: 14, veins: 24.0,
+    ),
+    "iron": (
+        block: "iron_ore", host: "stone",
+        height: (min: -64, peak: 16, max: 128), size: 8, veins: 18.0,
+    ),
+    "copper": (
+        block: "copper_ore", host: "stone",
+        height: (min: -16, peak: 48, max: 112), size: 10, veins: 12.0,
+    ),
+    "gold": (
+        block: "gold_ore", host: "stone",
+        height: (min: -128, peak: -64, max: 32), size: 7, veins: 5.0,
+    ),
+    "starstone": (
+        block: "starstone_ore", host: "stone",
+        height: (min: -128, peak: -104, max: -32), size: 5, veins: 3.0,
+    ),
+}
