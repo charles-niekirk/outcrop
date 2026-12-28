@@ -58,3 +58,5 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - The outline of the block under the cross is a dark line that all but disappears at night, on logs above all. It could get lighter with the dark (`outline.wgsl`, PR-203).
 - Windows CI crashed once in `outcrop-render --test terrain` with `STATUS_ACCESS_VIOLATION` (run 52030174391, review of PR-207). Not seen again, cause unknown.
 - One run in about 40 of `demos/sky.ron` has one pixel of `sunrise` off by 1 of 255, so something in the drawing depends on timing (review of PR-205). Too little to see.
+- Stairs do not join at corners: two that meet at a right angle keep their straight shape, where an inner or outer corner is expected (asked for by the owner after PR-205). The shape has to follow the neighbours in the mesh, the collision boxes and the outline alike; `octants()` in `outcrop-content` already describes any shape by eighths, and the neighbour updates of PR-206 are the place to set it.
+- The outline of stairs is one box around the whole block, so it also frames the empty part (PR-205).
