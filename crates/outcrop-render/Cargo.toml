@@ -28,10 +28,15 @@ harness = false
 name = "walk"
 harness = false
 
+[[bench]]
+name = "ui"
+harness = false
+
 [dependencies]
 outcrop-content.workspace = true
 outcrop-mesh.workspace = true
 outcrop-types.workspace = true
+outcrop-ui.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true
 egui = { workspace = true, optional = true }

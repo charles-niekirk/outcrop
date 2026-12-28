@@ -5,7 +5,7 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - Move to wgpu 31 once `egui-wgpu` supports it.
 - Logs lying along x or z need their side textures rotated in the face; quads carry no UV rotation.
 - Remove `TestPattern` and its golden image from `outcrop-render`: since PR-103 the app draws `DebugBoxes` through `Renderer`.
-- PR-305 may replace the overlay's bitmap font (`outcrop-render/src/overlay/font.txt`) or reuse it for the game UI.
+- The debug overlay and the contact sheets have bitmap fonts of their own (`outcrop-render/src/overlay/font.txt`). They could use the one of the interface (`xtask/src/textures/ui_font.txt`), which has more letters (PR-305).
 - A `Lost` surface is only reconfigured (`outcrop-render/src/surface.rs`), while wgpu 30 says to recreate it through `Instance::create_surface`. Device loss is not handled either.
 - PR-303: the lock of the stage cache (`outcrop-worldgen/src/cache.rs`) took about 8.5 µs per call when 8 threads read the same nine columns. Measure it once features read their neighbours.
 - PR-303: AO and light cost 2.35× the quads at 1/100 trees per block of ground, 2.54× at 1/45 and 2.83× at 1/20 (synthetic hills). Dense forest passes ADR 0003's 2.5× limit: measure again on real terrain and forests.
@@ -65,3 +65,9 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - Changes that the server makes are silent, such as sand landing or water pouring, and so will other players be: they would need a message that says why a block changed (`outcrop-client/src/sound.rs`, PR-307).
 - Loops go on at their last level while the window is hidden or minimised, as no frames are drawn then, and sounds go on in a window without focus (`app/outcrop/src/window.rs`, PR-307).
 - PR-602: on Windows the audio thread has normal priority, as kira's `cpal-realtime` is off. Try it if sound crackles while the workers are busy (PR-307, not tried).
+- Widgets make no sound. `Ui` knows when one is used or gets the focus, so it could collect that per frame for the sounds (`Fired` in `outcrop-ui/src/focus.rs`, PR-305).
+- PR-402: slots know a click and the other click. Dragging a stack over several, Shift and double clicks need events of their own (`UiEvent` in `outcrop-ui/src/input.rs`, PR-305).
+- The caret has no selection, and nothing copies or pastes by itself: the game can hand pasted text to `Ui::push_text` (PR-305).
+- Text runs from left to right in Latin-1 only. Other scripts need a larger font, and some of them shaping (`outcrop-ui/src/art.rs`, PR-305).
+- `Next` goes through a `list` of text or disabled lines 24 pixels at a time, so it takes about 1,000 presses to leave one of 1,000 lines (`go_on` in `outcrop-ui/src/focus.rs`, PR-305).
+- In lists inside lists, a line of text can rarely be passed over without having been in view (`Memory::go` in `outcrop-ui/src/focus.rs`, review of PR-305).

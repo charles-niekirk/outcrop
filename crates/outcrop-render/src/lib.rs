@@ -31,6 +31,7 @@ mod test_pattern;
 pub mod testing;
 mod timing;
 mod translucent;
+mod ui;
 
 pub use boxes::{DebugBox, DebugBoxes};
 pub use camera::{Camera, Frustum};
@@ -47,5 +48,6 @@ pub use surface::WindowSurface;
 pub use terrain::{CullingView, SectionGraph, Terrain, TerrainStats};
 pub use test_pattern::TestPattern;
 pub use translucent::{Translucent, TranslucentStats};
+pub use ui::UiPass;
 // Callers name wgpu types through the renderer, so only one version is ever in play.
 pub use wgpu;
