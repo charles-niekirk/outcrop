@@ -8,5 +8,19 @@
         replaceable: true,
         hardness: inf,
         material: Water,
+        behaviour: fluid(ticks: 5, renews: true),
+    ),
+    "lava": (
+        shape: Fluid,
+        properties: [Level],
+        light_emission: 15,
+        light_filter: 15,
+        tint: Lava,
+        replaceable: true,
+        hardness: inf,
+        behaviour: fluid(
+            ticks: 30,
+            hardens: (by: "water", source: "stone", flowing: "cobble"),
+        ),
     ),
 }

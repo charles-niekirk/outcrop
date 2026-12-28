@@ -8,6 +8,7 @@ use ron::value::RawValue;
 use serde::Deserialize;
 use serde::de::{Deserializer, Error as _};
 
+use crate::behaviour::{Behaviour, BehaviourDef};
 use crate::load::{Definition, Source, Sources, content_error};
 
 /// The block of an empty voxel. It is built in, because [`BlockState::AIR`] is part of the
@@ -65,6 +66,8 @@ pub enum Tint {
     Grass,
     Foliage,
     Water,
+    /// Only what an eye in the fluid sees: the texture has its own colours.
+    Lava,
 }
 
 /// What a block is made of, for its sounds.
@@ -257,6 +260,7 @@ pub(crate) struct BlockDef {
     material: Material,
     /// Stands in for blocks that a save names and no pack defines.
     placeholder: bool,
+    behaviour: Option<BehaviourDef>,
 }
 
 /// A hardness, which is infinite only when the pack says `inf`.
@@ -294,6 +298,7 @@ impl Default for BlockDef {
             hardness: Hardness(1.0),
             material: Material::default(),
             placeholder: false,
+            behaviour: None,
         }
     }
 }
@@ -317,6 +322,9 @@ impl Definition for BlockDef {
                     self.shape
                 ));
             }
+        }
+        if let Some(behaviour) = &self.behaviour {
+            behaviour.check(self.shape, &self.properties)?;
         }
         let Some(textures) = &self.textures else {
             return Ok(());
@@ -421,6 +429,8 @@ pub struct BlockRegistry {
     blocks: Vec<Block>,
     by_name: HashMap<String, BlockId>,
     placeholder: BlockState,
+    /// By block.
+    behaviours: Vec<Option<Behaviour>>,
 }
 
 impl BlockRegistry {
@@ -452,7 +462,9 @@ impl BlockRegistry {
             }],
             by_name: HashMap::from([(AIR.into(), BlockId::AIR)]),
             placeholder: BlockState::AIR,
+            behaviours: vec![None],
         };
+        let mut unresolved = Vec::new();
         for (name, file, def, faces) in defs {
             let block = Block {
                 name: name.clone(),
@@ -523,7 +535,21 @@ impl BlockRegistry {
                 first_state: first as u16,
                 ..block
             });
+            registry.behaviours.push(None);
+            if let Some(behaviour) = def.behaviour {
+                unresolved.push((id, file, name.clone(), behaviour));
+            }
             registry.by_name.insert(name, id);
+        }
+        // They name other blocks, so all of those have to be there.
+        for (id, file, name, behaviour) in unresolved {
+            let find = |text: &str| {
+                let state = registry.state(text)?;
+                Some((registry.block_of(state), state))
+            };
+            let behaviour = behaviour.resolve(&name, find);
+            registry.behaviours[id.index()] =
+                Some(behaviour.map_err(|message| entry_error(&file, &name, &message))?);
         }
         Ok((registry, textures))
     }
@@ -538,6 +564,12 @@ impl BlockRegistry {
     #[inline]
     pub fn props(&self, state: BlockState) -> &StateProps {
         self.props.get(state.index()).unwrap_or(&AIR_PROPS)
+    }
+
+    /// What a block does by itself, if anything.
+    #[inline]
+    pub fn behaviour(&self, state: BlockState) -> Option<&Behaviour> {
+        self.behaviours.get(self.block_of(state).index())?.as_ref()
     }
 
     /// The state written as `stone` or `log[axis=x]`. Properties may come in any order, and

@@ -5,7 +5,7 @@ use glam::{DVec3, Vec3};
 use outcrop_content::{BlockRegistry, Content, TextureId, Tint};
 use outcrop_mesh::{Quad, QuadFields, SectionMesh};
 use outcrop_render::{
-    Fog, FrameInput, Image, Offscreen, Renderer, Terrain,
+    Fog, FrameInput, Image, MovingBlock, MovingBlocks, Offscreen, Renderer, Terrain,
     testing::{self, Tolerance},
 };
 use outcrop_types::{BlockPos, BlockState, Direction, SectionPos};
@@ -138,6 +138,62 @@ fn the_yard_to_the_east_matches_golden() {
 #[test]
 fn the_yard_to_the_west_matches_golden() {
     yard_matches("terrain_west", -83.0, -11.0);
+}
+
+/// Blocks outside of the grid: over the middle of a block and between two, in the light, in the
+/// shade and by a lamp, tinted, and one that is about to disappear in a block of the terrain.
+#[test]
+fn moving_blocks_match_golden() {
+    let Some(gpu) = testing::gpu() else { return };
+    let content = base_content();
+    let mut renderer = Renderer::new(&gpu, Offscreen::FORMAT, SIZE);
+    let terrain = Terrain::new(&renderer.setup(), &content, &common::packs()).unwrap();
+    let moving = terrain.moving(&renderer.setup());
+    renderer.add(terrain);
+    renderer.add(moving);
+    let ground = |BlockPos { x, y, z }| {
+        let name = match (x, y, z) {
+            (_, ..=0, _) => "stone",
+            (1, 1, -6) => "sand",
+            _ => "air",
+        };
+        (state(&content.blocks, name), Light::FULL_SKY)
+    };
+    // Far from the origin, where `f32` would not do.
+    let far = SectionPos::new(90_000, 0, -90_000);
+    let corner = far.origin().min_corner();
+    let around = [(-1, -1), (0, -1), (-1, 0), (0, 0)];
+    let meshes = around.map(|(x, z)| {
+        let mesh = mesh_of(&content.blocks, SectionPos::new(x, 0, z), ground);
+        (SectionPos::new(far.x + x, 0, far.z + z), mesh)
+    });
+    show(&mut renderer, &meshes);
+    let block = |name: &str, position: [f64; 3], light| {
+        let props = content.blocks.props(state(&content.blocks, name));
+        MovingBlock {
+            position: corner + DVec3::from(position),
+            textures: props.textures,
+            tint: props.tint,
+            light,
+        }
+    };
+    let shown = [
+        block("sand", [-1.5, 2.3, -6.5], (15, 0)),
+        block("sand", [-1.5, 3.6, -6.5], (15, 0)),
+        block("sand", [1.5, 1.0, -5.5], (15, 0)),
+        block("gravel", [0.0, 1.7, -4.8], (6, 0)),
+        block("log[axis=x]", [3.5, 1.4, -6.5], (0, 11)),
+        block("grass_block", [-3.6, 1.2, -5.5], (15, 0)),
+    ];
+    let pass: &mut MovingBlocks = renderer.pass_mut().unwrap();
+    // More first, so that there is room, and then fewer.
+    pass.show([shown[0]; 200]);
+    let camera = camera(corner + DVec3::new(0.7, 4.4, 0.6), -4.0, -22.0, SIZE);
+    draw(&gpu, &mut renderer, SIZE, &FrameInput::new(camera));
+    let pass: &mut MovingBlocks = renderer.pass_mut().unwrap();
+    pass.show(shown);
+    let image = draw(&gpu, &mut renderer, SIZE, &FrameInput::new(camera));
+    testing::assert_golden("moving_blocks", &image, Tolerance::default());
 }
 
 /// Pits and posts from above. Each has four corners that must look alike, which they only do if

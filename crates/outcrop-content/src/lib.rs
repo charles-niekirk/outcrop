@@ -3,6 +3,7 @@
 //! A pack is a directory with RON files under `data/`; `docs/content.md` describes them. Code
 //! everywhere else asks a registry for properties and never names a block.
 
+mod behaviour;
 mod block;
 mod item;
 mod load;
@@ -12,6 +13,7 @@ use std::sync::Arc;
 
 use outcrop_types::Result;
 
+pub use behaviour::{Behaviour, Fluid, Hardens, Spreads};
 pub use block::{
     BlockRegistry, MAX_TEXTURES, Material, Property, RenderLayer, Shape, StateProps, TextureId,
     Tint,

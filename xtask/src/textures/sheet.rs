@@ -33,6 +33,7 @@ fn tint_color(tint: Tint) -> Option<Rgb> {
         Tint::Grass => Some(hex(0x8E_B557)),
         Tint::Foliage => Some(hex(0x6C_9C46)),
         Tint::Water => Some(hex(0x4A_7FC4)),
+        Tint::Lava => Some(hex(0xFF_7A24)),
     }
 }
 

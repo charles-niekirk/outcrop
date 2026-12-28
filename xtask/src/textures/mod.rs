@@ -21,6 +21,7 @@ mod cells;
 mod font;
 mod frozen;
 mod glass;
+mod lava;
 mod leaves;
 mod noise;
 mod ore;
@@ -65,6 +66,7 @@ const PAINTERS: &[(&str, Painter)] = &[
     ("block/gravel", soil::gravel),
     ("block/ice", frozen::ice),
     ("block/iron_ore", ore::iron),
+    ("block/lava", lava::lava),
     ("block/leaves", leaves::leaves),
     ("block/log_side", wood::log_side),
     ("block/log_top", wood::log_top),

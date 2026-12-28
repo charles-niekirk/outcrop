@@ -144,7 +144,7 @@ fn only_what_is_possible_is_done() {
             put(1, floor, Direction::East, stone),
             // What no item places, or is no block at all.
             put(1, floor, up, BlockState::AIR),
-            put(1, floor, up, state("water")),
+            put(1, floor, up, state("unknown")),
             put(1, floor, up, BlockState(last.0 + 1)),
             put(1, floor, up, BlockState(u16::MAX)),
             // Into the player.

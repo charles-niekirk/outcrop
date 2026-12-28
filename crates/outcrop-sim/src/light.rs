@@ -48,6 +48,8 @@ pub(crate) struct Lighting {
     /// Sections whose light is not what it was, each once.
     changed: Vec<SectionPos>,
     updater: LightUpdater,
+    /// Reused by [`Self::change`].
+    places: Vec<BlockPos>,
     /// Reused by [`Self::rerank`].
     ranks: Vec<(JobId, i64)>,
 }
@@ -120,6 +122,7 @@ impl Lighting {
             ready: Vec::new(),
             changed: Vec::new(),
             updater: LightUpdater::default(),
+            places: Vec::new(),
             ranks: Vec::new(),
         }
     }
@@ -139,6 +142,12 @@ impl Lighting {
         self.waiting.values().flatten().count()
     }
 
+    /// Whether the light of a column is right, as of the last tick.
+    pub fn is_exact(&self, chunks: &Chunks, pos: ColumnPos) -> bool {
+        let column = chunks.get(pos);
+        column.is_some_and(|c| c.stage >= ColumnStage::Lit) && !self.waiting.contains_key(&pos)
+    }
+
     /// The column needs light from a job. One that is at work already has seen old blocks, but is
     /// left to finish: if every change began anew, steady ones would keep a column dark for ever.
     fn request(&mut self, pos: ColumnPos) {
@@ -152,10 +161,7 @@ impl Lighting {
 
     /// Whether the light of all columns that the change reaches is exact.
     fn is_settled(&self, chunks: &Chunks, change: &BlockChange) -> bool {
-        reached(change.pos).all(|pos| {
-            let column = chunks.get(pos);
-            column.is_some_and(|c| c.stage >= ColumnStage::Lit) && !self.waiting.contains_key(&pos)
-        })
+        reached(change.pos).all(|pos| self.is_exact(chunks, pos))
     }
 
     fn change(&mut self, chunks: &mut Chunks, changes: &mut Vec<BlockChange>) {
@@ -187,18 +193,28 @@ impl Lighting {
             }
         }
         // Where columns wait this is only for the looks, until their jobs are done.
-        for change in changes.drain(..) {
-            let exact = self.is_settled(chunks, &change);
+        for exact in [true, false] {
+            let mut places = std::mem::take(&mut self.places);
+            let here = changes.iter();
+            let here = here.filter(|change| self.is_settled(chunks, change) == exact);
+            places.extend(here.map(|change| change.pos));
+            // Those of a column together, which are repaired at once.
+            places.sort_unstable_by_key(|pos| {
+                let column = pos.column();
+                (column.x, column.z, pos.y, pos.z, pos.x)
+            });
+            places.dedup();
             let mut world = LitColumns {
                 chunks,
                 waiting: &self.waiting,
                 exact,
             };
-            let BlockChange { pos, old, new } = change;
             let blocks = &self.content.blocks;
-            self.updater
-                .block_changed(&mut world, blocks, pos, old, new);
+            self.updater.blocks_changed(&mut world, blocks, &places);
+            places.clear();
+            self.places = places;
         }
+        changes.clear();
     }
 
     /// Takes in what a job has made, before this tick's changes are looked at.

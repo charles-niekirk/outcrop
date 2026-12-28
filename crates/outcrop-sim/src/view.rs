@@ -46,6 +46,8 @@ pub(crate) struct View {
     /// Columns it has that are not as they were sent, and nothing will tell it how. They are sent
     /// again as a whole.
     pub outdated: FxHashSet<ColumnPos>,
+    /// Whether the client was last told of blocks that fall. Kept by [`crate::blocks::send`].
+    pub sees_falling: bool,
 }
 
 impl View {
@@ -58,6 +60,7 @@ impl View {
             leaving: Vec::new(),
             stale_light: Vec::new(),
             outdated: FxHashSet::default(),
+            sees_falling: false,
         }
     }
 

@@ -17,6 +17,7 @@ mod camera;
 mod frame;
 mod gpu;
 mod image;
+mod moving;
 mod offscreen;
 mod outline;
 #[cfg(feature = "debug-ui")]
@@ -36,6 +37,7 @@ pub use camera::{Camera, Frustum};
 pub use frame::{FluidView, Fog, FrameInput, FrameStats, OverlayInput, PassStats};
 pub use gpu::{Gpu, GpuError};
 pub use image::{Image, ImageError};
+pub use moving::{MovingBlock, MovingBlocks};
 pub use offscreen::Offscreen;
 pub use outline::{Outline, OutlineBox};
 pub use pass::{DEPTH_FORMAT, Pass, PassSetup, Prepare, Stage, depth_test};

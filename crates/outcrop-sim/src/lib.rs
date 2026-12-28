@@ -8,6 +8,7 @@
 //! simulate, send. To add a system, write a module and add a line there. Systems that act on
 //! messages find them in `Client::inbox`.
 
+mod blocks;
 mod chunks;
 mod clock;
 mod deeds;

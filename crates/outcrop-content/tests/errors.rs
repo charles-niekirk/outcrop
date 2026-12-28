@@ -564,3 +564,33 @@ fn a_property_can_be_changed_by_itself() {
         None
     );
 }
+
+#[test]
+fn behaviours_that_make_no_sense() {
+    for (fields, parts) in [
+        ("behaviour: hovers", ["`behaviour`", "hovers"]),
+        ("behaviour: fluid(ticks: 5)", ["`Fluid`", "`Level`"]),
+        (
+            "shape: Fluid, behaviour: fluid(ticks: 5)",
+            ["`Fluid`", "`Level`"],
+        ),
+        (
+            "shape: Fluid, properties: [Level], behaviour: fluid(ticks: 0)",
+            ["ticks", "1 to"],
+        ),
+        (
+            "shape: Fluid, behaviour: falls",
+            ["behaviour", "fluid(...)"],
+        ),
+        ("behaviour: spreads(over: \"mud\")", ["no block", "`mud`"]),
+        (
+            "shape: Fluid, properties: [Level], behaviour: fluid(ticks: 5, hardens: \
+             (by: \"ice\", source: \"stone\", flowing: \"stone\"))",
+            ["no block", "`ice`"],
+        ),
+    ] {
+        let message = refuse_block(&format!(r#"{{ "stone": ({fields}) }}"#));
+        assert_mentions(&message, &["block `stone`"]);
+        assert_mentions(&message, &parts);
+    }
+}

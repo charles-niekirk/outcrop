@@ -8,9 +8,10 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use outcrop_jobs::{JobCounts, JobId, JobKind, JobPool};
 use outcrop_protocol::ColumnGenerator;
 use outcrop_types::{BlockPos, BlockState, ColumnPos, Error, MIN_SECTION_Y, Result};
-use outcrop_world::Column;
+use outcrop_world::{Column, PendingFall};
 use rustc_hash::FxHashMap;
 
+use crate::blocks::{Updates, around};
 use crate::persistence::{Due, READ_AGAIN_TICKS, Source, Unsaved};
 use crate::rings::Ticket;
 use crate::view::{UNLOAD_MARGIN, View};
@@ -26,9 +27,11 @@ pub(crate) struct Chunks {
     pub left: Vec<ColumnPos>,
     /// Blocks that changed since light was last brought up to date. See [`Self::set_block`].
     pub changes: Vec<BlockChange>,
-    /// The places of all blocks that changed during this tick, in order. Whatever reacts to a
-    /// change finds it here, until the clients have been told at the end of the tick.
+    /// The places of all blocks that changed during this tick, in order, until the clients have
+    /// been told at the end of it.
     pub changed: Vec<BlockPos>,
+    /// What blocks are going to do by themselves.
+    pub updates: Updates,
     /// What the disk does not have yet.
     pub unsaved: Unsaved,
     /// A bit for each section that was edited, from the bottom up. See [`Self::compact_edited`].
@@ -191,6 +194,7 @@ impl Chunks {
             left: Vec::new(),
             changes: Vec::new(),
             changed: Vec::new(),
+            updates: Updates::default(),
             unsaved,
             edited: FxHashMap::default(),
             again: VecDeque::new(),
@@ -235,8 +239,18 @@ impl Chunks {
     /// Changes a block and returns the one that was there, or `None` if its column is not loaded
     /// or there is no such place in the world. Every change of a loaded block has to go through
     /// here: heights, light, saving and what clients see follow in the same tick, and whatever
-    /// reacts to its neighbours finds it in [`Self::changed`].
+    /// its neighbours do about it begins, see [`Self::updates`].
     pub fn set_block(&mut self, pos: BlockPos, new: BlockState) -> Option<BlockState> {
+        let old = self.set_block_quietly(pos, new);
+        if old.is_some_and(|old| old != new) {
+            self.updates.changed(pos);
+        }
+        old
+    }
+
+    /// The same for a block that is to its neighbours what the old one was: they do nothing about
+    /// it.
+    pub fn set_block_quietly(&mut self, pos: BlockPos, new: BlockState) -> Option<BlockState> {
         if !pos.in_world() {
             return None;
         }
@@ -271,11 +285,54 @@ impl Chunks {
 
     /// The snapshots to save now. See [`Unsaved::batch`].
     pub fn batch(&mut self, due: Due) -> Vec<Arc<Column>> {
-        let columns = &self.columns;
-        self.unsaved.batch(due, |pos| match columns.get(&pos)? {
+        let Self {
+            columns,
+            updates,
+            unsaved,
+            ..
+        } = self;
+        let loaded = |pos| match columns.get(&pos)? {
             Slot::Loaded(column) => Some(column),
             _ => None,
-        })
+        };
+        if due != Due::Left {
+            updates.each_unsaved(|pos| unsaved.edited(pos));
+        }
+        let mut batch = unsaved.batch(due, loaded);
+        // Those that are not loaded have it with them already.
+        for column in batch.iter_mut().filter(|c| loaded(c.pos).is_some()) {
+            let pending = updates.pending(column.pos);
+            updates.saved(column.pos, pending.is_some());
+            if let Some(pending) = pending {
+                Arc::make_mut(column).pending = Some(Arc::new(pending));
+            }
+        }
+        batch
+    }
+
+    /// Finds out in which columns blocks can act by themselves, now that others have come and
+    /// gone. Returns the blocks that were falling in those that have come.
+    pub fn follow_columns(&mut self) -> Vec<PendingFall> {
+        let mut falling = Vec::new();
+        for &pos in &self.left {
+            around(pos).for_each(|near| self.updates.deactivate(near));
+        }
+        for &pos in &self.arrived {
+            if let Some(Slot::Loaded(column)) = self.columns.get_mut(&pos) {
+                let pending = match &column.pending {
+                    Some(_) => Arc::make_mut(column).pending.take(),
+                    None => None,
+                };
+                self.updates.load(pos, pending.as_deref());
+                falling.extend(pending.iter().flat_map(|pending| &pending.falling));
+            }
+        }
+        for near in self.arrived.iter().copied().flat_map(around) {
+            if !self.updates.is_active(near) && around(near).all(|pos| self.get(pos).is_some()) {
+                self.updates.activate(near);
+            }
+        }
+        falling
     }
 
     /// The columns that are to be read from disk, each once.
@@ -338,6 +395,7 @@ pub(crate) fn update_tickets(mut chunks: ResMut<Chunks>, views: Query<&View>) {
         left,
         moved,
         arrived,
+        updates,
         unsaved,
         ..
     } = &mut *chunks;
@@ -362,6 +420,14 @@ pub(crate) fn update_tickets(mut chunks: ResMut<Chunks>, views: Query<&View>) {
                 loader.jobs.cancel(*job);
             }
             Slot::Loaded(column) if !keep => {
+                if updates.is_unsaved(pos) {
+                    unsaved.edited(pos);
+                    let pending = updates.pending(pos).map(Arc::new);
+                    if pending.is_some() {
+                        Arc::make_mut(column).pending = pending;
+                    }
+                }
+                updates.put_away(pos);
                 unsaved.unload(column);
                 left.push(pos);
             }

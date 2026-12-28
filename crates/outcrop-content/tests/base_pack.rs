@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use outcrop_content::{Content, RenderLayer, Shape, Tint};
+use outcrop_content::{Behaviour, Content, Fluid, Hardens, RenderLayer, Shape, Spreads, Tint};
 use outcrop_types::{BlockId, BlockState, Direction, ItemId};
 
 fn base() -> Arc<Content> {
@@ -11,7 +11,7 @@ fn base() -> Arc<Content> {
     Content::load(&[pack]).expect("the base pack loads")
 }
 
-const BLOCKS: [&str; 28] = [
+const BLOCKS: [&str; 29] = [
     "air",
     "stone",
     "cobble",
@@ -40,6 +40,7 @@ const BLOCKS: [&str; 28] = [
     "torch",
     "grass_tuft",
     "emberbell",
+    "lava",
 ];
 
 fn textures_of<'a>(content: &'a Content, state: &str) -> [&'a str; 6] {
@@ -58,8 +59,8 @@ fn holds_the_first_blocks() {
         assert!(content.blocks.state(name).is_some(), "{name}");
     }
     // 21 blocks of one state, the log of 3, two slabs of 2, two stairs of 8, 5 of the torch and 8
-    // levels of water.
-    assert_eq!(content.blocks.len(), 21 + 3 + 2 * 2 + 2 * 8 + 5 + 8);
+    // levels each of water and lava.
+    assert_eq!(content.blocks.len(), 21 + 3 + 2 * 2 + 2 * 8 + 5 + 2 * 8);
     assert_eq!(content.blocks.state("air"), Some(BlockState::AIR));
 }
 
@@ -209,6 +210,7 @@ fn textures() {
             "gravel",
             "ice",
             "iron_ore",
+            "lava",
             "leaves",
             "log_side",
             "log_top",
@@ -287,7 +289,7 @@ fn items_place_their_blocks() {
     for name in BLOCKS {
         let item = content.items.id(name);
         // Nobody is to hold what stands for blocks that no pack defines.
-        if name == "air" || name == "water" || name == "unknown" {
+        if name == "air" || name == "unknown" {
             assert_eq!(item, None, "{name}");
             continue;
         }
@@ -297,5 +299,47 @@ fn items_place_their_blocks() {
         assert_eq!(props.places, content.blocks.state(name));
         assert_eq!(props.max_stack.get(), 64);
     }
-    assert_eq!(content.items.len(), 25);
+    assert_eq!(content.items.len(), 27);
+}
+
+#[test]
+fn what_blocks_do_by_themselves() {
+    let content = base();
+    let blocks = &content.blocks;
+    let state = |name: &str| blocks.state(name).unwrap();
+    let of = |name: &str| blocks.behaviour(state(name));
+    assert_eq!(of("sand"), Some(&Behaviour::Falls));
+    assert_eq!(of("gravel"), Some(&Behaviour::Falls));
+    let over = state("dirt");
+    assert_eq!(
+        of("grass_block"),
+        Some(&Behaviour::Spreads(Spreads { over }))
+    );
+    let levels = |name: &str| std::array::from_fn(|i| state(&format!("{name}[level={i}]")));
+    // Of every level.
+    for water in ["water", "water[level=7]"] {
+        let expected = Fluid {
+            ticks: 5,
+            levels: levels("water"),
+            renews: true,
+            hardens: None,
+        };
+        assert_eq!(of(water), Some(&Behaviour::Fluid(expected)));
+    }
+    let expected = Fluid {
+        ticks: 30,
+        levels: levels("lava"),
+        renews: false,
+        hardens: Some(Hardens {
+            by: blocks.block_of(state("water")),
+            source: state("stone"),
+            flowing: state("cobble"),
+        }),
+    };
+    assert_eq!(of("lava"), Some(&Behaviour::Fluid(expected)));
+    assert!(blocks.props(state("lava")).light_emission == 15);
+    for name in ["air", "stone", "dirt", "torch"] {
+        assert_eq!(of(name), None, "{name}");
+    }
+    assert_eq!(blocks.behaviour(BlockState(u16::MAX)), None);
 }

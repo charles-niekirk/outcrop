@@ -5,17 +5,17 @@
 //! checked. The types here are the file format: they change only with their version.
 //!
 //! Columns are saved without light, which the server makes again from the blocks, and no further
-//! than stage `Features`.
+//! than stage `Features`. What was going to happen in them is saved with them.
 
 use std::sync::Arc;
 
 use glam::DVec3;
 use outcrop_protocol::{PlayerData, WorldMeta};
 use outcrop_types::{
-    BiomeId, BlockState, COLUMN_AREA, ColumnPos, Error, GameMode, Result, SECTION_VOLUME,
-    SECTIONS_PER_COLUMN, WorldTime,
+    BiomeId, BlockPos, BlockState, COLUMN_AREA, ColumnPos, Error, GameMode, MIN_Y, Result,
+    SECTION_VOLUME, SECTIONS_PER_COLUMN, WorldTime, column_index,
 };
-use outcrop_world::{Column, ColumnStage, Section};
+use outcrop_world::{Column, ColumnStage, Pending, PendingFall, PendingTick, Section};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::names::Names;
@@ -31,11 +31,19 @@ struct Versions {
 /// What each [`FORMAT`] of the file writes. To give a value a new version, such as to add what a
 /// column holds, add a row: that does not build without raising `FORMAT`, and a newer `FORMAT`
 /// is what makes an older game refuse the world as a whole. Old versions must still be read.
-const VERSIONS: [Versions; FORMAT as usize] = [Versions {
-    meta: 1,
-    player: 1,
-    column: 1,
-}];
+const VERSIONS: [Versions; FORMAT as usize] = [
+    Versions {
+        meta: 1,
+        player: 1,
+        column: 1,
+    },
+    // What blocks are going to do.
+    Versions {
+        meta: 1,
+        player: 1,
+        column: 2,
+    },
+];
 const NOW: &Versions = &VERSIONS[VERSIONS.len() - 1];
 pub(crate) const META_VERSION: u8 = NOW.meta;
 pub(crate) const PLAYER_VERSION: u8 = NOW.player;
@@ -44,8 +52,9 @@ pub(crate) const COLUMN_VERSION: u8 = NOW.column;
 const COMPRESSION_LEVEL: i32 = 3;
 
 /// The most that a column may take before compression. Sixteen sections of the widest kind, with
-/// heights and biomes, are about half of this.
-pub const MAX_COLUMN_BYTES: usize = 2 << 20;
+/// heights and biomes, are an eighth of this. The rest is for a column in which every single
+/// block waits for something.
+pub const MAX_COLUMN_BYTES: usize = 8 << 20;
 
 #[derive(Serialize, Deserialize)]
 struct ColumnV1 {
@@ -55,6 +64,29 @@ struct ColumnV1 {
     sections: [Section; SECTIONS_PER_COLUMN],
     heights: Vec<i16>,
     biomes: Vec<u8>,
+}
+
+/// Places are counted from the lowest north-western block of the column, by `y`, `z` and `x`.
+#[derive(Default, Serialize, Deserialize)]
+struct PendingV1 {
+    changed: Vec<u32>,
+    /// Place, ticks to go, priority.
+    ticks: Vec<(u32, u32, u8)>,
+    falling: Vec<FallingV1>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct FallingV1 {
+    /// The number on disk.
+    state: BlockState,
+    position: [f64; 3],
+    speed: f64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ColumnV2 {
+    column: ColumnV1,
+    pending: PendingV1,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -87,6 +119,7 @@ pub(crate) struct Codec {
 /// A column as it is on disk, with the numbers of the disk.
 pub(crate) struct Stored {
     data: ColumnV1,
+    pending: PendingV1,
 }
 
 impl Codec {
@@ -119,11 +152,19 @@ impl Codec {
                 .map(|(x, z)| column.biome(origin.x + x, origin.z + z).0)
                 .collect(),
         };
-        Stored { data }
+        let pending = column.pending.as_deref();
+        let pending = pending.map(|pending| pending_to_disk(column.pos, pending, names));
+        Stored {
+            data,
+            pending: pending.unwrap_or_default(),
+        }
     }
 
-    pub fn encode_stored(&mut self, stored: &Stored) -> Result<Vec<u8>> {
-        let raw = serialize(&stored.data)?;
+    pub fn encode_stored(&mut self, stored: Stored) -> Result<Vec<u8>> {
+        let raw = serialize(&ColumnV2 {
+            column: stored.data,
+            pending: stored.pending,
+        })?;
         let frame = self
             .compressor
             .compress(&raw)
@@ -136,23 +177,30 @@ impl Codec {
 
     /// Reads the bytes of a column, leaving the numbers of the disk.
     pub fn read_column(&mut self, value: &[u8]) -> Result<Stored> {
-        let frame = versioned(value, COLUMN_VERSION, "a column")?;
+        let (version, frame) = versioned(value, COLUMN_VERSION, "a column")?;
         self.raw.clear();
         self.raw.reserve(MAX_COLUMN_BYTES);
         // Writes no more than fits, however much the frame claims to hold.
         self.decompressor
             .decompress_to_buffer(frame, &mut self.raw)
             .map_err(|error| corrupt(format!("a column cannot be decompressed: {error}")))?;
-        let data: ColumnV1 = deserialize(&self.raw, "a column")?;
+        let (data, pending) = if version == 1 {
+            (deserialize(&self.raw, "a column")?, PendingV1::default())
+        } else {
+            let ColumnV2 { column, pending } = deserialize(&self.raw, "a column")?;
+            (column, pending)
+        };
         if data.heights.len() != COLUMN_AREA || data.biomes.len() != COLUMN_AREA {
             return Err(corrupt("a column has heights or biomes of the wrong size"));
         }
-        Ok(Stored { data })
+        Ok(Stored { data, pending })
     }
 
     pub fn decode_column(&mut self, pos: ColumnPos, value: &[u8], names: &Names) -> Result<Column> {
-        let data = self.read_column(value)?.data;
+        let Stored { data, pending } = self.read_column(value)?;
         let mut column = Column::empty(pos);
+        let pending = pending_from_disk(pos, pending, names)?;
+        column.pending = (!pending.is_empty()).then(|| Arc::new(pending));
         column.stage = stage_from_disk(data.stage)?;
         for (out, section) in column.sections.iter_mut().zip(data.sections) {
             *out = Arc::new(self.named(section, names)?);
@@ -263,7 +311,7 @@ pub(crate) fn encode_meta(meta: &WorldMeta) -> Result<Vec<u8>> {
 
 pub(crate) fn decode_meta(value: &[u8]) -> Result<WorldMeta> {
     let data: MetaV1 = deserialize(
-        versioned(value, META_VERSION, "the world's metadata")?,
+        versioned(value, META_VERSION, "the world's metadata")?.1,
         "the world's metadata",
     )?;
     let game_mode = match data.game_mode {
@@ -298,7 +346,7 @@ pub(crate) fn encode_player(player: &PlayerData) -> Result<Vec<u8>> {
 }
 
 pub(crate) fn decode_player(value: &[u8]) -> Result<PlayerData> {
-    let data: PlayerV1 = deserialize(versioned(value, PLAYER_VERSION, "a player")?, "a player")?;
+    let data: PlayerV1 = deserialize(versioned(value, PLAYER_VERSION, "a player")?.1, "a player")?;
     let position = DVec3::from_array(data.position);
     if !(position.is_finite() && data.yaw.is_finite() && data.pitch.is_finite()) {
         return Err(corrupt("a player is nowhere"));
@@ -306,6 +354,85 @@ pub(crate) fn decode_player(value: &[u8]) -> Result<PlayerData> {
     let mut player = PlayerData::new(position, data.yaw, data.pitch);
     player.flying = data.flying;
     Ok(player)
+}
+
+/// How many blocks a column has.
+const COLUMN_VOLUME: usize = SECTIONS_PER_COLUMN * SECTION_VOLUME;
+
+fn place_to_disk(pos: BlockPos) -> u32 {
+    ((pos.y - MIN_Y) as usize * COLUMN_AREA + column_index(pos.x, pos.z)) as u32
+}
+
+fn place_from_disk(column: ColumnPos, place: u32) -> Result<BlockPos> {
+    let place = place as usize;
+    if place >= COLUMN_VOLUME {
+        return Err(corrupt("a column has something pending outside of it"));
+    }
+    let origin = column.section(0).origin();
+    let (y, z, x) = (place / COLUMN_AREA, place / 32 % 32, place % 32);
+    Ok(BlockPos::new(
+        origin.x + x as i32,
+        MIN_Y + y as i32,
+        origin.z + z as i32,
+    ))
+}
+
+fn pending_to_disk(column: ColumnPos, pending: &Pending, names: &Names) -> PendingV1 {
+    let belongs = |pos: &BlockPos| pos.in_world() && pos.column() == column;
+    let places = pending.changed.iter().filter(|pos| belongs(pos));
+    let ticks = pending.ticks.iter().filter(|tick| belongs(&tick.pos));
+    PendingV1 {
+        changed: places.map(|&pos| place_to_disk(pos)).collect(),
+        ticks: ticks
+            .map(|tick| (place_to_disk(tick.pos), tick.delay, tick.priority))
+            .collect(),
+        falling: (pending.falling.iter())
+            .map(|fall| FallingV1 {
+                state: names.number(fall.state),
+                position: fall.position.to_array(),
+                speed: fall.speed,
+            })
+            .collect(),
+    }
+}
+
+fn pending_from_disk(column: ColumnPos, pending: PendingV1, names: &Names) -> Result<Pending> {
+    let place = |place| place_from_disk(column, place);
+    let fall = |fall: FallingV1| {
+        let position = DVec3::from_array(fall.position);
+        let is_somewhere = position.is_finite()
+            && fall.speed.is_finite()
+            && BlockPos::containing(position).column() == column;
+        if !is_somewhere {
+            return Err(corrupt("a block falls outside of its column"));
+        }
+        let state = names.state(fall.state);
+        Ok(PendingFall {
+            state: state.ok_or_else(|| corrupt("a falling block has no name"))?,
+            position,
+            speed: fall.speed,
+        })
+    };
+    let tick = |(at, delay, priority)| {
+        Ok(PendingTick {
+            pos: place(at)?,
+            delay,
+            priority,
+        })
+    };
+    Ok(Pending {
+        changed: pending
+            .changed
+            .into_iter()
+            .map(place)
+            .collect::<Result<_>>()?,
+        ticks: pending.ticks.into_iter().map(tick).collect::<Result<_>>()?,
+        falling: pending
+            .falling
+            .into_iter()
+            .map(fall)
+            .collect::<Result<_>>()?,
+    })
 }
 
 fn stage_to_disk(stage: ColumnStage) -> u8 {
@@ -331,10 +458,10 @@ fn versioned_value(version: u8, data: &impl Serialize) -> Result<Vec<u8>> {
     Ok(value)
 }
 
-/// The bytes after the version byte.
-fn versioned<'a>(value: &'a [u8], supported: u8, what: &str) -> Result<&'a [u8]> {
+/// The version, from 1 to `supported`, and the bytes after it.
+fn versioned<'a>(value: &'a [u8], supported: u8, what: &str) -> Result<(u8, &'a [u8])> {
     match value.split_first() {
-        Some((&version, rest)) if version == supported => Ok(rest),
+        Some((&version, rest)) if (1..=supported).contains(&version) => Ok((version, rest)),
         Some((&version, _)) if version > supported => Err(Error::SaveTooNew {
             found: version.into(),
             supported: supported.into(),
@@ -368,6 +495,6 @@ mod tests {
     #[test]
     fn a_published_format_does_not_change() {
         let rows = VERSIONS.map(|v| (v.meta, v.player, v.column));
-        assert_eq!(rows[..1], [(1, 1, 1)]);
+        assert_eq!(rows[..2], [(1, 1, 1), (1, 1, 2)]);
     }
 }

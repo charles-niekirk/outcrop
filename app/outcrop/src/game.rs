@@ -17,8 +17,8 @@ use outcrop_jobs::JobPool;
 use outcrop_physics::outline_of;
 use outcrop_protocol::{ColumnGenerator, WorldStore};
 use outcrop_render::{
-    Camera, CullingView, Fog, FrameInput, FrameStats, Gpu, Outline, OutlineBox, OverlayInput,
-    Renderer, Sky, SkyInput, Terrain, TerrainStats, wgpu,
+    Camera, CullingView, Fog, FrameInput, FrameStats, Gpu, MovingBlocks, Outline, OutlineBox,
+    OverlayInput, Renderer, Sky, SkyInput, Terrain, TerrainStats, wgpu,
 };
 use outcrop_save::RedbStore;
 use outcrop_sim::{ServerConfig, TransportKind};
@@ -160,7 +160,9 @@ impl Game {
         let mut terrain = Terrain::new(&renderer.setup(), &content, &packs)?;
         terrain.set_upload_budget(UPLOAD_BUDGET);
         let translucent = terrain.translucent(&renderer.setup());
+        let moving = terrain.moving(&renderer.setup());
         renderer.add(terrain);
+        renderer.add(moving);
         renderer.add(translucent);
         renderer.add(Sky::new(&renderer.setup()));
         let outline = Outline::new(&renderer.setup());
@@ -273,6 +275,7 @@ impl Game {
             let target = self.target();
             outline(&mut self.renderer).show(target);
         }
+        moving(&mut self.renderer).show(self.client.falling());
         let meshed = Instant::now();
         let mut input = FrameInput {
             fog: self.fog,
@@ -401,6 +404,10 @@ fn camera(player: &Player, aspect: f32) -> Camera {
 }
 
 fn outline(renderer: &mut Renderer) -> &mut Outline {
+    renderer.pass_mut().expect("`open` added it")
+}
+
+fn moving(renderer: &mut Renderer) -> &mut MovingBlocks {
     renderer.pass_mut().expect("`open` added it")
 }
 

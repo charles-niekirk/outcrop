@@ -35,6 +35,8 @@ pub struct LightUpdater {
     /// Voxels that lost their light, and how much they had.
     lower: Vec<(Key, u8)>,
     changed: Vec<SectionPos>,
+    /// The voxels to repair, and what they had. Empty between calls.
+    places: Vec<(Key, u8)>,
 }
 
 const LEVELS: usize = Light::MAX as usize + 1;
@@ -72,6 +74,13 @@ const fn local(key: Key) -> LocalPos {
     LocalPos::new(key, key >> Y_SHIFT, key >> Z_SHIFT)
 }
 
+/// The key of a place in the middle column.
+fn key_of(middle: ColumnPos, pos: BlockPos) -> Key {
+    let origin = middle.offset(-1, -1).section(0).origin();
+    let at = |p: i32, o: i32| p.wrapping_sub(o) as u32;
+    at(pos.y, MIN_Y) << Y_SHIFT | at(pos.z, origin.z) << Z_SHIFT | at(pos.x, origin.x)
+}
+
 /// `None` above and below the world.
 #[inline]
 const fn step(key: Key, to: Direction) -> Option<Key> {
@@ -95,6 +104,7 @@ impl Default for LightUpdater {
             raise: Default::default(),
             lower: Vec::new(),
             changed: Vec::new(),
+            places: Vec::new(),
         }
     }
 }
@@ -117,20 +127,29 @@ impl LightUpdater {
         if !pos.in_world() || traits(blocks.props(old)) == traits(blocks.props(new)) {
             return;
         }
-        let middle = pos.column();
-        let origin = middle.offset(-1, -1).section(0).origin();
-        let at = |p: i32, o: i32| p.wrapping_sub(o) as u32;
-        let key =
-            at(pos.y, MIN_Y) << Y_SHIFT | at(pos.z, origin.z) << Z_SHIFT | at(pos.x, origin.x);
-        let mut work = Work {
-            updater: self,
-            world,
-            blocks,
-            middle,
-        };
-        work.repair::<true>(key);
-        work.repair::<false>(key);
-        work.finish();
+        self.blocks_changed(world, blocks, &[pos]);
+    }
+
+    /// The same for many places at once, which costs far less than one after the other. Those of
+    /// one column should be next to each other.
+    pub fn blocks_changed(
+        &mut self,
+        world: &mut impl LightWorld,
+        blocks: &BlockRegistry,
+        places: &[BlockPos],
+    ) {
+        for places in places.chunk_by(|a, b| a.column() == b.column()) {
+            let middle = places[0].column();
+            let mut work = Work {
+                updater: self,
+                world,
+                blocks,
+                middle,
+            };
+            work.repair::<true>(places);
+            work.repair::<false>(places);
+            work.finish();
+        }
     }
 
     /// Moves the sections whose light has changed since the last call to `out`, each once, in a
@@ -311,25 +330,43 @@ impl<W: LightWorld> Work<'_, W> {
         best
     }
 
-    fn repair<const SKY: bool>(&mut self, key: Key) {
-        let Some(before) = self.level::<SKY>(key) else {
-            return;
-        };
-        let mut level = self.pull::<SKY>(key);
-        if level == before {
-            return;
+    /// Light gets weaker with every step, but for sky light that falls. So there is only one way
+    /// to light the same blocks in which every voxel has what its neighbours give it, and if no
+    /// voxel has more than that, nothing has to be taken away.
+    fn repair<const SKY: bool>(&mut self, places: &[BlockPos]) {
+        let mut list = std::mem::take(&mut self.updater.places);
+        let (mut darker, mut brighter) = (false, false);
+        for pos in places.iter().filter(|pos| pos.in_world()) {
+            let key = key_of(self.middle, *pos);
+            let Some(before) = self.level::<SKY>(key) else {
+                continue;
+            };
+            let level = self.pull::<SKY>(key);
+            darker |= level < before;
+            brighter |= level > before;
+            list.push((key, before));
         }
-        if level < before {
-            // Some of the neighbours may only have light because of this voxel. If the level is
-            // not lower that cannot matter: what comes back from them is less than `before`.
-            self.set::<SKY>(key, 0);
-            self.updater.lower.push((key, before));
+        if darker {
+            // All of them, as what one has may have come from another. Then every light that is
+            // left has come through blocks that are as they were.
+            for &(key, before) in &list {
+                if before > 0 {
+                    self.set::<SKY>(key, 0);
+                    self.updater.lower.push((key, before));
+                }
+            }
             self.lower::<SKY>();
-            level = self.pull::<SKY>(key);
         }
-        self.set::<SKY>(key, level);
-        self.updater.raise[usize::from(level)].push(key);
-        self.raise::<SKY>();
+        if darker || brighter {
+            for &(key, _) in &list {
+                let level = self.pull::<SKY>(key);
+                self.set::<SKY>(key, level);
+                self.updater.raise[usize::from(level)].push(key);
+            }
+            self.raise::<SKY>();
+        }
+        list.clear();
+        self.updater.places = list;
     }
 
     /// Takes away all light that came through the voxels in the list, and finds the voxels at the

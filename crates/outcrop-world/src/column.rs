@@ -6,7 +6,7 @@ use outcrop_types::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{Light, LightSection, Section};
+use crate::{Light, LightSection, Pending, Section};
 
 /// How far a column has got. Ordered: later stages include the earlier ones.
 #[derive(
@@ -24,7 +24,7 @@ pub enum ColumnStage {
 }
 
 /// A full-height column. Cloning is cheap: sections are shared.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Column {
     pub pos: ColumnPos,
     pub stage: ColumnStage,
@@ -36,6 +36,9 @@ pub struct Column {
     heights: Arc<[i16]>,
     #[serde(deserialize_with = "full_area")]
     biomes: Arc<[BiomeId]>,
+    /// `None` in every column that is in use. It is not sent to clients.
+    #[serde(skip)]
+    pub pending: Option<Arc<Pending>>,
 }
 
 fn full_area<'de, D, T>(d: D) -> Result<Arc<[T]>, D::Error>
@@ -66,6 +69,7 @@ impl Column {
             light: std::array::from_fn(|_| Arc::clone(&light)),
             heights: vec![MIN_Y as i16; COLUMN_AREA].into(),
             biomes: vec![BiomeId::default(); COLUMN_AREA].into(),
+            pending: None,
         }
     }
 

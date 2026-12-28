@@ -8,12 +8,13 @@ use outcrop_content::Content;
 use outcrop_jobs::JobPool;
 use outcrop_physics::Voxels;
 use outcrop_protocol::{ClientMsg, ClientTransport, PROTOCOL_VERSION, ServerMsg};
-use outcrop_render::Camera;
+use outcrop_render::{Camera, MovingBlock};
 use outcrop_types::{BlockPos, Error, GameMode, Result, WorldTime};
 use outcrop_world::RayHit;
 
 use crate::clock::Clock;
 use crate::edit::{Aim, Edit, Edits, Tool, look_at};
+use crate::falling::Falling;
 use crate::{ActionState, ClientWorld, Hand, MeshSink, Player, ViewDistance};
 
 /// The player, the world around them, and the connection to the server that both come from.
@@ -26,6 +27,7 @@ pub struct Client {
     pub hand: Hand,
     /// Those that the server has not answered.
     edits: Edits,
+    falling: Falling,
     content: Arc<Content>,
     view: ViewDistance,
     joined: bool,
@@ -56,6 +58,7 @@ impl Client {
             player: Player::default(),
             hand: Hand::new(&content),
             edits: Edits::default(),
+            falling: Falling::default(),
             content,
             view,
             joined: false,
@@ -186,6 +189,11 @@ impl Client {
                     self.corrections += 1;
                 }
             }
+            ServerMsg::FallingBlocks(blocks) => {
+                let mut all = blocks.iter();
+                numbers(all.all(|block| block.position.is_finite() && block.moved.is_finite()))?;
+                self.falling.hear(blocks);
+            }
             ServerMsg::Disconnect { reason } => {
                 tracing::error!(reason, "the server closed the connection");
                 self.farewell = Some(reason);
@@ -292,6 +300,12 @@ impl Client {
     /// Lets `dt` seconds of the world's day pass. Call once per frame.
     pub fn advance_time(&mut self, dt: f64) {
         self.clock.advance(dt);
+        self.falling.advance(dt);
+    }
+
+    /// The blocks that are falling, where they are drawn now.
+    pub fn falling(&self) -> impl Iterator<Item = MovingBlock> {
+        self.falling.shown(&self.world, &self.content.blocks)
     }
 
     /// The world's time, which means nothing before [`Self::has_joined`].

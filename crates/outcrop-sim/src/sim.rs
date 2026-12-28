@@ -8,7 +8,7 @@ use crossbeam_channel::{Receiver, RecvError};
 use glam::DVec3;
 use outcrop_jobs::JobPool;
 use outcrop_protocol::{ClientTransport, ColumnGenerator, WorldMeta};
-use outcrop_types::{BlockPos, Error, GameMode, Result, SEA_LEVEL, WorldTime};
+use outcrop_types::{BlockPos, BlockState, Error, GameMode, Result, SEA_LEVEL, WorldTime};
 
 use crate::chunks::{Chunks, generate_kind};
 use crate::clock::{TickStats, TickTimes};
@@ -21,7 +21,7 @@ use crate::{player_move, schedule};
 
 /// The server, to be ticked by hand. [`Server`](crate::Server) does it 20 times a second.
 pub struct Sim {
-    world: World,
+    pub(crate) world: World,
     schedule: Schedule,
     transport: TransportKind,
     times: TickTimes,
@@ -129,6 +129,13 @@ impl Sim {
     /// for that, but the players did not, and the next tick believes what they did meanwhile.
     pub fn lose_ticks(&mut self, ticks: u64) {
         self.world.resource_mut::<player_move::Lost>().0 += ticks;
+    }
+
+    /// Changes a block as if someone had done it at the end of the last tick, whether or not a
+    /// player could, and returns the one that was there. `None` if its column is not loaded or
+    /// there is no such place. For those who drive a `Sim` by hand.
+    pub fn set_block(&mut self, pos: BlockPos, state: BlockState) -> Option<BlockState> {
+        self.world.resource_mut::<Chunks>().set_block(pos, state)
     }
 
     /// The world's time.
