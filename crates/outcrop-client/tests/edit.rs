@@ -42,7 +42,15 @@ const AROUND: [[i32; 3]; 5] = [
 struct Floor {
     content: Arc<Content>,
     layers: i32,
+    /// Whether there is water in it, see [`POOL`].
+    pool: bool,
 }
+
+/// The lowest and the highest block of the water. Its surface is in the section above the floor's.
+const POOL: [BlockPos; 2] = [
+    BlockPos::new(3, FLOOR - 1, 1),
+    BlockPos::new(6, FLOOR + 1, 4),
+];
 
 /// Enough to dig down for a while.
 const THICK: i32 = 60;
@@ -63,6 +71,16 @@ impl ColumnGenerator for Floor {
             let block = BlockPos::new(x, y, z);
             if block.column() == pos {
                 column.set(block, stone);
+            }
+        }
+        let water = self.content.blocks.state("water").unwrap();
+        let [low, high] = POOL;
+        for y in low.y..=high.y {
+            for (x, z) in (low.x..=high.x).flat_map(|x| (low.z..=high.z).map(move |z| (x, z))) {
+                let block = BlockPos::new(x, y, z);
+                if self.pool && block.column() == pos {
+                    column.set(block, water);
+                }
             }
         }
         column.stage = ColumnStage::Features;
@@ -208,11 +226,16 @@ impl Game {
 
     /// On a floor of so many layers.
     fn on(layers: i32, transport: TransportKind, delay: u32) -> Self {
+        Self::beside(false, layers, transport, delay)
+    }
+
+    fn beside(pool: bool, layers: i32, transport: TransportKind, delay: u32) -> Self {
         let content = content();
         let jobs = Arc::new(JobPool::new(3).unwrap());
         let generator = Arc::new(Floor {
             content: Arc::clone(&content),
             layers,
+            pool,
         });
         let mut config = ServerConfig::new(1, Arc::clone(&content), generator, Arc::clone(&jobs));
         config.transport = transport;
@@ -431,6 +454,65 @@ fn an_edit_is_seen_at_once_and_the_server_agrees() {
         }
         assert_eq!(game.client.refused_edits(), 0);
     });
+}
+
+#[test]
+fn what_is_placed_turns_as_the_player_looks_and_the_server_takes_it() {
+    each(|mut game, _| {
+        // Onto the floor in the east, against the south of one block, and high on the east of
+        // another.
+        for (item, at, pos, placed) in [
+            (
+                "planks_stairs",
+                DVec3::new(4.5, 63.999, 2.5),
+                BlockPos::new(4, 64, 2),
+                "planks_stairs[facing=east,half=bottom]",
+            ),
+            (
+                "torch",
+                DVec3::new(1.5, 64.5, 0.999),
+                BlockPos::new(1, 64, 1),
+                "torch[mount=north]",
+            ),
+            (
+                "cobble_slab",
+                DVec3::new(-0.001, 64.8, 1.5),
+                BlockPos::new(0, 64, 1),
+                "cobble_slab[half=top]",
+            ),
+        ] {
+            assert!(game.client.take(item));
+            game.look_at(at);
+            game.click(Action::Place);
+            assert_eq!(game.seen(pos), game.state(placed), "{placed}");
+            game.rest();
+            let there = game.other.columns[&pos.column()].get(pos);
+            assert_eq!(there, game.state(placed));
+        }
+        assert_eq!(game.client.refused_edits(), 0);
+        game.check();
+    });
+}
+
+/// The surface shows how deep the water is, and is in the section above the one with the edit.
+#[test]
+fn a_block_placed_deep_in_water_changes_the_surface_over_it() {
+    for transport in BOTH {
+        let mut game = Game::beside(true, 3, transport, 1);
+        assert!(game.client.take("planks"));
+        let pos = BlockPos::new(4, POOL[0].y, 2);
+        let surface = BlockPos::new(4, POOL[1].y, 2).section();
+        assert_ne!(pos.section(), surface);
+        game.look_on(pos.step(Direction::Down));
+        let before = game.screen.meshes[&surface].clone();
+        game.click(Action::Place);
+        assert_eq!(game.seen(pos), game.state("planks"));
+        assert!(game.screen.meshes[&surface] != before);
+        game.check_mesh(surface);
+        game.rest();
+        assert_eq!(game.client.refused_edits(), 0);
+        game.check();
+    }
 }
 
 #[test]
