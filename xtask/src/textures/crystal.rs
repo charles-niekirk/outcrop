@@ -30,10 +30,10 @@ pub fn emberstone() -> Canvas {
     })
 }
 
-/// Black glass with a violet depth, broken in curved flakes whose edges shine.
+/// Green-black glass, broken in curved flakes whose edges shine.
 pub fn basalt_glass() -> Canvas {
-    let body = ramp(hex(0x1D_1728), 6);
-    let sheen = [hex(0x3A_3058), hex(0x5A_4E86), hex(0xA9_9CD6)];
+    let body = ramp(hex(0x16_2824), 6);
+    let sheen = [hex(0x2E_443F), hex(0x55_6E68), hex(0x8E_9C9A)];
     let mut canvas = Canvas::from_fn(|x, y| {
         let depth = noise::value(281, x, y, 8, 8) + noise::value(282, x, y, 4, 4) / 2;
         opaque(body[1 + usize::from(depth > 200) + usize::from(depth > 270)])

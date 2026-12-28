@@ -10,7 +10,7 @@ use serde::Deserialize;
 use crate::block::TextureId;
 use crate::load::{Definition, Source, Sources, content_error};
 
-/// The most frames of one strip. A strip of so many is 16 KiB of pixels.
+/// The most frames of one strip. A strip of so many is 64 KiB of pixels.
 pub const MAX_FRAMES: u32 = 64;
 
 /// The shortest and the longest a frame can show, in milliseconds.

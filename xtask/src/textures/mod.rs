@@ -74,8 +74,6 @@ const PAINTERS: &[(&str, Painter)] = &[
     ("block/coal_ore", ore::coal),
     ("block/cobble", rock::cobble),
     ("block/copper_block", storage::copper),
-    ("block/crafting_table_side", furniture::crafting_table_side),
-    ("block/crafting_table_top", furniture::crafting_table_top),
     ("block/dead_bush", plants::dead_bush),
     ("block/dirt", soil::dirt),
     ("block/emberbell", plants::emberbell),
@@ -115,6 +113,8 @@ const PAINTERS: &[(&str, Painter)] = &[
     ("block/torch", torch::torch),
     ("block/unknown", placeholder::unknown),
     ("block/wool", wool::white),
+    ("block/workbench_side", furniture::workbench_side),
+    ("block/workbench_top", furniture::workbench_top),
     ("block/yellow_wool", wool::yellow),
 ];
 

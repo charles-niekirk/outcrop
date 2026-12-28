@@ -118,8 +118,8 @@ const NEEDLES_IN_FRONT: [(i32, i32); 9] = [
 pub fn needles() -> Canvas {
     let mut canvas = Canvas::filled(with_alpha(grey(96), 0));
     for (places, tones) in [
-        (&NEEDLES_BEHIND[..], [112, 92, 74]),
-        (&NEEDLES_IN_FRONT[..], [192, 146, 108]),
+        (&NEEDLES_BEHIND[..], [82, 66, 52]),
+        (&NEEDLES_IN_FRONT[..], [146, 110, 80]),
     ] {
         let [lit, middle, shaded] = tones;
         for &(x, y) in places {

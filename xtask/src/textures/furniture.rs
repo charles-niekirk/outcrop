@@ -1,4 +1,4 @@
-//! What the player builds to work with: the crafting table, the kiln that is the furnace and the
+//! What the player builds to work with: the workbench, the kiln that is the furnace and the
 //! strongbox that is the chest.
 
 use super::canvas::{Canvas, opaque};
@@ -19,7 +19,7 @@ fn oak() -> [Rgb; 5] {
 }
 
 /// A frame of pale wood around a slate work mat with chalk marks on it.
-pub fn crafting_table_top() -> Canvas {
+pub fn workbench_top() -> Canvas {
     let wood = oak();
     let slate = ramp(hex(0x46_4A5A), 10);
     let chalk = hex(0xDC_D8CC);
@@ -62,7 +62,7 @@ pub fn crafting_table_top() -> Canvas {
 }
 
 /// A workbench from the side: the thick top, two legs, a drawer between them and a shelf.
-pub fn crafting_table_side() -> Canvas {
+pub fn workbench_side() -> Canvas {
     let wood = oak();
     let dark = ramp(hex(0x5C_3E2C), 12);
     let brass = ramp(hex(0xC8_A048), 14);

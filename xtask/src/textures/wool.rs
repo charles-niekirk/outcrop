@@ -17,7 +17,7 @@ pub fn yellow() -> Canvas {
 }
 
 pub fn green() -> Canvas {
-    felt(0x5A_7E3C)
+    felt(0x2E_6458)
 }
 
 pub fn blue() -> Canvas {

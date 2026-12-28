@@ -82,11 +82,15 @@ pub fn mossy_cobble() -> Canvas {
     let moss = ramp(hex(0x5E_7A34), 14);
     let mortar = opaque(hex(0x4C_4543));
     let stones = cobble();
-    let patch = |x: i32, y: i32| {
-        let broad = noise::value(24, x, y, 8, 8) + noise::value(25, x, y, 4, 4) / 2;
-        let gap = if stones.get(x, y) == mortar { 80 } else { 0 };
-        broad + gap + noise::value(26, x, y, 1, 1) / 4 > 262
+    // Tufts of a few pixels, spread over the whole tile: broad patches would line up into
+    // stripes across a wall.
+    let cover = |x: i32, y: i32| {
+        // A little more in the gaps, but not so much that their rows show.
+        let gap = if stones.get(x, y) == mortar { 30 } else { 0 };
+        noise::value(24, x, y, 4, 4) + noise::value(25, x, y, 2, 2) / 2 + gap
     };
+    let spread = noise::bands(26, noise::evened(cover, 3), &[62, 38]);
+    let patch = |x: i32, y: i32| spread.at(x, y) == 1;
     Canvas::from_fn(|x, y| {
         if !patch(x, y) {
             // What grows above throws a little shadow.

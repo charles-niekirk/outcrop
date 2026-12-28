@@ -54,7 +54,7 @@ const BLOCKS: [&str; 62] = [
     "basalt_glass",
     "torch",
     "emberstone",
-    "crafting_table",
+    "workbench",
     "furnace",
     "chest",
     "coal_block",
@@ -250,8 +250,6 @@ fn textures() {
             "coal_ore",
             "cobble",
             "copper_block",
-            "crafting_table_side",
-            "crafting_table_top",
             "dead_bush",
             "dirt",
             "emberbell",
@@ -294,6 +292,8 @@ fn textures() {
             "unknown",
             "water",
             "wool",
+            "workbench_side",
+            "workbench_top",
             "yellow_wool",
         ]
         .map(|name| format!("block/{name}"))

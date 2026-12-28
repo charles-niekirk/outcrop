@@ -37,25 +37,29 @@ pub fn coal() -> Canvas {
     })
 }
 
-/// Tread plate of pale iron: short raised bars, turned one way and the other, lit from above.
+/// Tread plate of pale iron: short raised bars, lying and standing by turns, lit from above.
 pub fn iron() -> Canvas {
-    /// One bar in its square: `l` lit, `m` its flank. The squares beside it hold it mirrored.
+    /// One lying bar in its square: `l` lit, `m` its flank. The squares beside it hold it turned
+    /// upright.
     const BAR: [&[u8; 8]; 8] = [
         b"........",
         b"........",
-        b"..ll....",
-        b"..lml...",
-        b"...lml..",
-        b"....ll..",
+        b"........",
+        b".llllll.",
+        b".mmmmmm.",
+        b"........",
         b"........",
         b"........",
     ];
     let shades = ramp(hex(0xB4_B6BC), 22);
     let bar = |x: i32, y: i32| {
         let (x, y) = (x.rem_euclid(16), y.rem_euclid(16));
-        let mirrored = (x / 8 + y / 8) % 2 == 1;
-        let across = if mirrored { 7 - x % 8 } else { x % 8 };
-        BAR[(y % 8) as usize][across as usize]
+        let (across, down) = if (x / 8 + y / 8) % 2 == 1 {
+            (y % 8, x % 8)
+        } else {
+            (x % 8, y % 8)
+        };
+        BAR[down as usize][across as usize]
     };
     Canvas::from_fn(|x, y| {
         let color = match bar(x, y) {
@@ -144,20 +148,19 @@ pub fn starstone() -> Canvas {
         hex(0x93_83E4),
         hex(0xBF_B4F6),
     ];
-    let facets = Cells::new(234, 3, 3, 30);
+    let facets = Cells::new(11, 4, 4, 30);
     let mut canvas = Canvas::from_fn(|x, y| {
         let own = facets.at(x, y);
-        let tone = 1 + (hash(235, own as i32, 0) % 3) as i32;
+        let tone = 2 - i32::from(hash(235, own as i32, 0).is_multiple_of(3));
         let lit = facets.at(x - 1, y) != own || facets.at(x, y - 1) != own;
         let shaded = facets.at(x + 1, y) != own || facets.at(x, y + 1) != own;
         let level = tone + i32::from(lit) - i32::from(shaded);
         opaque(shades[level.clamp(0, 4) as usize])
     });
-    let white = hex(0xF4_F0FF);
-    for (dx, dy) in [(0, 0), (0, -1), (0, 1), (-1, 0), (1, 0)] {
-        let color = if (dx, dy) == (0, 0) { white } else { shades[4] };
-        canvas.put(5 + dx, 4 + dy, color);
+    // A small one: a large bright star in every block would draw a grid across a wall.
+    for (dx, dy) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
+        canvas.put(5 + dx, 4 + dy, shades[3]);
     }
-    canvas.put(11, 11, white);
+    canvas.put(5, 4, hex(0xF4_F0FF));
     canvas
 }

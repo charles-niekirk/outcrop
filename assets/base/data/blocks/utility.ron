@@ -9,9 +9,9 @@
         material: Wood,
     ),
     "emberstone": (light_emission: 15, hardness: 0.8, material: Glass),
-    "crafting_table": (
+    "workbench": (
         // top, bottom, side
-        textures: ["block/crafting_table_top", "block/planks", "block/crafting_table_side"],
+        textures: ["block/workbench_top", "block/planks", "block/workbench_side"],
         hardness: 2.5,
         material: Wood,
     ),
