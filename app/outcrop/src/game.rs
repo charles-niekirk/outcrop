@@ -57,6 +57,8 @@ pub struct Setup {
     pub start_time: Option<WorldTime>,
     /// `None` keeps nothing. See [`Setup::keep_in`].
     pub store: Option<Box<dyn WorldStore>>,
+    /// Where `store` keeps the world.
+    pub folder: Option<PathBuf>,
 }
 
 impl Setup {
@@ -73,6 +75,7 @@ impl Setup {
             timing: Timing::Live,
             start_time: None,
             store: None,
+            folder: None,
         })
     }
 
@@ -101,6 +104,7 @@ impl Setup {
         }
         tracing::info!(folder = %dir.display(), "the world is kept");
         self.store = Some(Box::new(store));
+        self.folder = Some(dir.to_owned());
         Ok(())
     }
 }
@@ -155,6 +159,7 @@ impl Game {
             timing,
             start_time,
             store,
+            folder: _,
         } = setup;
         let mut renderer = Renderer::new(gpu, format, size);
         let mut terrain = Terrain::new(&renderer.setup(), &content, &packs)?;

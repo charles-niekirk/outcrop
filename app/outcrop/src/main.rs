@@ -137,7 +137,7 @@ fn world_dir(args: &Args, default: impl FnOnce() -> Option<PathBuf>) -> Result<O
     dir.map(Some)
 }
 
-fn headless(args: &Args, setup: Setup) -> Result<()> {
+fn headless(args: &Args, mut setup: Setup) -> Result<()> {
     let steps = args.script.as_deref().map(script::load).transpose()?;
     let pictures = args.screenshot.as_deref();
     if let Some(steps) = &steps
@@ -147,6 +147,15 @@ fn headless(args: &Args, setup: Setup) -> Result<()> {
             pictures.is_some(),
             "the script takes pictures: say where they go with --screenshot DIR"
         );
+    }
+    // Gone when this function returns.
+    let temporary = (steps.as_deref())
+        .is_some_and(|steps| script::reloads(steps) && setup.store.is_none())
+        .then(tempfile::tempdir)
+        .transpose()
+        .context("cannot make a folder for a world to reload")?;
+    if let Some(folder) = &temporary {
+        setup.keep_in(folder.path(), args.seed)?;
     }
     let pace = if args.realtime {
         Pace::RealTime

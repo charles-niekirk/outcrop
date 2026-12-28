@@ -7,14 +7,16 @@
 
 use std::{
     collections::HashSet,
-    path::Path,
+    ops::{Deref, DerefMut},
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 use anyhow::{Context as _, Result, bail, ensure};
 use glam::DVec3;
-use outcrop_client::{Action, ActionState, Axis};
+use outcrop_client::{Action, ActionState, Axis, ViewDistance};
 use outcrop_render::{Gpu, Offscreen, wgpu};
+use outcrop_sim::TransportKind;
 use outcrop_types::{BlockPos, DAY_TICKS, TICKS_PER_SECOND, WorldTime};
 use serde::Deserialize;
 
@@ -83,6 +85,9 @@ pub enum Step {
     SetTime(WorldTime),
     /// Waits like `WaitLoaded`, then saves the picture under this name, without `.png`.
     Screenshot(String),
+    /// Quits, which saves the world, and opens it again. The hand holds what it does in a new
+    /// game. Needs a world that is kept, see [`reloads`].
+    Reload,
     /// Fails the script unless this holds.
     Expect(Expectation),
 }
@@ -153,6 +158,7 @@ fn parse(text: &str) -> Result<Vec<Step>> {
             | Step::Place
             | Step::SetTime(_)
             | Step::WaitLoaded
+            | Step::Reload
             | Step::Expect(_) => {}
         }
     }
@@ -165,6 +171,11 @@ fn seconds(ticks: u32) -> f64 {
 
 pub fn takes_pictures(steps: &[Step]) -> bool {
     (steps.iter()).any(|step| matches!(step, Step::Screenshot(_)))
+}
+
+/// Whether the world has to be kept somewhere for these steps.
+pub fn reloads(steps: &[Step]) -> bool {
+    steps.contains(&Step::Reload)
 }
 
 /// Whose clock a script goes by.
@@ -180,11 +191,43 @@ pub enum Pace {
 /// A game without a window, and somebody who plays it.
 pub struct Player<'a> {
     gpu: &'a Gpu,
+    size: (u32, u32),
     target: Offscreen,
-    game: Game,
+    game: Running,
+    /// How to open the same game again.
+    again: Again,
+    overlay: bool,
     actions: ActionState,
     /// With [`Pace::RealTime`]: when the last frame began, and what they all cost.
     live: Option<(Instant, Report)>,
+}
+
+/// What a [`Setup`] has apart from the world itself.
+struct Again {
+    packs: Vec<PathBuf>,
+    seed: u64,
+    view: ViewDistance,
+    transport: TransportKind,
+    timing: Timing,
+    folder: Option<PathBuf>,
+}
+
+/// The game, which is only gone while [`Step::Reload`] is at it: the old one has to have let go
+/// of the world before the next can open it.
+struct Running(Option<Game>);
+
+impl Deref for Running {
+    type Target = Game;
+
+    fn deref(&self) -> &Game {
+        self.0.as_ref().expect("a failed reload ends the script")
+    }
+}
+
+impl DerefMut for Running {
+    fn deref_mut(&mut self) -> &mut Game {
+        self.0.as_mut().expect("a failed reload ends the script")
+    }
 }
 
 impl<'a> Player<'a> {
@@ -195,31 +238,65 @@ impl<'a> Player<'a> {
             Pace::RealTime => Timing::Live,
         };
         let live = (pace == Pace::RealTime).then(|| (Instant::now(), Report::new()));
+        let again = Again {
+            packs: setup.packs.clone(),
+            seed: setup.seed,
+            view: setup.view,
+            transport: setup.transport,
+            timing: setup.timing,
+            folder: setup.folder.clone(),
+        };
         let mut game = Game::open(gpu, Offscreen::FORMAT, size, setup)?;
         game.time_gpu(live.is_some());
         Ok(Self {
             gpu,
+            size,
             target: Offscreen::new(gpu, size.0, size.1),
-            game,
+            game: Running(Some(game)),
+            again,
+            overlay: false,
             actions: ActionState::default(),
             live,
         })
     }
 
     pub fn show_overlay(&mut self, on: bool) {
+        self.overlay = on;
         self.game.show_overlay(on);
     }
 
     /// Plays all steps. Pictures go to `folder`, which has to be there if any are taken.
     pub fn play(&mut self, steps: &[Step], folder: Option<&Path>) -> Result<()> {
-        // Steps are about the player, who is nowhere until the server has answered.
-        self.frames_until("the server's answer", |game| game.client().has_joined())?;
+        self.join()?;
         for (i, step) in steps.iter().enumerate() {
             tracing::debug!(?step, "script");
             self.step(step, folder)
                 .with_context(|| format!("step {} of the script, {step:?}", i + 1))?;
         }
         Ok(())
+    }
+
+    /// Steps are about the player, who is nowhere until the server has answered.
+    fn join(&mut self) -> Result<()> {
+        self.frames_until("the server's answer", |game| game.client().has_joined())
+    }
+
+    fn reload(&mut self) -> Result<()> {
+        let again = &self.again;
+        let folder = (again.folder.as_deref()).context("the world is not kept anywhere")?;
+        if let Some(game) = self.game.0.take() {
+            game.close()?;
+        }
+        let mut setup = Setup::new(again.packs.clone(), again.seed, again.view)?;
+        setup.transport = again.transport;
+        setup.timing = again.timing;
+        setup.keep_in(folder, None)?;
+        let mut game = Game::open(self.gpu, Offscreen::FORMAT, self.size, setup)?;
+        game.time_gpu(self.live.is_some());
+        game.show_overlay(self.overlay);
+        self.game = Running(Some(game));
+        self.actions = ActionState::default();
+        self.join()
     }
 
     fn step(&mut self, step: &Step, folder: Option<&Path>) -> Result<()> {
@@ -287,6 +364,7 @@ impl<'a> Player<'a> {
                 let folder = folder.context("there is no folder for pictures")?;
                 self.screenshot(&folder.join(name).with_extension("png"))?;
             }
+            Step::Reload => self.reload()?,
             Step::Expect(expectation) => self.expect(expectation)?,
         }
         Ok(())
@@ -427,7 +505,7 @@ impl<'a> Player<'a> {
         if let Some((_, report)) = self.live {
             report.log();
         }
-        self.game.close()
+        self.game.0.map_or(Ok(()), Game::close)
     }
 }
 
@@ -441,10 +519,8 @@ pub fn make_folder(folder: &Path) -> Result<()> {
 mod tests {
     use std::sync::Arc;
 
-    use outcrop_client::ViewDistance;
     use outcrop_protocol::ColumnGenerator;
     use outcrop_render::testing;
-    use outcrop_sim::TransportKind;
     use outcrop_types::ColumnPos;
     use outcrop_world::Column;
 
@@ -709,6 +785,55 @@ mod tests {
                 );
             }
             player.close().unwrap();
+        }
+    }
+
+    /// Sand that is on its way down when the game quits lands after it is opened again, once.
+    #[test]
+    fn a_script_quits_and_comes_back_to_what_was_going_on() {
+        let Some(gpu) = testing::gpu() else { return };
+        let steps = parse(
+            r#"[
+                WaitLoaded,
+                Teleport(4.5, 68.0, 1.5),
+                Take("bricks"),
+                Look(yaw: -90.0, pitch: -52.6), Place, WaitTicks(1),
+                Look(yaw: -90.0, pitch: -39.0), Place, WaitTicks(1),
+                Look(yaw: -90.0, pitch: -17.2), Place, WaitTicks(1),
+                Expect(Block(x: 2, y: 69, z: 1, is: "bricks")),
+                Take("sand"),
+                Teleport(2.5, 68.0, 4.5),
+                Look(yaw: 0.0, pitch: -2.7),
+                Place, WaitTicks(4),
+                Expect(Block(x: 2, y: 67, z: 2, is: "air")),
+                Expect(Block(x: 2, y: 69, z: 2, is: "air")),
+                Reload,
+                WaitLoaded,
+                WaitTicks(40),
+                Expect(Block(x: 2, y: 67, z: 2, is: "sand")),
+                Expect(Block(x: 2, y: 68, z: 2, is: "air")),
+                Expect(Refused(0)),
+            ]"#,
+        )
+        .unwrap();
+        assert!(reloads(&steps) && !reloads(&steps[..10]));
+        for transport in [TransportKind::Local, TransportKind::Serialized] {
+            let folder = tempfile::tempdir().unwrap();
+            let open = |keep| {
+                let mut setup = setup();
+                setup.transport = transport;
+                setup.view = ViewDistance::new(2);
+                if keep {
+                    setup.keep_in(folder.path(), None).unwrap();
+                }
+                Player::new(&gpu, (64, 36), setup, Pace::Simulated).unwrap()
+            };
+            let mut player = open(true);
+            player.play(&steps, None).unwrap();
+            player.close().unwrap();
+            // Nothing would be there to come back to.
+            let error = open(false).play(&[Step::Reload], None).unwrap_err();
+            assert!(format!("{error:#}").contains("not kept"), "{error:#}");
         }
     }
 
