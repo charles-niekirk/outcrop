@@ -26,6 +26,9 @@ pub(crate) struct Chunks {
     pub left: Vec<ColumnPos>,
     /// Blocks that changed since light was last brought up to date. See [`Self::set_block`].
     pub changes: Vec<BlockChange>,
+    /// The places of all blocks that changed during this tick, in order. Whatever reacts to a
+    /// change finds it here, until the clients have been told at the end of the tick.
+    pub changed: Vec<BlockPos>,
     /// What the disk does not have yet.
     pub unsaved: Unsaved,
     /// A bit for each section that was edited, from the bottom up. See [`Self::compact_edited`].
@@ -187,6 +190,7 @@ impl Chunks {
             arrived: Vec::new(),
             left: Vec::new(),
             changes: Vec::new(),
+            changed: Vec::new(),
             unsaved,
             edited: FxHashMap::default(),
             again: VecDeque::new(),
@@ -230,11 +234,8 @@ impl Chunks {
 
     /// Changes a block and returns the one that was there, or `None` if its column is not loaded
     /// or there is no such place in the world. Every change of a loaded block has to go through
-    /// here: heights, light, and the light of clients follow in the same tick.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "blocks can be edited from PR-203 on")
-    )]
+    /// here: heights, light, saving and what clients see follow in the same tick, and whatever
+    /// reacts to its neighbours finds it in [`Self::changed`].
     pub fn set_block(&mut self, pos: BlockPos, new: BlockState) -> Option<BlockState> {
         if !pos.in_world() {
             return None;
@@ -244,6 +245,7 @@ impl Chunks {
         if old != new {
             Arc::make_mut(column).set(pos, new);
             self.changes.push(BlockChange { pos, old, new });
+            self.changed.push(pos);
             self.unsaved.edited(pos.column());
             let section = pos.section().y - MIN_SECTION_Y;
             *self.edited.entry(pos.column()).or_default() |= 1 << section;

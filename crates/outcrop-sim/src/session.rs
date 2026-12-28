@@ -5,8 +5,9 @@ use glam::DVec3;
 use outcrop_protocol::{ClientMsg, PROTOCOL_VERSION, ServerMsg};
 use outcrop_types::{Error, GameMode, PlayerId, Result};
 
+use crate::edit::Editor;
 use crate::persistence::{Storage, WorldInfo};
-use crate::player_move;
+use crate::player_move::{self, Steps};
 use crate::transport::ServerEnd;
 use crate::view::View;
 
@@ -188,9 +189,13 @@ pub(crate) fn receive(
         storage.joined(&name);
         let player = Player { id, name };
         tracing::info!(?player, "client joined");
-        commands
-            .entity(entity)
-            .insert((player, pose, View::new(view_distance)));
+        commands.entity(entity).insert((
+            player,
+            pose,
+            View::new(view_distance),
+            Editor::new(&pose),
+            Steps::default(),
+        ));
     }
 }
 

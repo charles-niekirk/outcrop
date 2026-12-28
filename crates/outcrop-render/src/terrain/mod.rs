@@ -248,6 +248,12 @@ impl Terrain {
         }
     }
 
+    /// Lets a section that was just [uploaded](Self::upload) go before all others that wait. For
+    /// what the player did and wants to see.
+    pub fn hurry(&mut self, pos: SectionPos) {
+        self.store.hurry(pos);
+    }
+
     /// Stops showing a section that has no quads, and takes note of which of its faces see each
     /// other, which matters for what lies behind it: air is open, rock is not.
     pub fn set_links(&mut self, pos: SectionPos, links: FaceLinks) {

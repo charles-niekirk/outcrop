@@ -5,12 +5,9 @@ use std::sync::Arc;
 use bevy_ecs::prelude::*;
 use glam::{DVec3, Vec3};
 use outcrop_content::Content;
-use outcrop_physics::{Body, Voxels, is_possible_move};
-use outcrop_protocol::{ClientMsg, MoveInput, ServerMsg};
-use outcrop_types::GameMode;
+use outcrop_physics::{Body, CollisionWorld, is_possible_move};
+use outcrop_protocol::{MoveInput, ServerMsg};
 
-use crate::chunks::Chunks;
-use crate::persistence::WorldInfo;
 use crate::session::{Client, Pose};
 
 /// Nobody gets further from the origin than this. Block coordinates still have plenty of room
@@ -35,68 +32,74 @@ pub(crate) struct Lost(pub u64);
 #[derive(Component)]
 pub(crate) struct Steps(f32);
 
-/// Believes where a flying client says it is, if flying is allowed. A walking one has to have
-/// got there the way the physics go: one step at a time, at a walker's speed, through nothing.
-pub(crate) fn apply(
-    mut commands: Commands,
-    mut players: Query<(Entity, &mut Client, &mut Pose, Option<&mut Steps>)>,
-    chunks: Res<Chunks>,
-    blocks: Res<Blocks>,
-    info: Res<WorldInfo>,
-    mut lost: ResMut<Lost>,
-) {
-    let world = Voxels::new(&blocks.0.blocks, |pos| {
-        chunks.get(pos.column()).map(|column| column.get(pos))
-    });
-    let may_fly = info.0.game_mode == GameMode::Creative;
-    // What the clients walked in that time arrives all at once, and may be more than the reserve.
-    let extra = STEPS_PER_TICK * std::mem::take(&mut lost.0) as f32;
-    for (entity, mut client, mut pose, steps) in &mut players {
-        let mut left = match &steps {
-            Some(steps) => (steps.0 + STEPS_PER_TICK).min(MOST_STEPS),
-            None => MOST_STEPS,
-        } + extra;
-        let mut refused = None;
-        for msg in &client.inbox {
-            let ClientMsg::Move(input) = msg else {
-                continue;
-            };
-            let believed = is_sane(input)
-                && if input.flying {
-                    may_fly
-                } else if input.position == pose.position {
-                    // Only looking around.
-                    true
-                } else {
-                    // Only a step that is taken costs one. A client that is put back still has
-                    // moves on the way, which are refused: if those cost steps too, none would
-                    // be left when it takes its steps again, and it would be put back for ever.
-                    let taken = left >= 1.0
-                        && is_possible_move(&world, &Body::PLAYER, pose.position, input.position);
-                    if taken {
-                        left -= 1.0;
-                    }
-                    taken
-                };
-            if believed {
-                *pose = Pose {
-                    position: input.position,
-                    yaw: input.yaw,
-                    pitch: input.pitch,
-                    flying: input.flying,
-                };
-                refused = None;
+impl Default for Steps {
+    fn default() -> Self {
+        Self(MOST_STEPS)
+    }
+}
+
+/// Decides about the moves of one player in one tick. It believes where a flying client says it
+/// is, if flying is allowed. A walking one has to have got there the way the physics go: one step
+/// at a time, at a walker's speed, through nothing.
+pub(crate) struct Judge<'a> {
+    steps: &'a mut Steps,
+    may_fly: bool,
+    /// The last move that was refused, if none was believed since.
+    refused: Option<u32>,
+}
+
+impl<'a> Judge<'a> {
+    /// `lost` is that of [`Lost`].
+    pub fn new(steps: &'a mut Steps, lost: u64, may_fly: bool) -> Self {
+        // What the client walked in lost ticks arrives all at once, and may be more than the
+        // reserve.
+        steps.0 = (steps.0 + STEPS_PER_TICK).min(MOST_STEPS) + STEPS_PER_TICK * lost as f32;
+        Self {
+            steps,
+            may_fly,
+            refused: None,
+        }
+    }
+
+    /// Moves the player if the move is believed, and returns whether it is.
+    pub fn takes(
+        &mut self,
+        input: &MoveInput,
+        pose: &mut Pose,
+        world: &impl CollisionWorld,
+    ) -> bool {
+        let believed = is_sane(input)
+            && if input.flying {
+                self.may_fly
+            } else if input.position == pose.position {
+                // Only looking around.
+                true
             } else {
-                refused = Some(input.seq);
-            }
+                // Only a step that is taken costs one. A client that is put back still has moves
+                // on the way, which are refused: if those cost steps too, none would be left when
+                // it takes its steps again, and it would be put back for ever.
+                let taken = self.steps.0 >= 1.0
+                    && is_possible_move(world, &Body::PLAYER, pose.position, input.position);
+                if taken {
+                    self.steps.0 -= 1.0;
+                }
+                taken
+            };
+        if believed {
+            *pose = Pose {
+                position: input.position,
+                yaw: input.yaw,
+                pitch: input.pitch,
+                flying: input.flying,
+            };
         }
-        match steps {
-            Some(mut steps) => steps.0 = left,
-            None => {
-                commands.entity(entity).insert(Steps(left));
-            }
-        }
-        if let Some(seq) = refused {
+        self.refused = (!believed).then_some(input.seq);
+        believed
+    }
+
+    /// Tells the client where it is, if it believes something else.
+    pub fn finish(self, client: &mut Client, pose: &Pose) {
+        if let Some(seq) = self.refused {
             // If this does not fit, the client's next move is refused again.
             let _ = client.send(ServerMsg::CorrectPosition {
                 seq,

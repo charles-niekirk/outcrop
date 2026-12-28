@@ -274,4 +274,64 @@ mod tests {
             play(again, &[Step::Expect(near)]);
         }
     }
+
+    /// What a player digs and builds is there again, also what they did right before leaving.
+    #[test]
+    fn what_was_broken_and_placed_is_still_so_after_a_restart() {
+        let Some(gpu) = testing::gpu() else { return };
+        let folder = tempfile::tempdir().unwrap();
+        // A tick is three frames long, and the last click may come in any of them.
+        let both = [TransportKind::Local, TransportKind::Serialized];
+        for (transport, phase) in both.into_iter().flat_map(|t| (0..3).map(move |i| (t, i))) {
+            let dir = folder.path().join(format!("{transport:?}-{phase}"));
+            let play = |steps: &[Step]| {
+                let packs = assets::packs(None).unwrap();
+                let mut setup = Setup::new(packs, 1, ViewDistance::new(2)).unwrap();
+                setup.transport = transport;
+                setup.keep_in(&dir, None).unwrap();
+                let mut player = Player::new(&gpu, (64, 64), setup, Pace::Simulated).unwrap();
+                player.play(steps, None).unwrap();
+                player.close().unwrap();
+            };
+            let look = |yaw, pitch| Step::Look { yaw, pitch };
+            let block = |x, y, z, is: &str| {
+                let is = is.to_owned();
+                Step::Expect(script::Expectation::Block { x, y, z, is })
+            };
+            // A hole in the ground, a log that stands and one that lies against it.
+            let there = |[hole, standing, lying]: [&str; 3]| {
+                [
+                    block(1, 66, 0, hole),
+                    block(2, 67, 1, standing),
+                    block(1, 67, 1, lying),
+                ]
+            };
+            let built = there(["air", "log[axis=y]", "log[axis=x]"]);
+
+            let mut steps = vec![Step::WaitLoaded];
+            steps.extend(there(["grass_block", "air", "air"]));
+            steps.extend([
+                Step::Teleport(1.5, 68.0, 1.5),
+                look(0.0, -65.0),
+                Step::Break,
+                Step::Take("log".into()),
+                look(90.0, -65.0),
+                Step::Place,
+                Step::WaitTicks(2),
+                look(90.0, -76.7),
+            ]);
+            // Each draws one frame, since all is there.
+            steps.extend((0..phase).map(|_| Step::WaitLoaded));
+            steps.push(Step::Place);
+            steps.extend(built.clone());
+            play(&steps);
+
+            // Twice, since the first time also writes what it has read.
+            for _ in 0..2 {
+                let mut steps = vec![Step::WaitLoaded];
+                steps.extend(built.clone());
+                play(&steps);
+            }
+        }
+    }
 }

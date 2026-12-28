@@ -26,10 +26,17 @@ pub enum Action {
     ToggleFlying,
     /// Jumps to the next of sunrise, noon, sunset and midnight, while the overlay is visible.
     NextTimeOfDay,
+    /// The block that the player looks at. Again and again while it is held, like `Place`.
+    Break,
+    /// The block in the hand, against the one that the player looks at.
+    Place,
+    /// Takes another block in the hand.
+    NextBlock,
+    PreviousBlock,
 }
 
 impl Action {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 19] = [
         Self::MoveForward,
         Self::MoveBack,
         Self::MoveLeft,
@@ -45,6 +52,10 @@ impl Action {
         Self::Sneak,
         Self::ToggleFlying,
         Self::NextTimeOfDay,
+        Self::Break,
+        Self::Place,
+        Self::NextBlock,
+        Self::PreviousBlock,
     ];
 }
 
@@ -108,6 +119,12 @@ impl ActionState {
         *held = held.saturating_sub(1);
     }
 
+    /// Ends the action, whatever still holds it: it takes a new press to begin again.
+    pub fn cancel(&mut self, action: Action) {
+        self.held[action as usize] = 0;
+        self.pressed[action as usize] = false;
+    }
+
     /// The position of a stick. Stays until it is set again.
     pub fn set_axis(&mut self, axis: Axis, value: f32) {
         self.axes[axis as usize] = value;
@@ -133,6 +150,16 @@ pub enum Button {
     /// By place on the keyboard, not by letter.
     Key(KeyCode),
     Mouse(MouseButton),
+    /// One notch of the wheel. Never stays down.
+    Wheel(Notch),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Notch {
+    /// Away from the player.
+    Up,
+    /// Towards the player.
+    Down,
 }
 
 /// Which buttons do what. A button may have several actions, and an action several buttons.
@@ -171,8 +198,16 @@ impl Default for Bindings {
             (K::KeyO, A::ToggleOverlay),
             (K::KeyV, A::CullingView),
             (K::KeyT, A::NextTimeOfDay),
+            (K::KeyC, A::NextBlock),
+            (K::KeyX, A::PreviousBlock),
         ];
-        let mut buttons = vec![(Button::Mouse(MouseButton::Left), A::CaptureMouse)];
+        let mut buttons = vec![
+            (Button::Mouse(MouseButton::Left), A::CaptureMouse),
+            (Button::Mouse(MouseButton::Left), A::Break),
+            (Button::Mouse(MouseButton::Right), A::Place),
+            (Button::Wheel(Notch::Down), A::NextBlock),
+            (Button::Wheel(Notch::Up), A::PreviousBlock),
+        ];
         buttons.extend(keys.map(|(key, action)| (Button::Key(key), action)));
         Self {
             buttons,
@@ -187,6 +222,8 @@ pub struct Input {
     bindings: Bindings,
     /// Buttons that are down. Systems repeat presses, and may leave out releases.
     down: Vec<Button>,
+    /// What the wheel has turned since its last notch. Touchpads report parts of one.
+    wheel: f64,
     actions: ActionState,
 }
 
@@ -220,6 +257,35 @@ impl Input {
         }
     }
 
+    /// The wheel has turned by this many notches: positive is up, away from the player.
+    pub fn wheel(&mut self, notches: f64) {
+        if !notches.is_finite() {
+            return;
+        }
+        // Turning back starts anew.
+        if self.wheel * notches < 0.0 {
+            self.wheel = 0.0;
+        }
+        self.wheel += notches;
+        if self.wheel.abs() < 1.0 {
+            return;
+        }
+        // Actions happen once in a frame, so more than one notch counts as one.
+        let notch = if self.wheel > 0.0 {
+            Notch::Up
+        } else {
+            Notch::Down
+        };
+        self.wheel = 0.0;
+        self.button(Button::Wheel(notch), true);
+        self.button(Button::Wheel(notch), false);
+    }
+
+    /// Ends an action. Buttons that hold it down have to be let go of before they count again.
+    pub fn cancel(&mut self, action: Action) {
+        self.actions.cancel(action);
+    }
+
     /// Raw motion: positive is right and down.
     pub fn mouse_motion(&mut self, x: f64, y: f64) {
         let turn = |motion: f64| (motion * f64::from(self.bindings.sensitivity)) as f32;
@@ -231,6 +297,7 @@ impl Input {
     /// releases any more.
     pub fn release_all(&mut self) {
         self.down.clear();
+        self.wheel = 0.0;
         self.actions = ActionState::default();
     }
 
@@ -298,6 +365,44 @@ mod tests {
         input.button(key(KeyCode::KeyD), false);
         input.button(key(KeyCode::KeyD), true);
         assert_eq!(input.actions().axis(Axis::Strafe), 1.0);
+    }
+
+    #[test]
+    fn a_cancelled_action_takes_a_new_press() {
+        let mut input = Input::default();
+        let left = Button::Mouse(MouseButton::Left);
+        input.button(left, true);
+        input.cancel(Action::Break);
+        assert!(input.actions().pressed(Action::CaptureMouse));
+        assert!(!input.actions().pressed(Action::Break) && !input.actions().held(Action::Break));
+        input.end_frame();
+        assert!(!input.actions().held(Action::Break));
+        input.button(left, false);
+        input.button(left, true);
+        assert!(input.actions().pressed(Action::Break) && input.actions().held(Action::Break));
+        input.button(left, false);
+        assert!(!input.actions().held(Action::Break));
+    }
+
+    #[test]
+    fn the_wheel_acts_once_per_notch_also_in_small_steps() {
+        let mut input = Input::default();
+        let mut turn = |by| {
+            input.wheel(by);
+            let actions = input.actions();
+            let seen = [Action::NextBlock, Action::PreviousBlock].map(|a| actions.pressed(a));
+            assert!(!actions.held(Action::NextBlock) && !actions.held(Action::PreviousBlock));
+            input.end_frame();
+            seen
+        };
+        assert_eq!(turn(1.0), [false, true]);
+        assert_eq!(turn(-3.0), [true, false]);
+        assert_eq!(turn(-0.5), [false, false]);
+        assert_eq!(turn(f64::NAN), [false, false]);
+        assert_eq!(turn(-0.5), [true, false]);
+        assert_eq!(turn(0.75), [false, false]);
+        assert_eq!(turn(-0.75), [false, false]);
+        assert_eq!(turn(-0.25), [true, false]);
     }
 
     #[test]
