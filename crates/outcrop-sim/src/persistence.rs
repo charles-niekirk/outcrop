@@ -1077,11 +1077,13 @@ mod tests {
         (store, faults)
     }
 
-    /// Saves everything, and waits until the disk has answered.
+    /// Saves everything, and waits until the disk has answered and the server knows.
     fn save_now(sim: &mut Sim, player: &mut Player) {
         save_next_tick(sim);
         sim.tick();
         tick_until(sim, player, |sim, _| !sim.is_busy());
+        // The answer may have come after the last tick, and the next one takes it in.
+        sim.tick();
     }
 
     fn unsaved(sim: &mut Sim) -> usize {
