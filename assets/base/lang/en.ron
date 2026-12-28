@@ -1,0 +1,28 @@
+// Every text of the game by its key. `{0}` is the first thing that is filled in, `{1}` the second.
+// See docs/content.md.
+{
+    // The panel of letters that opens where there is no keyboard: ten to a row, at most sixty.
+    "letters.small": "1234567890qwertyuiopasdfghjkl-zxcvbnm'._",
+    "letters.capital": "1234567890QWERTYUIOPASDFGHJKL-ZXCVBNM'._",
+    "letters.shift": "Shift",
+    "letters.space": "Space",
+    "letters.delete": "Delete",
+    "letters.done": "Done",
+
+    // One of every widget, for tests and for whoever builds a screen.
+    "gallery.title": "Gallery",
+    "gallery.button": "Clicked {0} times",
+    "gallery.dialog": "Ask something",
+    "gallery.disabled": "Not now",
+    "gallery.toggle": "Clouds",
+    "gallery.toggle_off": "Fullscreen",
+    "gallery.slider": "View distance: {0} chunks",
+    "gallery.field": "Name of the world",
+    "gallery.line": "Layer {0}",
+    "gallery.line_info": "{0} blocks deep",
+    "gallery.tip": "How many clicks there have been.\nThis is a tooltip.",
+    "gallery.words": "A longer text goes over several lines. Ærø, Málaga, Żywiec and Gießen “write” what Latin-1 has – the rest is a box.",
+    "gallery.question": "Forget all of the clicks?",
+    "gallery.yes": "Forget them",
+    "gallery.no": "Keep them",
+}
