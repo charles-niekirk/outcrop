@@ -10,7 +10,7 @@ use std::{
 };
 
 use common::{DOWN, LEFT, OK, RIGHT, Table, UP, note};
-use outcrop_ui::{Anchor, ScreenAction, Ui, UiEvent, Width, raw};
+use outcrop_ui::{Anchor, ScreenAction, Ui, UiEvent, Width, art, raw};
 use proptest::prelude::*;
 
 fn button(ui: &mut Ui, log: &mut Vec<String>, name: &str) {
@@ -223,6 +223,53 @@ fn the_focus_survives_another_size() {
     assert_eq!(table.after([UP, OK]), ["24"]);
 }
 
+/// Whatever the sizes, a button is all there when the focus comes to it, and is not used any more
+/// when most of it has gone.
+#[test]
+fn a_button_that_is_cut_off_is_not_used() {
+    // How many rows of the mark can be seen, which goes 2 pixels further than the button.
+    let seen = |table: &Table| {
+        let slice = art::FOCUS;
+        let columns = slice.x..slice.x + slice.w;
+        let rows = slice.y..slice.y + slice.h;
+        let quads = table.ui.draw_list().quads().iter();
+        let mark = quads.filter(|q| columns.contains(&q.from[0]) && rows.contains(&q.from[1]));
+        let top = mark.clone().map(|q| q.min[1].max(q.clip_min[1])).min();
+        let bottom = mark
+            .map(|q| (q.min[1] + q.size[1]).min(q.clip_max[1]))
+            .max();
+        bottom.expect("a mark") - top.expect("a mark")
+    };
+    for height in 34..90 {
+        for (way, back) in [(DOWN, UP), (UP, DOWN)] {
+            let mut table = Table::new(move |ui, log| {
+                ui.place(Anchor::TopLeft, 200, |ui| {
+                    ui.scroll("notes", height, |ui| {
+                        paragraph(ui, 9);
+                        ui.space(height % 7);
+                        button(ui, log, "a");
+                        paragraph(ui, 9);
+                    });
+                });
+                ScreenAction::Stay
+            });
+            table.after(vec![back; 30]);
+            let mut rows = vec![];
+            for _ in 0..30 {
+                if table.after([OK]) == ["a"] {
+                    rows.push(seen(&table));
+                }
+                table.after([way]);
+            }
+            assert_eq!(rows.first(), Some(&24), "{height}, {way:?}: {rows:?}");
+            assert!(
+                rows.iter().all(|rows| *rows >= 12),
+                "{height}, {way:?}: {rows:?}"
+            );
+        }
+    }
+}
+
 /// Something in a list.
 #[derive(Clone, Debug)]
 enum Line {
@@ -298,7 +345,7 @@ impl Line {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(48))]
+    #![proptest_config(ProptestConfig::with_cases(100))]
 
     /// As without lists: from everywhere, the four directions lead everywhere.
     #[test]

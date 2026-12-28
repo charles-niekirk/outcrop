@@ -733,3 +733,24 @@ fn a_step_right_after_a_drag_counts() {
     assert_eq!(table.after([left, PRESS, RELEASE, LEFT, RIGHT]), ["0", "1"]);
     assert_eq!(table.after([right, PRESS, RELEASE, LEFT]), ["10", "9"]);
 }
+
+/// Settings can change the scale while the pointer rests on the button that does it.
+#[test]
+fn a_resting_pointer_stays_where_it_is_on_another_scale() {
+    let mut table = Table::new(|ui, log| {
+        ui.place(Anchor::TopLeft, 200, |ui| {
+            for i in 0..8 {
+                if ui.button(raw(&i.to_string())) {
+                    log.push(i.to_string());
+                }
+            }
+        });
+        ScreenAction::Stay
+    });
+    table.ui.resize(common::SIZE, Some(1));
+    // The buttons are 24 apart from 4 on. At scale 3, this is y 53.
+    let place = UiEvent::Pointer { x: 30.5, y: 160.5 };
+    assert_eq!(table.after([place, PRESS, RELEASE]), ["6"]);
+    table.ui.resize(common::SIZE, Some(3));
+    assert_eq!(table.after([PRESS, RELEASE]), ["2"]);
+}

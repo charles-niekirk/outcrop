@@ -115,7 +115,8 @@ pub struct Ui {
     pub(crate) list: DrawList,
 
     pub(crate) queue: VecDeque<UiEvent>,
-    pub(crate) pointer: Option<(i32, i32)>,
+    /// In pixels of the picture, as the scale may change while it rests.
+    pub(crate) pointer: Option<(f32, f32)>,
     /// Of the wheel, less than a virtual pixel.
     pub(crate) scroll_rest: f32,
     pub(crate) has_keyboard: bool,

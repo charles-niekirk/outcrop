@@ -94,7 +94,7 @@ impl Screen for Full {
     }
 }
 
-const SIZE: (u32, u32) = (1280, 720);
+pub const SIZE: (u32, u32) = (1280, 720);
 const SCALE: f32 = 3.0;
 
 /// A screen from a closure, which keeps what it wants to say in `log`.

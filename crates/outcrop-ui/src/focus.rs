@@ -16,8 +16,8 @@ const NOTCH: f32 = 24.0;
 const STEP: i32 = 24;
 /// Kept visible around the widget that a list scrolls to, for the mark of the focus.
 const MARGIN: i32 = 2;
-/// How much of a widget shows at least while it has the focus, unless it is smaller.
-const SLIVER: i32 = 6;
+/// This much of a widget is enough to tell what it is, if it is not half of it.
+const ENOUGH: i32 = 24;
 
 /// Tells widgets apart from one frame to the next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -68,9 +68,12 @@ impl Widget {
     }
 }
 
+/// Whether so much of a rectangle is inside of the other that somebody can tell what it is. Less of
+/// a widget must not have the focus, as Confirm would use something that can hardly be seen.
 fn shows(rect: Rect, clip: Rect) -> bool {
     let seen = rect.intersect(clip);
-    !seen.is_empty() && seen.w >= rect.w.min(SLIVER) && seen.h >= rect.h.min(SLIVER)
+    let enough = |seen: i32, of: i32| 2 * seen >= of || seen >= ENOUGH;
+    !seen.is_empty() && enough(seen.w, rect.w) && enough(seen.h, rect.h)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -147,6 +150,8 @@ pub(crate) struct Memory {
     /// Something was used in the last frame, so the screen may have other widgets by now than
     /// those it had then. They are only known after a frame without input.
     pub used: bool,
+    /// Which list a direction has just moved, and how far, without giving the focus to anything.
+    stepped: Option<(Id, i32)>,
     /// Everything may be somewhere else: the screen has another size, or was under another one.
     pub moved: bool,
 }
@@ -261,6 +266,30 @@ impl Memory {
         })
     }
 
+    /// What a step has brought into view in a list: the first there is, or it would be passed over.
+    /// What is on its way out does not count, as it would hold up whoever goes on.
+    fn brought_by(&self, list: Id, step: i32) -> Option<Widget> {
+        let list = self.lists.iter().find(|l| l.id == list)?;
+        let top = self.top_layer();
+        let is_coming = |widget: &&Widget| {
+            let mut rect = widget.rect;
+            let mut inner =
+                chain(&self.lists, widget.list).take_while(|inner| Some(inner.id) != list.parent);
+            inner.all(|inner| {
+                let by = self.scroll_for(widget.id, rect, inner.id);
+                let by = by.map_or(0, |(by, _)| by);
+                rect = rect.moved(-by);
+                by.signum() * step.signum() >= 0
+            })
+        };
+        let inside = self.widgets.iter().filter(|w| w.layer == top);
+        inside
+            .filter(|w| self.is_in(w, list.id) && shows_below(&self.lists, w, list.parent))
+            .filter(is_coming)
+            .min_by_key(|w| if step > 0 { w.rect.y } else { -w.rect.bottom() })
+            .copied()
+    }
+
     /// The widgets that the focus can go to from `from`: those that show, and those that would if
     /// a list moved that `from` is in as well.
     fn reachable(&self, from: Widget) -> impl Iterator<Item = Widget> + use<'_> {
@@ -310,6 +339,7 @@ impl Memory {
                 return self.focus_on(to);
             }
             if self.scroll(list, step) {
+                self.stepped = Some((list, step));
                 if from.kind == Kind::Reader && list == from.id {
                     // What is read should not lie half outside of the list around it.
                     self.focus_on(from);
@@ -356,6 +386,7 @@ impl Memory {
             let around = chain(&self.lists, Some(list)).nth(1).map(|list| list.id);
             let is_complete = chain(&self.lists, Some(list)).any(|l| l.id == list && l.complete);
             if !is_complete && self.scroll(list, step) {
+                self.stepped = Some((list, step));
                 return true;
             }
             next = around;
@@ -384,6 +415,15 @@ impl Memory {
             self.used = true;
             chosen = Some(widget);
         }
+        if let Some((list, step)) = self.stepped.take()
+            && chosen.is_none()
+            && let Some(widget) = self.brought_by(list, step)
+        {
+            // Often only its edge has come into view.
+            let moved = self.focus_on(widget);
+            self.used |= moved;
+            chosen = Some(widget).filter(|w| moved || w.is_shown());
+        }
         let shown = |w: &&Widget| w.layer == top && w.is_shown();
         // It is gone or out of sight: a line that was deleted, for example. What is next to it is
         // next, in the same list if possible. If something has opened above it, or if the screen
@@ -400,8 +440,8 @@ impl Memory {
             let near = |list: Option<Id>| {
                 let inside =
                     |w: &&Widget| list.is_none_or(|list| w.id == list || self.is_in(w, list));
-                let widgets = self.widgets.iter().filter(shown);
-                widgets.filter(inside).min_by_key(away).copied()
+                let widgets = self.widgets.iter().filter(shown).filter(inside);
+                widgets.min_by_key(away).copied()
             };
             let mut lists = chain(&self.lists, list).map(|list| Some(list.id));
             chosen = lists.find_map(near).or_else(|| near(None));
@@ -507,11 +547,10 @@ impl Ui {
                 true
             }
             UiEvent::Pointer { x, y } => {
-                // A cast limits what is out of range, and makes 0 of what is not a number.
-                let scale = self.list.scale.max(1) as f32;
-                let place = ((x / scale).floor() as i32, (y / scale).floor() as i32);
-                self.pointer = Some(place);
-                self.point_to(place, typing);
+                self.pointer = Some((x, y));
+                if let Some(place) = self.pointed() {
+                    self.point_to(place, typing);
+                }
                 false
             }
             UiEvent::PointerGone => {
@@ -522,7 +561,7 @@ impl Ui {
             UiEvent::Press(button) => self.press(button),
             UiEvent::Release(button) => {
                 let held = self.memory.held.take();
-                let hit = self.memory.at(self.pointer);
+                let hit = self.memory.at(self.pointed());
                 match hit {
                     Some(hit) if held == Some((hit.id, button)) && hit.kind == Kind::Button => {
                         let fired = match button {
@@ -540,11 +579,12 @@ impl Ui {
                 let whole = if whole.is_finite() { whole } else { 0.0 };
                 self.scroll_rest = whole.fract();
                 let by = -(whole.trunc() as i32).max(-i32::MAX);
+                let pointed = self.pointed();
                 let memory = &mut self.memory;
                 let top = memory.top_layer();
                 let over = |list: &&List| {
                     let seen = list.view.intersect(list.clip);
-                    let is_over = self.pointer.is_some_and(|(x, y)| seen.contains(x, y));
+                    let is_over = pointed.is_some_and(|(x, y)| seen.contains(x, y));
                     is_over && list.layer == top
                 };
                 let of_focus = || memory.focus.and_then(|id| memory.find(id)?.moves());
@@ -562,6 +602,14 @@ impl Ui {
             // Nobody is typing.
             UiEvent::Text(_) | UiEvent::Edit(_) => false,
         }
+    }
+
+    /// Where the pointer is, in virtual pixels of the size that there is now.
+    fn pointed(&self) -> Option<(i32, i32)> {
+        let (x, y) = self.pointer?;
+        let scale = self.list.scale.max(1) as f32;
+        // A cast limits what is out of range, and makes 0 of what is not a number.
+        Some(((x / scale).floor() as i32, (y / scale).floor() as i32))
     }
 
     fn fire(&mut self, widget: Option<Id>, fired: Fired) -> bool {
@@ -614,8 +662,9 @@ impl Ui {
     }
 
     fn press(&mut self, button: PointerButton) -> bool {
+        let pointed = self.pointed();
         let memory = &mut self.memory;
-        let hit = memory.at(self.pointer);
+        let hit = memory.at(pointed);
         let editing = memory.editing.as_ref();
         // A click next to the field or the letters is a way to say that it is done.
         if editing.is_some_and(|e| hit.is_none_or(|hit| e.picker.is_none() && hit.id != e.id)) {
@@ -625,14 +674,14 @@ impl Ui {
             return false;
         };
         if !hit.is_shown() {
-            // A sliver at the edge of a list: too little to tell what it is, so it is shown first.
+            // Too little of it shows, at the edge of a list, so the rest is shown first.
             memory.focus_on(hit);
             return true;
         }
         memory.focus = Some(hit.id);
         memory.held = Some((hit.id, button));
         let takes_place = matches!(hit.kind, Kind::Slider { .. } | Kind::Field);
-        match self.pointer {
+        match pointed {
             Some((x, _)) if takes_place && button == PointerButton::Primary => {
                 self.fire(Some(hit.id), Fired::At(x))
             }

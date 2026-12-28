@@ -69,3 +69,5 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - PR-402: slots know a click and the other click. Dragging a stack over several, Shift and double clicks need events of their own (`UiEvent` in `outcrop-ui/src/input.rs`, PR-305).
 - The caret has no selection, and nothing copies or pastes by itself: the game can hand pasted text to `Ui::push_text` (PR-305).
 - Text runs from left to right in Latin-1 only. Other scripts need a larger font, and some of them shaping (`outcrop-ui/src/art.rs`, PR-305).
+- `Next` goes through a `list` of text or disabled lines 24 pixels at a time, so it takes about 1,000 presses to leave one of 1,000 lines (`go_on` in `outcrop-ui/src/focus.rs`, PR-305).
+- In lists inside lists, a line of text can rarely be passed over without having been in view (`Memory::go` in `outcrop-ui/src/focus.rs`, review of PR-305).
