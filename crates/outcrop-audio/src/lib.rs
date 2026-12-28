@@ -194,7 +194,8 @@ impl AudioEngine {
 
     /// Plays the sounds in the `sounds` folders of `packs`, where a later pack overrides an
     /// earlier one, on the default device. Returns at once: the device opens meanwhile. Without
-    /// one, a warning is logged, the game goes on in silence, and it is tried again now and then.
+    /// one, a warning is logged, the game goes on in silence, and it is tried again, ever more
+    /// rarely, up to twice a minute.
     pub fn open(packs: &[PathBuf]) -> Self {
         Self::start(packs.to_vec(), Pace::default(), || {
             AudioManager::<DefaultBackend>::new(AudioManagerSettings::default())

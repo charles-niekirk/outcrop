@@ -20,8 +20,9 @@ const MOST_NOISES: usize = 4;
 /// Blocks walked from one step to the next.
 const STRIDE: f64 = 1.9;
 /// A landing after falling further than this, in blocks, is a step: walking off a slab, a
-/// stair or a block, and the end of a jump.
-const DROP: f64 = 0.3;
+/// stair or a block, and the end of a jump. A jump onto a block ends only a quarter of one
+/// below its peak.
+const DROP: f64 = 0.15;
 /// Further than this, more than a jump down from a block, it is a thump.
 const REAL_FALL: f64 = 2.5;
 /// Further than this from one frame to the next, beyond what can be fallen in its time, the
@@ -618,6 +619,30 @@ mod tests {
         let (heard, _) = simulate(&room, DVec3::new(-18.5, 0.0, 0.5), jumping, 4.0, 60.0);
         assert_eq!(count(&heard, SoundId::Place(Material::Dirt)), 0);
         assert!(count(&heard, SoundId::Step(Material::Dirt)) >= 4);
+    }
+
+    #[test]
+    fn jumping_uphill_sounds_like_steps() {
+        // Stairs of whole blocks, one up every second block, taken by jumping.
+        let mut room = Room::floored("stone");
+        room.blocks.clear();
+        for x in -2..40 {
+            for z in -1..2 {
+                let top = x.max(0) / 2;
+                room.put(BlockPos::new(x, top - 1, z), "dirt");
+            }
+        }
+        let jumping = MoveIntent {
+            jump: true,
+            ..eastwards()
+        };
+        for fps in [144.0, 60.0, 24.0] {
+            let (heard, end) = simulate(&room, DVec3::new(0.5, 0.0, 0.5), jumping, 5.0, fps);
+            assert!(end.y >= 6.0, "climbed up to {end}");
+            assert_eq!(count(&heard, SoundId::Place(Material::Dirt)), 0, "at {fps}");
+            let steps = count(&heard, SoundId::Step(Material::Dirt));
+            assert!(steps >= 6, "{steps} steps up to {end} at {fps}");
+        }
     }
 
     #[test]

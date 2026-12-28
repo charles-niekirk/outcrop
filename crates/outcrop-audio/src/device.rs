@@ -2,7 +2,8 @@
 //!
 //! kira 0.12 starts a lost stream again only if there is a default device at that moment, and
 //! otherwise never. So a device that stops asking for sound is let go here, and a new one is
-//! opened as soon as there is one.
+//! opened when there is one. The attempts grow further apart, as some systems offer a device that
+//! is none, and complain on their own each time it is opened.
 
 use std::fmt::Display;
 use std::path::PathBuf;
@@ -19,8 +20,11 @@ use crate::bank::Bank;
 use crate::mixer::{HUSH, Mixer};
 use crate::{Command, Volumes};
 
-/// Checks in a row without being asked for sound, after which a device counts as lost.
+/// Checks in a row without being asked for sound, after which a device that has been asking
+/// counts as lost.
 const LOST_AFTER: u32 = 4;
+/// The same for a device that has not asked yet: some take seconds to start.
+const STARTS_WITHIN: u32 = 20;
 
 /// What is asked of an open device now and then.
 pub trait Device: Backend {
@@ -47,8 +51,9 @@ impl Device for DefaultBackend {
 pub struct Pace {
     /// From one look at an open device to the next.
     pub check: Duration,
-    /// From one attempt to open a device to the next.
+    /// From one attempt to open a device to the next: at first, and at most.
     pub retry: Duration,
+    pub slowest: Duration,
 }
 
 impl Default for Pace {
@@ -56,7 +61,58 @@ impl Default for Pace {
         Self {
             check: Duration::from_millis(500),
             retry: Duration::from_secs(2),
+            slowest: Duration::from_secs(30),
         }
+    }
+}
+
+/// How long to bear with a device, and with there being none.
+struct Patience {
+    pace: Pace,
+    /// The open device has asked for sound.
+    worked: bool,
+    /// Checks in a row in which it has not.
+    silent: u32,
+    /// To wait before the next attempt to open one.
+    retry: Duration,
+}
+
+impl Patience {
+    fn new(pace: Pace) -> Self {
+        Self {
+            pace,
+            worked: false,
+            silent: 0,
+            retry: pace.retry,
+        }
+    }
+
+    /// A device has been opened.
+    fn opened(&mut self) {
+        (self.worked, self.silent) = (false, 0);
+    }
+
+    /// One check of the open device. Whether to give it up.
+    fn gives_up(&mut self, asked: bool) -> bool {
+        if asked {
+            (self.worked, self.silent, self.retry) = (true, 0, self.pace.retry);
+            return false;
+        }
+        self.silent += 1;
+        let most = if self.worked {
+            LOST_AFTER
+        } else {
+            STARTS_WITHIN
+        };
+        self.silent >= most
+    }
+
+    /// How long to wait before the next attempt. The one after that waits twice as long, until a
+    /// device has worked again.
+    fn wait(&mut self) -> Duration {
+        let now = self.retry;
+        self.retry = (2 * now).min(self.pace.slowest);
+        now
     }
 }
 
@@ -70,8 +126,7 @@ pub fn run<D: Device, E: Display>(
     mut open: impl FnMut() -> Result<AudioManager<D>, E>,
 ) {
     let mut mixer = Mixer::<D>::new(Bank::load(packs), volumes);
-    // Checks in a row in which the device asked for nothing.
-    let mut silent = 0;
+    let mut patience = Patience::new(pace);
     let mut complaint = None;
     // Whether the trouble at hand has been logged: once is enough.
     let mut told = false;
@@ -80,16 +135,12 @@ pub fn run<D: Device, E: Display>(
         if Instant::now() >= due {
             if let Some(device) = mixer.backend() {
                 complaint = device.complaint().or(complaint);
-                if device.was_asked() {
-                    silent = 0;
-                    if told {
-                        tracing::info!("sound is back");
-                        (told, complaint) = (false, None);
-                    }
-                } else {
-                    silent += 1;
+                let asked = device.was_asked();
+                if asked && told {
+                    tracing::info!("sound is back");
+                    (told, complaint) = (false, None);
                 }
-                if silent >= LOST_AFTER {
+                if patience.gives_up(asked) {
                     if !told {
                         let why = complaint.as_deref().unwrap_or("it asks for no sound");
                         tracing::warn!("no sound until there is a device again: {why}");
@@ -104,7 +155,7 @@ pub fn run<D: Device, E: Display>(
                         if !told {
                             tracing::info!("sound is on");
                         }
-                        silent = 0;
+                        patience.opened();
                         mixer.connect(manager);
                         // What was to be played meanwhile is old news. The rest still holds.
                         for command in inbox.try_iter() {
@@ -125,7 +176,7 @@ pub fn run<D: Device, E: Display>(
             }
             let wait = match mixer.backend() {
                 Some(_) => pace.check,
-                None => pace.retry,
+                None => patience.wait(),
             };
             due = Instant::now() + wait;
         }
@@ -168,6 +219,7 @@ mod tests {
         let pace = Pace {
             check: Duration::from_millis(2),
             retry: Duration::from_millis(2),
+            slowest: Duration::from_millis(8),
         };
         let pack = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/base");
         AudioEngine::start(vec![pack], pace, move || {
@@ -176,6 +228,39 @@ mod tests {
                 .then(|| manager(Arc::clone(&card)))
                 .ok_or("no device here")
         })
+    }
+
+    #[test]
+    fn a_device_has_ten_seconds_to_start_and_two_to_go_on() {
+        let pace = Pace::default();
+        let mut patience = Patience::new(pace);
+        let lasts = |patience: &mut Patience| {
+            let checks = (1..).find(|_| patience.gives_up(false)).unwrap_or(0);
+            pace.check * checks
+        };
+        patience.opened();
+        assert_eq!(lasts(&mut patience), Duration::from_secs(10));
+        patience.opened();
+        assert!(!patience.gives_up(true));
+        assert_eq!(lasts(&mut patience), Duration::from_secs(2));
+        // The next one is new, and has its time to start again.
+        patience.opened();
+        assert_eq!(lasts(&mut patience), Duration::from_secs(10));
+    }
+
+    #[test]
+    fn attempts_grow_apart_until_a_device_has_worked() {
+        let mut patience = Patience::new(Pace::default());
+        let waits =
+            |patience: &mut Patience| std::array::from_fn::<_, 6, _>(|_| patience.wait().as_secs());
+        assert_eq!(waits(&mut patience), [2, 4, 8, 16, 30, 30]);
+        // Opening one that never asks for anything is no success.
+        patience.opened();
+        assert!(!patience.gives_up(false));
+        assert_eq!(patience.wait().as_secs(), 30);
+        patience.opened();
+        assert!(!patience.gives_up(true));
+        assert_eq!(waits(&mut patience), [2, 4, 8, 16, 30, 30]);
     }
 
     #[test]
@@ -241,6 +326,7 @@ mod tests {
             let pace = Pace {
                 check: Duration::from_millis(1),
                 retry: Duration::from_millis(1),
+                slowest: Duration::from_millis(1),
             };
             run::<Probe, &str>(&inbox, &[], Arc::default(), &on, pace, || {
                 opened += 1;
