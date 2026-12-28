@@ -32,6 +32,25 @@ missed: the longest frame took 5.9 and 3.9 ms of wall time (1.8 ms of CPU time a
 2 frames of 4,800 took more than 3 ms. Two later runs of the same code gave 5.5 and 6.4 ms, with 2
 and 7 such frames and at most 1.9 ms of CPU time.
 
+The end of Phase 2 is in `phase-2`, `phase-2-second` (right after it) and `phase-2-tick`, all from
+commit `51339da`. Every budget that can be measured yet is met except main-thread time, by wall
+time. Five flights, the first three right after a build and so on a busier machine; the last two are
+the saved ones. A system malware scan took one of the 14 cores before and probably during those.
+
+| Flight | Longest main-thread frame, wall | the same, CPU time at most | Frames over 3 ms, of 4,800 | Frame p50 | Frame p99 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 9.9 ms | 2.4 ms | 7 | 4.6 ms | 10.4 ms |
+| 2 | 8.4 ms | 2.6 ms | 2 | 4.7 ms | 10.3 ms |
+| 3 | 6.5 ms | 2.2 ms | 4 | 4.4 ms | 10.3 ms |
+| `phase-2` | 8.7 ms | 2.4 ms | 10 | 4.4 ms | 10.1 ms |
+| `phase-2-second` | 34.2 ms | 2.3 ms | 6 | 4.3 ms | 10.6 ms |
+
+The 34 ms were one frame 0.12 s into the flight, with 1.3 ms of CPU time. As in Phase 1, the long
+frames wait inside `render`, off the CPU, for a reason not yet known (PR-601). Since Phase 1 the
+frame p50 grew from 3.7 to 4.4 ms, and memory from 0.51 to 0.66 GB. A tick in which nothing happens
+takes 24 µs instead of 0.3, which is the random ticks. The flood of PR-206
+(`cargo bench -p outcrop-sim --bench tick -- flood`) has a p99 of 2.4 ms.
+
 ## Commands
 
 ```bash

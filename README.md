@@ -2,7 +2,7 @@
 
 A block sandbox built for speed, in Rust on [wgpu](https://wgpu.rs). Endless procedural terrain, block and sky light, caves, survival and creative play, for macOS, Windows and Linux.
 
-> **Status:** early. You can walk and fly through an endless textured world, and dig and build in it. The [roadmap](docs/plan/ROADMAP.md) shows what comes next.
+> **Status:** early. You can walk and fly through an endless textured world, dig and build in it, light it with torches, and watch water flow, sand fall and night come. The [roadmap](docs/plan/ROADMAP.md) shows what comes next.
 
 ## Build
 
