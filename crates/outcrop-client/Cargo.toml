@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+outcrop-audio.workspace = true
 outcrop-content.workspace = true
 outcrop-jobs.workspace = true
 outcrop-mesh.workspace = true

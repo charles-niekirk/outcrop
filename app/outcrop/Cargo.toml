@@ -16,6 +16,7 @@ workspace = true
 count-allocations = []
 
 [dependencies]
+outcrop-audio.workspace = true
 outcrop-client.workspace = true
 outcrop-content.workspace = true
 outcrop-jobs.workspace = true

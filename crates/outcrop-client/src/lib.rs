@@ -14,6 +14,7 @@ mod fly;
 mod input;
 mod meshing;
 mod player;
+mod sound;
 mod view;
 mod world;
 
@@ -23,5 +24,6 @@ pub use fly::{EYE_HEIGHT, Fly};
 pub use input::{Action, ActionState, Axis, Bindings, Button, Input, Notch};
 pub use meshing::MeshSink;
 pub use player::Player;
+pub use sound::Soundscape;
 pub use view::{MAX_VIEW_DISTANCE, MIN_VIEW_DISTANCE, ViewDistance};
 pub use world::{ClientWorld, WorldStats};

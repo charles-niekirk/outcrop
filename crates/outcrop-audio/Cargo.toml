@@ -12,3 +12,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+outcrop-content.workspace = true
+glam.workspace = true
+kira.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true
