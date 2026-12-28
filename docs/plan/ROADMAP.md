@@ -33,7 +33,7 @@ Outcrop v0.1.0 in six phases after the bootstrap. Each PR has a brief in [`prs/`
 | [206](prs/PR-206.md) | Falling blocks and fluids | 203 | **O** | merged |
 | [207](prs/PR-207.md) | Saving and loading worlds | P1 | **S** | merged |
 | [208](prs/PR-208.md) | Cave culling | P1 | **S** | merged |
-| [209](prs/PR-209.md) | Stairs that join at corners | 205, 206 | **O** | |
+| [209](prs/PR-209.md) | Stairs that join at corners | 205, 206 | **O** | merged |
 
 **Demo:** Dig a cave, light it with torches, flood it, drop sand into it, watch night fall, quit and reload.
 
@@ -41,13 +41,15 @@ Outcrop v0.1.0 in six phases after the bootstrap. Each PR has a brief in [`prs/`
 
 | PR | Scope | Depends | Model | Status |
 | --- | --- | --- | --- | --- |
-| [301](prs/PR-301.md) | Biomes and surface rules | P2 | **O** | |
+| [301](prs/PR-301.md) | Biomes and surface rules | P2 | **O** | in progress |
 | [302](prs/PR-302.md) | Caves, ores and lava | 301 | **S** | |
-| [303](prs/PR-303.md) | Trees, plants and small structures | 301 | **O** | |
-| [304](prs/PR-304.md) | Full block set and animated textures | P2 | **S** | |
-| [305](prs/PR-305.md) | Pixel UI toolkit | P2 | **O** | |
-| [306](prs/PR-306.md) | Menus and settings | 305 | **S** | |
-| [307](prs/PR-307.md) | Sound effects and ambience | P2 | **S** | |
+| [303](prs/PR-303.md) | Trees, plants and small structures | 302, 304 | **O** | |
+| [304](prs/PR-304.md) | Full block set and animated textures | 301 | **S** | |
+| [305](prs/PR-305.md) | Pixel UI toolkit | P2 | **O** | in progress |
+| [306](prs/PR-306.md) | Menus and settings | 305, 307 | **S** | |
+| [307](prs/PR-307.md) | Sound effects and ambience | P2 | **S** | in progress |
+
+**Order:** 301, 305 and 307 first, which share no files. Then 302, 304 and 306, and 303 last.
 
 **Demo:** Create a world from the menu, walk through every biome, find a cave with ore.
 

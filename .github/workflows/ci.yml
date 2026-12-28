@@ -47,7 +47,8 @@ jobs:
       - name: clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: test
-        run: cargo test --workspace --locked
+        # To the end, so that one golden image that differs does not hide the others.
+        run: cargo test --workspace --locked --no-fail-fast
       # Also puts the name of the graphics driver in the log.
       - name: The game renders without a window
         run: cargo run --locked -p outcrop -- --headless --screenshot out/smoke.png
