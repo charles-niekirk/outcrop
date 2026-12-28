@@ -1,0 +1,7 @@
+{
+    "coal_block": (places: "coal_block"),
+    "iron_block": (places: "iron_block"),
+    "copper_block": (places: "copper_block"),
+    "gold_block": (places: "gold_block"),
+    "starstone_block": (places: "starstone_block"),
+}

@@ -1,0 +1,9 @@
+// Wool, undyed and in a few colours. It sounds like grass, the softest there is.
+{
+    "wool": (hardness: 0.8, material: Grass),
+    "red_wool": (hardness: 0.8, material: Grass),
+    "yellow_wool": (hardness: 0.8, material: Grass),
+    "green_wool": (hardness: 0.8, material: Grass),
+    "blue_wool": (hardness: 0.8, material: Grass),
+    "black_wool": (hardness: 0.8, material: Grass),
+}

@@ -1,0 +1,8 @@
+{
+    "wool": (places: "wool"),
+    "red_wool": (places: "red_wool"),
+    "yellow_wool": (places: "yellow_wool"),
+    "green_wool": (places: "green_wool"),
+    "blue_wool": (places: "blue_wool"),
+    "black_wool": (places: "black_wool"),
+}

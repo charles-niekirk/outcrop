@@ -18,8 +18,10 @@
 mod brick;
 mod canvas;
 mod cells;
+mod crystal;
 mod font;
 mod frozen;
+mod furniture;
 mod glass;
 mod lava;
 mod leaves;
@@ -32,9 +34,11 @@ mod rock;
 mod sand;
 mod sheet;
 mod soil;
+mod storage;
 mod torch;
 mod water;
 mod wood;
+mod wool;
 
 #[cfg(test)]
 mod tests;
@@ -50,34 +54,80 @@ use canvas::{Canvas, SIZE};
 
 type Painter = fn() -> Canvas;
 
-/// Every texture of the base pack, by name.
+/// Every still texture of the base pack, by name.
 const PAINTERS: &[(&str, Painter)] = &[
+    ("block/basalt_glass", crystal::basalt_glass),
     ("block/bedrock", rock::bedrock),
+    ("block/berry_bush", plants::berry_bush),
+    ("block/black_wool", wool::black),
+    ("block/blue_wool", wool::blue),
     ("block/bricks", brick::bricks),
+    ("block/cactus_side", plants::cactus_side),
+    ("block/cactus_top", plants::cactus_top),
+    ("block/chest_front", furniture::chest_front),
+    ("block/chest_side", furniture::chest_side),
+    ("block/chest_top", furniture::chest_top),
     ("block/clay", soil::clay),
+    ("block/coal_block", storage::coal),
     ("block/coal_ore", ore::coal),
     ("block/cobble", rock::cobble),
+    ("block/copper_block", storage::copper),
+    ("block/crafting_table_side", furniture::crafting_table_side),
+    ("block/crafting_table_top", furniture::crafting_table_top),
+    ("block/dead_bush", plants::dead_bush),
     ("block/dirt", soil::dirt),
     ("block/emberbell", plants::emberbell),
+    ("block/emberstone", crystal::emberstone),
+    ("block/fern", plants::fern),
+    ("block/furnace_front", furniture::furnace_front),
+    ("block/furnace_side", furniture::furnace_side),
+    ("block/furnace_top", furniture::furnace_top),
     ("block/glass", glass::glass),
+    ("block/gold_block", storage::gold),
     ("block/grass_block_side", soil::grass_side),
     ("block/grass_block_top", soil::grass_top),
     ("block/grass_tuft", plants::grass_tuft),
     ("block/gravel", soil::gravel),
+    ("block/green_wool", wool::green),
     ("block/ice", frozen::ice),
+    ("block/iron_block", storage::iron),
     ("block/iron_ore", ore::iron),
-    ("block/lava", lava::lava),
     ("block/leaves", leaves::leaves),
     ("block/log_side", wood::log_side),
     ("block/log_top", wood::log_top),
+    ("block/moonpetal", plants::moonpetal),
+    ("block/mossy_cobble", rock::mossy_cobble),
+    ("block/pine_leaves", leaves::needles),
+    ("block/pine_log_side", wood::pine_log_side),
+    ("block/pine_log_top", wood::pine_log_top),
+    ("block/pine_planks", wood::pine_planks),
     ("block/planks", wood::planks),
+    ("block/red_wool", wool::red),
     ("block/sand", sand::sand),
     ("block/sandstone", sand::sandstone),
+    ("block/skyflax", plants::skyflax),
     ("block/snow_block", frozen::snow),
+    ("block/starstone_block", storage::starstone),
     ("block/stone", rock::stone),
+    ("block/stone_bricks", rock::stone_bricks),
     ("block/torch", torch::torch),
     ("block/unknown", placeholder::unknown),
-    ("block/water", water::water),
+    ("block/wool", wool::white),
+    ("block/yellow_wool", wool::yellow),
+];
+
+/// The name of a texture that moves, how many frames it has, and each frame by its number.
+type Animated = (&'static str, u32, fn(u32) -> Canvas);
+
+/// Every texture that moves.
+const ANIMATED: &[Animated] = &[
+    (
+        "block/furnace_front_lit",
+        furniture::FIRE_FRAMES,
+        furniture::furnace_front_lit,
+    ),
+    ("block/lava", lava::FRAMES, lava::lava),
+    ("block/water", water::FRAMES, water::water),
 ];
 
 #[derive(Debug, clap::Args)]
@@ -94,14 +144,18 @@ pub fn run(args: &Args) -> Result<()> {
     let folder = base_pack().join("textures");
     if args.check {
         check(&folder)?;
-        println!("{} textures are up to date", PAINTERS.len());
+        println!("{} textures are up to date", count());
     } else {
         let written = write(&folder)?;
-        println!("{written} of {} textures written", PAINTERS.len());
+        println!("{written} of {} textures written", count());
     }
     if let Some(path) = &args.sheet {
         let content = Content::load(&[base_pack()])?;
-        save(path, &sheet::draw(&content, &paint_all())?.encode()?)?;
+        let families = sheet::families(&base_pack())?;
+        save(
+            path,
+            &sheet::draw(&content, &paint_all(), &families)?.encode()?,
+        )?;
         println!("contact sheet: {}", path.display());
     }
     Ok(())
@@ -111,11 +165,29 @@ fn base_pack() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/base")
 }
 
-fn paint_all() -> Vec<(&'static str, Canvas)> {
-    PAINTERS
-        .iter()
-        .map(|&(name, paint)| (name, paint()))
-        .collect()
+/// A texture and its frames: one if it is still.
+pub struct Texture {
+    pub name: &'static str,
+    pub frames: Vec<Canvas>,
+}
+
+fn count() -> usize {
+    PAINTERS.len() + ANIMATED.len()
+}
+
+/// All textures, by name.
+fn paint_all() -> Vec<Texture> {
+    let still = PAINTERS.iter().map(|&(name, paint)| Texture {
+        name,
+        frames: vec![paint()],
+    });
+    let moving = ANIMATED.iter().map(|&(name, frames, paint)| Texture {
+        name,
+        frames: (0..frames).map(paint).collect(),
+    });
+    let mut all: Vec<_> = still.chain(moving).collect();
+    all.sort_by_key(|texture| texture.name);
+    all
 }
 
 /// The file of a texture below the `textures` folder.
@@ -126,20 +198,22 @@ fn file(folder: &Path, name: &str) -> PathBuf {
     path
 }
 
-/// A texture as the bytes of its file.
+/// A texture as the bytes of its file: its frames below each other.
 ///
 /// The data is stored rather than compressed: a compressor may make different bytes after a
 /// dependency changes or with other cargo features, and these files are a few hundred bytes of
 /// pixels anyway.
-fn encode(canvas: &Canvas) -> Result<Vec<u8>> {
+fn encode(frames: &[Canvas]) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    let mut encoder = png::Encoder::new(&mut bytes, SIZE as u32, SIZE as u32);
+    let height = SIZE as u32 * u32::try_from(frames.len())?;
+    let mut encoder = png::Encoder::new(&mut bytes, SIZE as u32, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.set_compression(png::Compression::NoCompression);
     encoder.set_filter(png::Filter::NoFilter);
     let mut writer = encoder.write_header()?;
-    writer.write_image_data(canvas.bytes())?;
+    let pixels: Vec<u8> = frames.iter().flat_map(Canvas::bytes).copied().collect();
+    writer.write_image_data(&pixels)?;
     writer.finish()?;
     Ok(bytes)
 }
@@ -147,9 +221,9 @@ fn encode(canvas: &Canvas) -> Result<Vec<u8>> {
 /// Writes the files that differ and returns how many there were.
 fn write(folder: &Path) -> Result<usize> {
     let mut written = 0;
-    for (name, canvas) in paint_all() {
+    for Texture { name, frames } in paint_all() {
         let path = file(folder, name);
-        let bytes = encode(&canvas)?;
+        let bytes = encode(&frames)?;
         if fs::read(&path).is_ok_and(|old| old == bytes) {
             continue;
         }
@@ -170,10 +244,10 @@ fn save(path: &Path, bytes: &[u8]) -> Result<()> {
 fn check(folder: &Path) -> Result<()> {
     let mut problems = Vec::new();
     let mut expected = Vec::new();
-    for (name, canvas) in paint_all() {
+    for Texture { name, frames } in paint_all() {
         let path = file(folder, name);
         match fs::read(&path) {
-            Ok(bytes) if bytes == encode(&canvas)? => {}
+            Ok(bytes) if bytes == encode(&frames)? => {}
             Ok(_) => problems.push(format!("differs: {}", path.display())),
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 problems.push(format!("missing: {}", path.display()));

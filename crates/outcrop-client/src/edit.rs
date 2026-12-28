@@ -14,7 +14,7 @@
 use std::sync::Arc;
 
 use glam::DVec3;
-use outcrop_content::{BlockRegistry, Content, Property, StateProps};
+use outcrop_content::{BlockRegistry, Content, Property, Shape, StateProps};
 use outcrop_physics::{
     Aabb, FULL, REACH, enter, is_breakable, is_in_the_way, is_target, joined_around, looks_of,
     place_at, placed_state,
@@ -283,8 +283,13 @@ fn turned(
                 Axis::Z => "z",
             }
         } else if is(Property::Facing) {
-            // Stairs rise away from the player, who can walk up them.
-            side_name(aim.ahead)?
+            // Stairs rise away from the player, who can walk up them. The front of a cube looks
+            // back at them.
+            side_name(if blocks.props(block).shape == Shape::Cube {
+                aim.ahead.opposite()
+            } else {
+                aim.ahead
+            })?
         } else if is(Property::Half) {
             // The half next to what was clicked, or the one that was pointed at.
             let upper = match face {
@@ -665,6 +670,21 @@ mod tests {
                 let stairs = turned(&content.blocks, state, face, &aim).unwrap();
                 let props = content.blocks.props(stairs);
                 assert_eq!((props.facing, props.upper), (aim.ahead, half == "top"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_cube_with_a_front_faces_the_player() {
+        let content = content();
+        for face in Direction::ALL {
+            for aim in aims() {
+                let chest = placed(&content, "chest", face, aim).unwrap();
+                let front = format!("{:?}", aim.ahead.opposite()).to_lowercase();
+                assert_eq!(chest, format!("chest[facing={front}]"));
+                // It is not lit by being placed.
+                let furnace = placed(&content, "furnace", face, aim).unwrap();
+                assert_eq!(furnace, format!("furnace[facing={front},lit=false]"));
             }
         }
     }

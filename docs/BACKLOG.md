@@ -65,3 +65,5 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - Changes that the server makes are silent, such as sand landing or water pouring, and so will other players be: they would need a message that says why a block changed (`outcrop-client/src/sound.rs`, PR-307).
 - Loops go on at their last level while the window is hidden or minimised, as no frames are drawn then, and sounds go on in a window without focus (`app/outcrop/src/window.rs`, PR-307).
 - PR-602: on Windows the audio thread has normal priority, as kira's `cpal-realtime` is off. Try it if sound crackles while the workers are busy (PR-307, not tried).
+- Wool sounds like grass and the storage blocks like stone: a cloth and a metal `material` would be their own (`assets/base/data/blocks/{wool,storage}.ron`, PR-304).
+- PR-405: the server takes any state of a block that some item places, so a client could place a furnace that is `lit` (`is_placeable` in `outcrop-sim/src/edit.rs`, PR-304).

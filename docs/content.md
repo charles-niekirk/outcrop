@@ -1,7 +1,7 @@
 # Content packs
 
-Blocks, items and biomes are data. `Content::load` reads them from packs; the game asks the registries
-for properties and never names a block, item or biome. The shipped pack is `assets/base`.
+Blocks, items, biomes and animations are data. `Content::load` reads them from packs; the game asks the
+registries for properties and never names a block, item or biome. The shipped pack is `assets/base`.
 
 ## Layout
 
@@ -11,6 +11,7 @@ for properties and never names a block, item or biome. The shipped pack is `asse
     blocks/*.ron
     items/*.ron
     biomes/*.ron
+    animations/*.ron
   textures/**/*.png
   sounds/*.wav
 ```
@@ -42,13 +43,14 @@ entry. `Some(...)` may be left out around optional values.
 
 | Field | Value | Default | Meaning |
 | --- | --- | --- | --- |
-| `properties` | list of `Axis`, `Facing`, `Half`, `Mount`, `Level`, `Corner` | `[]` | What tells the states of the block apart. See below |
+| `properties` | list of `Axis`, `Facing`, `Half`, `Mount`, `Level`, `Corner`, `Lit` | `[]` | What tells the states of the block apart. See below |
 | `shape` | `Cube`, `Cross`, `Slab`, `Stairs`, `Torch`, `Fluid`, `None` | `Cube` | Geometry. `None` draws nothing |
 | `render` | `Opaque`, `Cutout`, `Translucent` | `Opaque` | How the texture is drawn: solid, with holes, or blended |
 | `collision` | `true`, `false` | `false` for `None`, `Cross`, `Torch`, `Fluid`, else `true` | Whether bodies collide with the shape |
 | `light_emission` | 0 to 15 | `0` | Block light given off |
 | `light_filter` | 0 to 15 | `15` if the block occludes or is an opaque slab or stairs, else `0` | Light lost on the way in, but always at least 1. Through 0 (clear) sky light falls without loss. A block that gives light shines whatever its own filter is |
 | `textures` | list of 1, 3 or 6 names | `["block/<name>"]` | See below. Not allowed with shape `None` |
+| `lit` | `(textures: ..., light_emission: ...)`, both optional | nothing | What differs while the block is `lit`. Goes with the property `Lit`, and only with it |
 | `tint` | `None`, `Grass`, `Foliage`, `Water`, `Lava` | `None` | Which colour of the surroundings the block takes on |
 | `replaceable` | `true`, `false` | `false` | Placing a block here replaces this one |
 | `hardness` | 0 or more, or `inf` | `1.0` | How hard it is to break, relative to other blocks. `inf` cannot be broken; a number too large to hold is an error, not `inf` |
@@ -71,7 +73,7 @@ length:
 | 3 | top, bottom, sides |
 | 6 | down, up, north, south, west, east (the order of `Direction`) |
 
-`Content::textures()` lists all names in use, sorted; a `TextureId` is an index into it. The
+`Content::textures()` lists all names in use, those of `lit` included, sorted; a `TextureId` is an index into it. The
 packs name at most 4096 textures together (`MAX_TEXTURES`). Loading does not read the images.
 
 For tinted blocks: cutout and translucent textures are multiplied by the tint. In opaque
@@ -88,14 +90,31 @@ accepts properties in any order and fills in missing ones with their default;
 | Property | Values (first is the default) | Effect |
 | --- | --- | --- |
 | `Axis` (written `axis`) | `y`, `x`, `z` | The block turns a quarter turn, so that its top faces east (`x`) or south (`z`). Each face takes its texture along, but no texture is rotated within its face |
-| `Facing` (`facing`) | `north`, `south`, `west`, `east` | `Stairs` only. The side towards which they rise |
+| `Facing` (`facing`) | `north`, `south`, `west`, `east` | `Stairs` and `Cube` only. For stairs the side towards which they rise. For a cube the side that its front looks to: the textures are written with the front north, and the four sides turn together; top and bottom stay |
 | `Half` (`half`) | `bottom`, `top` | `Slab` and `Stairs` only. The half that is filled; upper stairs are upside down |
 | `Mount` (`mount`) | `floor`, `north`, `south`, `west`, `east` | `Torch` only. Whether it stands on the floor or leans from the wall on that side of it |
 | `Level` (`level`) | `0` to `7` | `Fluid` only. 0 is a source; the higher the number, the lower the surface |
 | `Corner` (`corner`) | `straight`, `outer_left`, `outer_right`, `inner_left`, `inner_right` | `Stairs` only. How they join the stairs next to them, to the left or the right of somebody who walks up. The game sets it, see below |
+| `Lit` (`lit`) | `false`, `true` | `Cube` only. Whether it burns, as a furnace does: `lit` of the block says what then looks and shines otherwise. A state of the block, not a block of its own, so the item stays the same |
 
 A property that means nothing for the block's shape is an error. `BlockRegistry::with` gives the
-same block with another value, for example to place stairs that face away from the player.
+same block with another value, for example to place stairs that face away from the player, or to
+light a furnace. A player places stairs so that they rise ahead, and a cube with a front so that it
+looks back at them.
+
+```ron
+{
+    "furnace": (
+        properties: [Facing, Lit],
+        // down, up, north (the front), south, west, east
+        textures: ["block/top", "block/top", "block/front", "block/side", "block/side", "block/side"],
+        lit: (
+            textures: ["block/top", "block/top", "block/fire", "block/side", "block/side", "block/side"],
+            light_emission: 13,
+        ),
+    ),
+}
+```
 
 Stairs with the property `Corner` join others that meet them at a right angle, whatever those are
 made of, as long as both are of the same `Half`. Turned stairs on the side towards which these rise
@@ -144,6 +163,26 @@ A block does at most one of these. Names in them are blocks or states of any pac
 
 `outcrop-sim/src/blocks` carries them out. For a new kind, add a variant to `Behaviour` in
 `outcrop-content/src/behaviour.rs` and a type with the trait `Behaviour` there.
+
+## Animations
+
+A texture can move. Its file is then a strip of frames below each other, 16 pixels wide and 16
+times their number high, from 2 to 64 of them, and one entry in `data/animations` says so:
+
+```ron
+{
+    "water": (texture: "block/water", frame_ms: 160),
+}
+```
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `texture` | a texture name | required | One that some block uses, animated once only |
+| `frame_ms` | 10 to 60000 | required | Milliseconds that each frame shows |
+
+The number of frames is read from the image, by the renderer. All of them go to the GPU once, and
+the shaders choose one by the time in `FrameInput::animation`, so nothing is uploaded while it
+plays. The frames of a fluid have the same mean colour, which the water's waves rely on.
 
 ## Items
 

@@ -1,6 +1,6 @@
 //! Small plants, which stand on two crossed planes: cutouts whose lowest row touches the ground.
 
-use super::canvas::{Canvas, SIZE, with_alpha};
+use super::canvas::{Canvas, SIZE, opaque, with_alpha};
 use super::noise::hash;
 use super::palette::{Rgb, grey, hex, ramp};
 
@@ -101,4 +101,235 @@ pub fn emberbell() -> Canvas {
 /// Sets a pixel, `up` counted from the ground.
 fn put(canvas: &mut Canvas, x: i32, up: i32, color: Rgb) {
     canvas.put(x, SIZE - 1 - up, color);
+}
+
+/// Paints a plant drawn as rows of characters, from the top, with the colour of each character.
+/// Holes keep `behind`, so that filtering pulls in no dark fringe.
+fn drawn(rows: &[&str; 16], behind: Rgb, color: impl Fn(u8) -> Rgb) -> Canvas {
+    let mut canvas = Canvas::filled(with_alpha(behind, 0));
+    for (cells, y) in rows.iter().zip(0..) {
+        for (cell, x) in cells.bytes().zip(0..) {
+            if cell != b'.' {
+                canvas.put(x, y, color(cell));
+            }
+        }
+    }
+    canvas
+}
+
+/// Arching fronds with leaflets on both sides, in grey for the grass tint.
+pub fn fern() -> Canvas {
+    const ROWS: [&str; 16] = [
+        "................",
+        ".......l........",
+        "......lml.......",
+        ".......m.l......",
+        "..ll..lml...ll..",
+        ".l.ml..m...lm.l.",
+        "l..lml.ml.lml..l",
+        "..l.mll.mllm.l..",
+        ".l.l.ml.m.lm.l.l",
+        "d....lm.mml....d",
+        "......ml.m......",
+        "....llmm.mll....",
+        ".......mmm......",
+        ".....ddmdmdd....",
+        ".......dm.......",
+        "........d.......",
+    ];
+    drawn(&ROWS, grey(140), |cell| {
+        grey(match cell {
+            b'l' => 214,
+            b'm' => 170,
+            _ => 122,
+        })
+    })
+}
+
+/// Three small blue flowers on thin stems.
+pub fn skyflax() -> Canvas {
+    const ROWS: [&str; 16] = [
+        "................",
+        "................",
+        "......ab........",
+        ".....abyb.......",
+        "......bc....ab..",
+        "......s....abyb.",
+        "..ab..s.....bc..",
+        ".abyb.s.....s...",
+        "..bc..s....s....",
+        "...s..s....s....",
+        "...s..sl..s.....",
+        "...sl.s..ls.....",
+        "....s.s..s......",
+        "....ls.s.s......",
+        ".....sss.s......",
+        "......ss.s......",
+    ];
+    let stem = ramp(hex(0x5C_8A46), 14);
+    let petal = ramp(hex(0x4E_7ED8), 16);
+    drawn(&ROWS, stem[2], |cell| match cell {
+        b'a' => petal[4],
+        b'b' => petal[2],
+        b'c' => petal[0],
+        b'y' => hex(0xF6_E27A),
+        b'l' => stem[3],
+        _ => stem[1],
+    })
+}
+
+/// One wide white flower, of six pointed petals about a golden middle.
+pub fn moonpetal() -> Canvas {
+    const ROWS: [&str; 16] = [
+        "................",
+        ".......a........",
+        "......aab.......",
+        "..a...abb...a...",
+        "..aab.abb.abb...",
+        "...aabbycabbc...",
+        "....bbyyyccc....",
+        "...abbcycbbbc...",
+        "..abc.abc..bcc..",
+        "..c...abc....c..",
+        ".......c........",
+        ".......s........",
+        "....ll.s........",
+        ".....lls..ll....",
+        ".......s.ll.....",
+        ".......sll......",
+    ];
+    let stem = ramp(hex(0x5E_8456), 14);
+    let petal = [hex(0xFB_F8EE), hex(0xDC_DAE4), hex(0xAC_A8C4)];
+    drawn(&ROWS, petal[1], |cell| match cell {
+        b'a' => petal[0],
+        b'b' => petal[1],
+        b'c' => petal[2],
+        b'y' => hex(0xEE_B43C),
+        b'l' => stem[3],
+        _ => stem[1],
+    })
+}
+
+/// A dry, forked shrub without a leaf.
+pub fn dead_bush() -> Canvas {
+    const ROWS: [&str; 16] = [
+        "................",
+        "................",
+        "..l.......l.....",
+        "..m..l....m..l..",
+        "l..m.m...m...m..",
+        "m...mm..lm..m...",
+        ".m...m..mm.m..l.",
+        "..mm.m...mmm.mm.",
+        "....mmm..md.mm..",
+        "..l...dm.mm.d...",
+        "..mm...mmmdm....",
+        "....mm..mmd.....",
+        "......mdmd......",
+        ".......mmd......",
+        ".......md.......",
+        ".......md.......",
+    ];
+    let wood = ramp(hex(0x8E_6840), 14);
+    drawn(&ROWS, wood[2], |cell| match cell {
+        b'l' => wood[4],
+        b'm' => wood[2],
+        _ => wood[0],
+    })
+}
+
+/// A low round bush with clusters of red berries.
+pub fn berry_bush() -> Canvas {
+    const ROWS: [&str; 16] = [
+        "................",
+        "................",
+        "................",
+        "................",
+        "................",
+        ".....ll..ll.....",
+        "...llmmllmmll...",
+        "..lmmrRmmmmmml..",
+        ".lmmmrrmdlmrRml.",
+        ".mmdlmmmmmmrrmd.",
+        "lmrRmmdlmmmmmmml",
+        "mmrrmmmmmrRmdmmd",
+        "dmmmdmmmmrrmmmd.",
+        ".dmmmmdmmmmmdd..",
+        "..ddmm.ddmmd....",
+        ".....d...d......",
+    ];
+    let leaf = ramp(hex(0x3E_6A3A), 15);
+    drawn(&ROWS, leaf[1], |cell| match cell {
+        b'l' => leaf[4],
+        b'm' => leaf[2],
+        b'd' => leaf[0],
+        b'R' => hex(0xF2_6A6E),
+        _ => hex(0xB8_2448),
+    })
+}
+
+fn cactus_green() -> [Rgb; 5] {
+    ramp(hex(0x52_8A4C), 14)
+}
+
+/// The side of a cactus: upright ribs with tufts of pale spines down their crests.
+pub fn cactus_side() -> Canvas {
+    let green = cactus_green();
+    let spine = hex(0xF0_E8C4);
+    let mut canvas = Canvas::from_fn(|x, y| {
+        let level = match x % 4 {
+            0 => 0,
+            1 => 3,
+            2 => 2,
+            _ => 1,
+        };
+        let fleck = usize::from(level == 2 && hash(291, x, y).is_multiple_of(6));
+        opaque(green[level - fleck])
+    });
+    // Each rib starts its tufts at a height of its own, so that they do not line up aslant.
+    for (rib, first) in (0..).zip([1, 5, 2, 6]) {
+        for tuft in 0..2 {
+            let (x, y) = (4 * rib + 1, 8 * tuft + first);
+            canvas.put(x, y, spine);
+            canvas.put(x, y + 1, green[0]);
+        }
+    }
+    canvas
+}
+
+/// The cut top: ribs running out from a pale heart to a ring of spines.
+pub fn cactus_top() -> Canvas {
+    let green = cactus_green();
+    let spine = hex(0xF0_E8C4);
+    let mut canvas = Canvas::from_fn(|x, y| {
+        let (dx, dy) = (2 * x - 15, 2 * y - 15);
+        let edge = dx.abs().max(dy.abs());
+        let round = (dx * dx + dy * dy).isqrt();
+        let spoke = dx.abs() <= 1 || dy.abs() <= 1 || (dx.abs() - dy.abs()).abs() <= 1;
+        let level = if edge >= 15 {
+            0
+        } else if round <= 4 {
+            4
+        } else if edge >= 13 {
+            1 + usize::from(x + y < 15)
+        } else if spoke {
+            1
+        } else {
+            3
+        };
+        opaque(green[level])
+    });
+    for (x, y) in [
+        (2, 2),
+        (7, 2),
+        (12, 2),
+        (2, 7),
+        (13, 8),
+        (3, 12),
+        (8, 13),
+        (13, 13),
+    ] {
+        canvas.put(x, y, spine);
+    }
+    canvas
 }

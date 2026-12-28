@@ -1,0 +1,6 @@
+// Textures that move. Each is a strip of 16x16 frames, one below the other.
+{
+    "water": (texture: "block/water", frame_ms: 160),
+    "lava": (texture: "block/lava", frame_ms: 220),
+    "furnace_fire": (texture: "block/furnace_front_lit", frame_ms: 130),
+}

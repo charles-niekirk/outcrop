@@ -1,17 +1,4 @@
 {
-    "log": (
-        properties: [Axis],
-        textures: ["block/log_top", "block/log_top", "block/log_side"],
-        hardness: 3.0,
-        material: Wood,
-    ),
-    "leaves": (
-        render: Cutout,
-        light_filter: 1,
-        tint: Foliage,
-        hardness: 0.3,
-        material: Leaves,
-    ),
     "grass_tuft": (
         shape: Cross,
         render: Cutout,
@@ -20,10 +7,29 @@
         hardness: 0.0,
         material: Leaves,
     ),
-    "emberbell": (
+    "fern": (
         shape: Cross,
         render: Cutout,
+        tint: Grass,
+        replaceable: true,
         hardness: 0.0,
+        material: Leaves,
+    ),
+    "dead_bush": (
+        shape: Cross,
+        render: Cutout,
+        replaceable: true,
+        hardness: 0.0,
+        material: Leaves,
+    ),
+    "emberbell": (shape: Cross, render: Cutout, hardness: 0.0, material: Leaves),
+    "skyflax": (shape: Cross, render: Cutout, hardness: 0.0, material: Leaves),
+    "moonpetal": (shape: Cross, render: Cutout, hardness: 0.0, material: Leaves),
+    "berry_bush": (shape: Cross, render: Cutout, hardness: 0.2, material: Leaves),
+    "cactus": (
+        // top, bottom, side
+        textures: ["block/cactus_top", "block/cactus_top", "block/cactus_side"],
+        hardness: 0.6,
         material: Leaves,
     ),
 }

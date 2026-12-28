@@ -45,7 +45,7 @@ fn vs_moving(@builtin(vertex_index) index: u32, @builtin(instance_index) instanc
     // Two textures in each word.
     let textures = quads[words + 4u + face / 2u];
     out.surface = vec2<u32>(
-        extractBits(textures, (face % 2u) * 16u, 16u),
+        layer_of(extractBits(textures, (face % 2u) * 16u, 16u)),
         extractBits(light, 8u, 8u),
     );
     return out;

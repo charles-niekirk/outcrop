@@ -52,10 +52,15 @@ fn matches(golden: &str, gpu: &Gpu, renderer: &mut Renderer, frame: &FrameInput<
     testing::assert_golden(golden, &image, Tolerance::default());
 }
 
-/// All states of blocks with one of these shapes, in the order of the registry.
+/// All states of the cobble and oak plank blocks with one of these shapes, in the order of the
+/// registry. Two materials are enough to tell shapes apart.
 fn states(blocks: &BlockRegistry, shapes: &[Shape]) -> Vec<BlockState> {
     let all = (0..blocks.len()).map(|i| BlockState(i as u16));
-    all.filter(|&s| shapes.contains(&blocks.props(s).shape))
+    let pictured = |s| {
+        let name = blocks.name(s);
+        name.starts_with("cobble_") || name.starts_with("planks_")
+    };
+    all.filter(|&s| shapes.contains(&blocks.props(s).shape) && pictured(s))
         .collect()
 }
 
