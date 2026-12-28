@@ -425,7 +425,8 @@ pub fn fluid_surface(
         pos = up(pos);
     }
 
-    let open = props(up(pos)).is_none_or(|p| p.shape == Shape::None);
+    // More of the fluid, further up than was looked, is no roof.
+    let open = props(up(pos)).is_none_or(|p| p.shape == Shape::None || p.block == kind);
 
     let corner = |x: i32, z: i32| {
         let blocks = [(-1, -1), (0, -1), (-1, 0), (0, 0)].map(|(dx, dz)| {

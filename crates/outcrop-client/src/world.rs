@@ -44,8 +44,6 @@ pub struct ClientWorld {
     answers: Vec<Answer>,
     failed: usize,
     openings: Openings,
-    /// Counts the changes of blocks and light.
-    version: u64,
     meshed: u64,
 }
 
@@ -118,7 +116,6 @@ impl ClientWorld {
             answers: Vec::new(),
             failed: 0,
             openings: Openings::default(),
-            version: 0,
             meshed: 0,
         }
     }
@@ -218,7 +215,7 @@ impl ClientWorld {
         // what comes in from above, or the open sea would be black.
         let kind = blocks.props(surface.state).block;
         let mut openings = std::mem::take(&mut self.openings);
-        let opening = openings.around(blocks, self, self.version, kind, (corner, part.to_array()));
+        let opening = openings.around(blocks, self, kind, (corner, part.to_array()));
         self.openings = openings;
         // The surface over the eye, or under a roof that of the nearest place without one.
         let (mut height, mut lift) = (surface.height, 0.0);
@@ -242,8 +239,8 @@ impl ClientWorld {
 
     /// Takes in a column, also in place of an older one.
     pub fn load(&mut self, column: Arc<Column>) {
-        self.version += 1;
         let pos = column.pos;
+        self.changed(pos.section(0), pos.section(SECTIONS_PER_COLUMN - 1));
         let sections = |pos: ColumnPos| (0..SECTIONS_PER_COLUMN).map(move |i| pos.section(i));
         if let Some(slot) = self.columns.get_mut(&pos) {
             slot.column = column;
@@ -284,7 +281,7 @@ impl ClientWorld {
         let Some(slot) = self.columns.remove(&pos) else {
             return;
         };
-        self.version += 1;
+        self.changed(pos.section(0), pos.section(SECTIONS_PER_COLUMN - 1));
         for (i, section) in slot.sections.into_iter().enumerate() {
             if let MeshState::Meshing { job, .. } = section.mesh {
                 self.mesher.cancel(job);
@@ -316,7 +313,7 @@ impl ClientWorld {
             }
         }
         if touched != 0 {
-            self.version += 1;
+            self.changed(section, section);
             self.touch(section, touched);
         }
     }
@@ -344,7 +341,7 @@ impl ClientWorld {
             Arc::make_mut(&mut column.light[i]).set(pos.local(), light);
         }
         let touched = seen_from(&self.content.blocks, pos.local(), [old, state]);
-        self.version += 1;
+        self.openings.changed(pos, pos);
         self.touch(section, touched);
         if edited {
             for near in around(section, touched) {
@@ -365,10 +362,19 @@ impl ClientWorld {
         let slot = self.columns.get_mut(&section.column());
         if let (Some(slot), Some(i)) = (slot, section.index_in_column()) {
             Arc::make_mut(&mut slot.column).light[i] = light;
-            self.version += 1;
+            self.changed(section, section);
             // Faces take their light from the voxels in front of them, also across borders.
             self.touch(section, (1 << 27) - 1);
         }
+    }
+
+    /// Blocks or light are not what they were between two sections, both included.
+    fn changed(&mut self, low: SectionPos, high: SectionPos) {
+        let last = |pos: SectionPos| {
+            let (low, most) = (pos.origin(), SECTION_SIZE as i32 - 1);
+            BlockPos::new(low.x + most, low.y + most, low.z + most)
+        };
+        self.openings.changed(low.origin(), last(high));
     }
 
     /// Marks those of the sections around `middle` whose bit is set.

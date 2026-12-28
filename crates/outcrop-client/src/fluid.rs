@@ -61,11 +61,12 @@ impl Opening {
     }
 }
 
-/// Finds the [`Opening`]. Remembers it for as long as the eye stays between the same blocks.
+/// Finds the [`Opening`]. Remembers it for as long as the eye stays between the same blocks and
+/// nothing changes there.
 #[derive(Debug, Default)]
 pub(crate) struct Openings {
-    /// For which blocks and which version of the world the ways are.
-    of: Option<(BlockPos, BlockId, u64)>,
+    /// For which blocks the ways are.
+    of: Option<(BlockPos, BlockId)>,
     ways: [Option<Way>; 8],
     known: Vec<u8>,
     /// A bit for each of the 8 blocks that the search has come from.
@@ -75,19 +76,35 @@ pub(crate) struct Openings {
 }
 
 impl Openings {
+    /// The world is no longer what it was between two places, both included. Has to be called for
+    /// every change of blocks and light.
+    pub fn changed(&mut self, low: BlockPos, high: BlockPos) {
+        let is_seen = self.of.is_some_and(|(corner, _)| {
+            let beside = |at: i32, low: i32, high: i32| {
+                low <= at + REACH as i32 + 1 && high >= at - REACH as i32
+            };
+            beside(corner.x, low.x, high.x)
+                && beside(corner.z, low.z, high.z)
+                // Up to the block over the highest fluid.
+                && beside(corner.y, low.y - HIGHEST - 1, high.y)
+        });
+        if is_seen {
+            self.of = None;
+        }
+    }
+
     /// For an eye that is `part` of the way from the middle of the block at `corner` to that of the
-    /// one after it on each axis. `version` has to change with the world. `None` if none of these
+    /// one after it on each axis. `None` if none of these
     /// blocks is of the fluid `kind`.
     pub fn around(
         &mut self,
         registry: &BlockRegistry,
         world: &impl Blocks,
-        version: u64,
         kind: BlockId,
         (corner, part): (BlockPos, [f64; 3]),
     ) -> Option<Opening> {
-        if self.of != Some((corner, kind, version)) {
-            self.of = Some((corner, kind, version));
+        if self.of != Some((corner, kind)) {
+            self.of = Some((corner, kind));
             self.known.clear();
             self.known.resize(SIZE.pow(3), UNKNOWN);
             self.seen.clear();
@@ -238,16 +255,39 @@ impl<W: Blocks> Search<'_, W> {
             known[index(at)] = OTHER;
             return OTHER;
         }
-        let top = self.top(pos);
+        // What is over it is over all of the fluid below, so each column is gone up only once.
+        let mut top = pos;
+        let mut from_above = None;
+        for up in 1..=HIGHEST {
+            let next = BlockPos::new(pos.x, pos.y + up, pos.z);
+            let level = at[1] + up as usize;
+            let seen = if level < SIZE {
+                known[index([at[0], level, at[2]])]
+            } else {
+                UNKNOWN
+            };
+            if seen >= CLOSED {
+                from_above = Some(seen);
+                break;
+            }
+            if seen == OTHER || !self.is_fluid(next) {
+                break;
+            }
+            top = next;
+        }
         let over = BlockPos::new(top.x, top.y + 1, top.z);
         // By the same rule as `FluidSurface::open`, or the surface would jump where they differ.
-        let is_closed = (self.world.block(over))
-            .is_some_and(|state| self.registry.props(state).shape != Shape::None);
-        let what = if is_closed {
-            CLOSED
-        } else {
-            OPEN + self.world.sky_light(over).min(15)
-        };
+        let what = from_above.unwrap_or_else(|| {
+            let is_closed = self.world.block(over).is_some_and(|state| {
+                let props = self.registry.props(state);
+                props.shape != Shape::None && props.block != self.kind
+            });
+            if is_closed {
+                CLOSED
+            } else {
+                OPEN + self.world.sky_light(over).min(15)
+            }
+        });
         for up in 0..=(top.y - pos.y) as usize {
             if at[1] + up < SIZE {
                 known[index([at[0], at[1] + up, at[2]])] = what;

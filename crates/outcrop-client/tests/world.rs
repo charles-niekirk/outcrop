@@ -347,6 +347,123 @@ fn a_roof_over_the_eye_is_not_the_surface() {
     }
 }
 
+/// What is remembered of the water around the eye is as good as a fresh look, whatever changes and
+/// wherever: near and far, at the edges of what is looked at, and in the roof high above.
+#[test]
+fn what_is_known_of_the_water_around_the_eye_is_never_old() {
+    let content = &*CONTENT;
+    let [water, stone, glass] =
+        ["water", "stone", "glass"].map(|name| content.blocks.state(name).unwrap());
+    let columns: Vec<_> = square(1)
+        .map(|pos| {
+            let mut column = Column::empty(pos);
+            let origin = pos.section(0).origin();
+            for (x, y, z) in (0..32 * 32 * 72).map(|i| (i % 32, i / 1024, i / 32 % 32)) {
+                let state = if y > 70 { stone } else { water };
+                column.set(BlockPos::new(origin.x + x, y, origin.z + z), state);
+            }
+            Arc::new(column)
+        })
+        .collect();
+    let world_of = |columns: &mut dyn Iterator<Item = Arc<Column>>| {
+        let mut world = ClientWorld::new(Arc::clone(content), Arc::clone(&JOBS));
+        columns.for_each(|column| world.load(column));
+        world
+    };
+    // Changes are told by section. Of the ones to the east and north, only the last blocks that
+    // make a difference are within reach.
+    let camera = camera(DVec3::new(26.2, 14.2, 6.4));
+    let middle = BlockPos::containing(camera.position - 0.5);
+    let middle = [middle.x, middle.y, middle.z];
+    let mut random = 7_u32;
+    let mut next = |below: i32| {
+        random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (random >> 8) as i32 % below
+    };
+    let mut views = Vec::new();
+    // Many times from the start, as after some holes more of them change little.
+    for round in 0..40 {
+        let mut world = world_of(&mut columns.iter().cloned());
+        world.fluid_around(&camera);
+        for step in 0..16 {
+            // Close by, or at one of the edges, or in the roof.
+            let mut at = middle.map(|c| c - 8 + next(18));
+            let is_first = step == 0;
+            match if is_first { 0 } else { next(4) } {
+                0 => {
+                    // Straight ahead, as far as makes a difference.
+                    let axis = round % 3;
+                    at = middle;
+                    at[axis] += [-6, 7, -7, 8][round / 3 % 4];
+                }
+                1 => at[1] = 71,
+                _ => {}
+            }
+            // The eye stays in water.
+            if (0..3).all(|i| (0..2).contains(&(at[i] - middle[i]))) {
+                continue;
+            }
+            let pos = BlockPos::new(at[0], at[1], at[2]);
+            let state =
+                [BlockState::AIR, stone, glass, water][if is_first { 0 } else { next(4) as usize }];
+            if !is_first && next(4) == 0 {
+                let light = Light::new(next(16) as u8, 0);
+                world.set_light(pos.section(), Arc::new(LightSection::uniform(light)));
+            } else {
+                world.set_blocks(pos.section(), &[(pos.local(), state)]);
+            }
+            let mut now = square(1).map(|pos| Arc::clone(world.column(pos).unwrap()));
+            let mut fresh = world_of(&mut now);
+            let view = world.fluid_around(&camera);
+            assert!(view.is_some());
+            assert_eq!(
+                view,
+                fresh.fluid_around(&camera),
+                "round {round}, step {step}, {pos:?}"
+            );
+            views.extend(view);
+        }
+    }
+    views.dedup();
+    assert!(views.len() > 100, "only {} different views", views.len());
+}
+
+/// Further down than anybody looks for the surface, the sea is still open.
+#[test]
+fn the_deep_sea_has_no_roof() {
+    let content = &*CONTENT;
+    let water = content.blocks.state("water").unwrap();
+    let mut world = ClientWorld::new(Arc::clone(content), Arc::clone(&JOBS));
+    let mut column = Column::empty(ColumnPos::new(0, 0));
+    for (x, y, z) in (0..32 * 32 * 120).map(|i| (i % 32, i / 1024, i / 32 % 32)) {
+        column.set(BlockPos::new(x, y, z), water);
+    }
+    // Dark below 64, as light in water ends. What is left comes from the surface.
+    for (i, section) in column.light.iter_mut().enumerate() {
+        let is_deep = ColumnPos::new(0, 0).section(i).y < 2;
+        let light = if is_deep {
+            Light::DARK
+        } else {
+            Light::FULL_SKY
+        };
+        *section = Arc::new(LightSection::uniform(light));
+    }
+    world.load(Arc::new(column));
+    let mut before = f64::INFINITY;
+    for down in (1..1100).map(|i| f64::from(i) * 0.1) {
+        let eye = DVec3::new(16.3, 119.0 - down, 16.6);
+        let view = world.fluid_around(&camera(eye)).expect("in the sea");
+        assert!(view.surface - eye.y > down.min(60.0), "{down}: {view:?}");
+        // It gets darker with the depth, but not dark.
+        let light = f64::from(view.sky);
+        assert!(
+            light <= before + 0.01 && light > 0.2,
+            "{down}: {light} after {before}"
+        );
+        before = light;
+    }
+}
+
 /// The surface of the sea lies in the lowest layer of a section, and its colour comes from how deep
 /// it is, which the sections below decide. No light changes here that would hide a mistake.
 #[test]
