@@ -30,6 +30,11 @@ const SIGNS: &[(char, &str)] = &[
     ('s', "sand"),
     ('g', "gravel"),
     ('i', "torch"),
+    ('_', "cobble_slab[half=bottom]"),
+    ('^', "cobble_slab[half=top]"),
+    ('/', "cobble_stairs[facing=east,half=bottom]"),
+    ('v', "cobble_stairs[facing=east,half=top]"),
+    ('w', "grass_tuft"),
     ('~', "water[level=0]"),
     ('1', "water[level=1]"),
     ('2', "water[level=2]"),
@@ -157,7 +162,7 @@ impl Stage {
                         Arc::make_mut(column).light[index] = light;
                     }
                     ServerMsg::EditResult { accepted, .. } => assert!(accepted),
-                    ServerMsg::FallingBlocks(falling) => self.falling = falling,
+                    ServerMsg::FallingBlocks(falling) => self.falling = falling.to_vec(),
                     _ => {}
                 }
             }
@@ -350,6 +355,71 @@ fn sand_breaks_on_a_torch_and_stays_on_a_ledge() {
         stage.dig(Stage::at(3, 3));
         stage.run(60);
         stage.shows("#...# #...# #...# #s#i# #####");
+        stage.check_client();
+    }
+}
+
+/// Whatever is lower than a block holds it up as well, and it stands in the block above.
+#[test]
+fn sand_lands_on_slabs_and_stairs() {
+    for transport in BOTH {
+        let mut stage = Stage::new(
+            transport,
+            &["
+            #s#s#s#s#
+            #s#s#s#s#
+            #c#c#c#c#
+            #.#.#.#.#
+            #.#.#.#.#
+            #.#.#.#.#
+            #_#^#/#v#
+            #########"],
+        );
+        for x in [1, 3, 5, 7] {
+            stage.dig(Stage::at(x, 5));
+            stage.run(1);
+        }
+        stage.run(60);
+        stage.shows(
+            "
+            #.#.#.#.#
+            #.#.#.#.#
+            #.#.#.#.#
+            #.#.#.#.#
+            #s#s#s#s#
+            #s#s#s#s#
+            #_#^#/#v#
+            #########",
+        );
+        assert_eq!(stage.falling, []);
+        stage.check_client();
+    }
+}
+
+/// Grass gives way to what flows and falls. A torch does not.
+#[test]
+fn plants_are_washed_away_and_buried() {
+    for transport in BOTH {
+        let mut stage = Stage::new(
+            transport,
+            &["
+            #..........s#
+            #..........c#
+            #...w.w.i.w.#
+            #############"],
+        );
+        stage.put(Stage::at(1, 1), '~');
+        stage.run(1 + 5 * 2);
+        stage.shows("#..........s# #..........c# #~12w.w.i.w.# #############");
+        stage.run(5);
+        stage.shows("#..........s# #..........c# #~123.w.i.w.# #############");
+        stage.rest();
+        stage.shows("#..........s# #..........c# #~123456i.w.# #############");
+        stage.put(Stage::at(11, 1), 'w');
+        stage.run(1);
+        stage.dig(Stage::at(11, 2));
+        stage.run(40);
+        stage.shows("#...........# #...........# #~123456i.ws# #############");
         stage.check_client();
     }
 }

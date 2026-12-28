@@ -12,7 +12,7 @@ use std::sync::Arc;
 use glam::DVec3;
 use outcrop_protocol::{PlayerData, WorldMeta};
 use outcrop_types::{
-    BiomeId, BlockPos, BlockState, COLUMN_AREA, ColumnPos, Error, GameMode, MIN_Y, Result,
+    BiomeId, BlockPos, BlockState, COLUMN_AREA, ColumnPos, Error, GameMode, MAX_Y, MIN_Y, Result,
     SECTION_VOLUME, SECTIONS_PER_COLUMN, WorldTime, column_index,
 };
 use outcrop_world::{Column, ColumnStage, Pending, PendingFall, PendingTick, Section};
@@ -400,8 +400,11 @@ fn pending_from_disk(column: ColumnPos, pending: PendingV1, names: &Names) -> Re
     let place = |place| place_from_disk(column, place);
     let fall = |fall: FallingV1| {
         let position = DVec3::from_array(fall.position);
+        // Physics may leave a body a hair below the floor of the world, and landing forgives this.
+        let heights = f64::from(MIN_Y) - 0.25..f64::from(MAX_Y);
         let is_somewhere = position.is_finite()
             && fall.speed.is_finite()
+            && heights.contains(&position.y)
             && BlockPos::containing(position).column() == column;
         if !is_somewhere {
             return Err(corrupt("a block falls outside of its column"));
@@ -410,7 +413,8 @@ fn pending_from_disk(column: ColumnPos, pending: PendingV1, names: &Names) -> Re
         Ok(PendingFall {
             state: state.ok_or_else(|| corrupt("a falling block has no name"))?,
             position,
-            speed: fall.speed,
+            // Nothing that falls rises.
+            speed: fall.speed.min(0.0),
         })
     };
     let tick = |(at, delay, priority)| {

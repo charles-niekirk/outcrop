@@ -110,7 +110,8 @@ pub enum ServerMsg {
     TimeSet(WorldTime),
     /// All blocks that are falling where the client can see them, in each tick in which there are
     /// any, and once with none after that. Takes the place of the last message of this kind.
-    FallingBlocks(Vec<FallingBlock>),
+    /// Shared, so that the server can use the list again once the client is done with it.
+    FallingBlocks(Arc<Vec<FallingBlock>>),
 }
 
 /// A block on its way down.

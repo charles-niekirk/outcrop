@@ -307,11 +307,11 @@ fn a_position_that_is_no_number_ends_the_connection() {
     };
     let falling = |position, moved| {
         let state = BlockState::AIR;
-        ServerMsg::FallingBlocks(vec![FallingBlock {
+        ServerMsg::FallingBlocks(Arc::new(vec![FallingBlock {
             state,
             position,
             moved,
-        }])
+        }]))
     };
     let mut askew = welcome(DVec3::ZERO);
     if let ServerMsg::Welcome { yaw, .. } = &mut askew {

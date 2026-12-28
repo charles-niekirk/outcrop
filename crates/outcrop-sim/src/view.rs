@@ -1,7 +1,9 @@
 //! What each client sees: which columns it has, gets and gives up.
 
+use std::sync::Arc;
+
 use bevy_ecs::prelude::*;
-use outcrop_protocol::{ClientMsg, ServerMsg};
+use outcrop_protocol::{ClientMsg, FallingBlock, ServerMsg};
 use outcrop_types::{BlockPos, ColumnPos, SectionPos};
 use outcrop_world::ColumnStage;
 use rustc_hash::FxHashSet;
@@ -48,6 +50,8 @@ pub(crate) struct View {
     pub outdated: FxHashSet<ColumnPos>,
     /// Whether the client was last told of blocks that fall. Kept by [`crate::blocks::send`].
     pub sees_falling: bool,
+    /// The last two lists of what falls. The client has the newer one until it gets the next.
+    pub falling: [Option<Arc<Vec<FallingBlock>>>; 2],
 }
 
 impl View {
@@ -61,6 +65,7 @@ impl View {
             stale_light: Vec::new(),
             outdated: FxHashSet::default(),
             sees_falling: false,
+            falling: [None, None],
         }
     }
 

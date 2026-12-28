@@ -143,6 +143,24 @@ fn ways_down(fluid: &Fluid, world: &Surroundings, pos: BlockPos) -> u8 {
     ALL_SIDES
 }
 
+/// Lets a fluid that flows on the four sides of the block below `pos` hear that `pos` has changed:
+/// how near the block below is to its source goes by whether there is more of it above, see
+/// [`distance`]. Sources need not hear of it, as nothing around them changes what they are. So the
+/// lakes that came with the terrain still lie still.
+pub(super) fn tell_beside_below(world: &mut Surroundings, pos: BlockPos) {
+    let below = pos.step(Direction::Down);
+    for side in SIDES {
+        let beside = below.step(side);
+        let flows = world.get(beside).is_some_and(|state| {
+            let props = world.blocks.props(state);
+            props.shape == Shape::Fluid && props.level != SOURCE
+        });
+        if flows {
+            world.tell(beside);
+        }
+    }
+}
+
 /// Whether the fluid touches the one that turns it to stone.
 fn hardens(fluid: &Fluid, world: &Surroundings, pos: BlockPos) -> bool {
     fluid.hardens.is_some_and(|hardens| {
@@ -200,4 +218,23 @@ impl Behaviour for Fluid {
             }
         }
     }
+}
+
+/// The place, the level there and the one that it should have, if the rules say otherwise. A fluid
+/// that should have turned to stone, or be gone, should have none.
+#[cfg(test)]
+pub(super) fn wrong(world: &Surroundings, pos: BlockPos) -> Option<(BlockPos, u8, Option<u8>)> {
+    let state = world.get(pos)?;
+    let Some(outcrop_content::Behaviour::Fluid(fluid)) = world.blocks.behaviour(state) else {
+        return None;
+    };
+    let level = world.blocks.props(state).level;
+    let should = if hardens(fluid, world, pos) {
+        None
+    } else if level == SOURCE {
+        Some(SOURCE)
+    } else {
+        fed_level(fluid, world, pos)
+    };
+    (should != Some(level)).then_some((pos, level, should))
 }

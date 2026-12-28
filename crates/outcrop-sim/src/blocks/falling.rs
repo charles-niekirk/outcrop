@@ -4,6 +4,8 @@
 //! body, until it lands and is a block again. It falls straight down, so it stays in its column,
 //! and is put away and saved with that.
 
+use std::sync::Arc;
+
 use bevy_ecs::prelude::*;
 use glam::DVec3;
 use outcrop_physics::{Body, BodyState, MoveIntent, Voxels, step};
@@ -108,10 +110,12 @@ pub(super) fn fall(
     bodies: &mut Query<(Entity, &mut Falling)>,
 ) -> usize {
     world.chunks.updates.falling.clear();
-    let mut order: Vec<_> = bodies
-        .iter()
-        .map(|(entity, falling)| (falling.body.position, entity))
-        .collect();
+    let mut order = std::mem::take(&mut world.chunks.updates.order);
+    order.extend(
+        bodies
+            .iter()
+            .map(|(entity, falling)| (falling.body.position, entity)),
+    );
     // Two blocks fall in one place only if they are at different heights: the second one starts
     // where the first one did, a while later.
     order.sort_unstable_by(|(a, _), (b, _)| {
@@ -119,7 +123,7 @@ pub(super) fn fall(
             .then(a.z.total_cmp(&b.z))
             .then(a.x.total_cmp(&b.x))
     });
-    for (_, entity) in order {
+    for (_, entity) in order.drain(..) {
         let Ok((_, mut falling)) = bodies.get_mut(entity) else {
             continue;
         };
@@ -148,6 +152,7 @@ pub(super) fn fall(
             });
         }
     }
+    world.chunks.updates.order = order;
     world.chunks.updates.falling.len()
 }
 
@@ -176,18 +181,31 @@ pub(crate) fn send(bodies: Query<&Falling>, mut players: Query<(&mut Client, &mu
         if (bodies.is_empty() && !view.sees_falling) || client.unread() >= UNREAD {
             continue;
         }
-        let seen: Vec<_> = (bodies.iter())
-            .filter(|falling| view.has(BlockPos::containing(falling.body.position).column()))
-            .map(|falling| FallingBlock {
-                state: falling.state,
-                position: falling.body.position,
-                moved: (falling.body.position - falling.from).as_vec3(),
-            })
-            .collect();
+        // The older of the two lists, unless the client still has that too.
+        view.falling.swap(0, 1);
+        let mut list = view.falling[0].take().unwrap_or_default();
+        if Arc::get_mut(&mut list).is_none() {
+            list = Arc::default();
+        }
+        let seen = Arc::make_mut(&mut list);
+        seen.clear();
+        seen.extend(
+            (bodies.iter())
+                .filter(|falling| view.has(BlockPos::containing(falling.body.position).column()))
+                .map(|falling| FallingBlock {
+                    state: falling.state,
+                    position: falling.body.position,
+                    moved: (falling.body.position - falling.from).as_vec3(),
+                }),
+        );
         // Once more when there are none left.
         let any = !seen.is_empty();
-        if (any || view.sees_falling) && client.send(ServerMsg::FallingBlocks(seen)).is_ok() {
-            view.sees_falling = any;
+        if any || view.sees_falling {
+            let msg = ServerMsg::FallingBlocks(Arc::clone(&list));
+            if client.send(msg).is_ok() {
+                view.sees_falling = any;
+            }
         }
+        view.falling[0] = Some(list);
     }
 }

@@ -376,7 +376,14 @@ fn damaged_values_are_refused_and_kept_aside() {
         [0, 0, 1, 0].into_iter().chain(numbers).collect::<Vec<_>>()
     };
     // The bytes above are right, so that the ones below fail for what is wrong with them.
-    for good in [vec![0; 3], fall([1.0, 2.0, 3.0], -1.0)] {
+    // A block may also be on its way through the highest and the lowest place there is.
+    let (top, bottom) = (f64::from(MAX_Y) - 1.0, f64::from(MIN_Y) - 1e-7);
+    for good in [
+        vec![0; 3],
+        fall([1.0, 2.0, 3.0], -1.0),
+        fall([1.0, top, 3.0], 0.0),
+        fall([1.0, bottom, 3.0], -60.0),
+    ] {
         tamper(dir.path(), COLUMNS, (0, 0), &pending(&good));
         assert!(open(dir.path()).load_column(pos).unwrap().is_some());
     }
@@ -392,8 +399,12 @@ fn damaged_values_are_refused_and_kept_aside() {
         // A list of changed places that claims to be endless, and one outside of the column.
         pending(&[0xFF; 9]),
         pending(&[1, 0x80, 0x80, 0x20, 0, 0]),
-        // Falling blocks outside of the column, nowhere, and infinitely fast.
+        // Falling blocks outside of the column, on each side, nowhere, and infinitely fast.
         pending(&fall([33.0, 2.0, 3.0], 0.0)),
+        pending(&fall([1.0, 1e12, 3.0], 0.0)),
+        pending(&fall([1.0, f64::from(MAX_Y), 3.0], 0.0)),
+        pending(&fall([1.0, f64::from(MIN_Y) - 1.0, 3.0], 0.0)),
+        pending(&fall([1.0, -f64::MAX, 3.0], 0.0)),
         pending(&fall([1.0, f64::NAN, 3.0], 0.0)),
         pending(&fall([1.0, 2.0, 3.0], f64::INFINITY)),
         // Without what is pending.

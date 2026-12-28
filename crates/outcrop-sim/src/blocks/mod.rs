@@ -43,9 +43,9 @@ const TOLD_PER_TICK: usize = 8192;
 /// and so are all blocks up to 32 away. Blocks act one after the other, and each sees what those
 /// before it have done.
 trait Behaviour {
-    /// This block or one of the 6 around it has changed. This may only ask to be
-    /// [woken](Surroundings::wake), as nothing limits how often it is called in a tick, and blocks
-    /// around `pos` may not be loaded.
+    /// This block or one of the 6 around it has changed, or, for a fluid that flows, one of the 4
+    /// above those beside it. This may only ask to be [woken](Surroundings::wake), as nothing
+    /// limits how often it is called in a tick, and blocks around `pos` may not be loaded.
     fn on_neighbour_changed(&self, _world: &mut Surroundings, _pos: BlockPos, _state: BlockState) {}
 
     /// The block asked to be woken. It may have come here only after another one asked.
@@ -189,6 +189,7 @@ pub(crate) fn update(
         for side in Direction::ALL {
             world.tell(pos.step(side));
         }
+        fluid::tell_beside_below(&mut world, pos);
     }
 
     let fallen = std::mem::take(&mut world.fallen);
@@ -197,3 +198,6 @@ pub(crate) fn update(
         world.chunks.updates.falling.push(fall);
     }
 }
+
+#[cfg(test)]
+mod tests;

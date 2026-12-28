@@ -11,6 +11,8 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 
+use bevy_ecs::entity::Entity;
+use glam::DVec3;
 use outcrop_types::{BlockPos, ColumnPos};
 use outcrop_world::{Pending, PendingFall, PendingTick};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -28,6 +30,8 @@ pub(crate) struct Updates {
     columns: FxHashMap<ColumnPos, Waiting>,
     /// The blocks that are falling, as they are after this tick.
     pub falling: Vec<PendingFall>,
+    /// The order in which these move, empty between ticks.
+    pub order: Vec<(DVec3, Entity)>,
 }
 
 #[derive(Default)]

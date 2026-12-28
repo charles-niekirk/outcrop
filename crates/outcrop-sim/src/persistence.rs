@@ -1007,6 +1007,16 @@ mod tests {
         player.read();
     }
 
+    /// Two blocks that begin to fall, and water that begins to flow.
+    fn begin(sim: &mut Sim) {
+        // High enough to be in the air for a second and a half.
+        let high = BlockPos::new(HERE.x, 90, HERE.z);
+        set_block(sim, high, state("sand"));
+        set_block(sim, high.step(Direction::Up), state("gravel"));
+        // On the border of two columns.
+        set_block(sim, BlockPos::new(31, 64, 9), state("water"));
+    }
+
     /// Lets sand fall and water flow, and calls `interrupt` in one tick after the other of that.
     /// Whenever it is, all has to go on as if nothing had happened.
     fn interrupted(
@@ -1018,12 +1028,7 @@ mod tests {
         let mut sim = sim(transport, open(dir));
         let mut player = Player::join(&mut sim);
         settle(&mut sim, &mut player);
-        // High enough to be in the air for a second and a half.
-        let high = BlockPos::new(HERE.x, 90, HERE.z);
-        set_block(&mut sim, high, state("sand"));
-        set_block(&mut sim, high.step(Direction::Up), state("gravel"));
-        // On the border of two columns.
-        set_block(&mut sim, BlockPos::new(31, 64, 9), state("water"));
+        begin(&mut sim);
         if let Some(ticks) = ticks {
             for _ in 0..ticks {
                 sim.tick();
@@ -1107,6 +1112,59 @@ mod tests {
             };
             let changed = interrupted(transport, dir.path(), Some(ticks), save);
             assert!(changed == expected, "after {ticks} ticks: {changed:?}");
+        }
+    }
+
+    /// Neither a periodic save that fails, nor a dropped column that cannot be written and comes
+    /// back, nor one that is written only when the server stops loses what is going on.
+    #[test]
+    fn what_blocks_were_about_to_do_survives_writes_that_fail() {
+        for transport in BOTH {
+            let dir = tempfile::tempdir().unwrap();
+            let expected = interrupted(transport, dir.path(), None, |sim, player| (sim, player));
+            for ticks in [1, 3, 12, 30, 33] {
+                for leaves in [false, true] {
+                    let dir = tempfile::tempdir().unwrap();
+                    let (store, faults) = faulty(dir.path());
+                    let mut sim = sim(transport, store);
+                    let mut player = Player::join(&mut sim);
+                    settle(&mut sim, &mut player);
+                    begin(&mut sim);
+                    for _ in 0..ticks {
+                        sim.tick();
+                    }
+                    faults.fail_writes(true);
+                    if leaves {
+                        player.move_to(DVec3::new(2000.0, 90.0, 0.0), 0.0);
+                        tick_until(&mut sim, &mut player, |sim, player| {
+                            !sim.is_busy() && player.block(HERE).is_none()
+                        });
+                        assert!(unsaved(&mut sim) > 0);
+                        player.move_to(DVec3::new(0.5, 70.0, 0.5), 0.0);
+                        settle(&mut sim, &mut player);
+                    } else {
+                        save_next_tick(&mut sim);
+                        sim.tick();
+                        let_work(&sim);
+                        sim.tick();
+                        assert!(unsaved(&mut sim) > 0);
+                    }
+                    // Nothing of it is on the disk so far.
+                    faults.fail_writes(false);
+                    drop(player);
+                    sim.stop().unwrap();
+
+                    let mut sim = self::sim(transport, open(dir.path()));
+                    let mut player = Player::join(&mut sim);
+                    rest(&mut sim, &mut player);
+                    let changed = changed_blocks(&player);
+                    assert!(
+                        changed == expected,
+                        "after {ticks} ticks, {leaves}: {changed:?}"
+                    );
+                    sim.stop().unwrap();
+                }
+            }
         }
     }
 
