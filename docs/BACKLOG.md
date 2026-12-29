@@ -77,8 +77,8 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - Caves rarely open on mountains: the thinning follows the density, which changes fast on rough ground, and the openings' noise is flat (`outcrop-worldgen/src/caves.rs`, PR-302).
 - Near coasts under very rough ground caves start deeper than they must, as the margin to water goes by `base - roughness` and not by where water is (`outcrop-worldgen/src/caves.rs`, PR-302).
 - `outcrop-worldgen`'s `map --slice` draws caves and ores in the same greys as other blocks, so cuts through the ground are hard to read (`examples/map.rs`, PR-302).
-- `block_edit_frames` counts until no section at all waits for upload, so a world that is still coming in adds frames although the edit's own meshes go first. With caves it reads 12 where the edits are there after 2 (`Game::has_shown_edits`, `app/outcrop/src/bench.rs`, PR-302).
-- Caves are about eight times the terrain quads to mesh, upload and keep: 1.2 GB of the 1.5 GB budget in the flythrough, before trees (`outcrop-render`, `outcrop-client`, PR-302).
+- `block_edit_frames` counts until no section at all waits for upload, so a world that is still coming in adds frames although the edit's own meshes go first. With caves it reads 5 or 6 where the edits are there after 2 (`Game::has_shown_edits`, `app/outcrop/src/bench.rs`, PR-302).
+- Caves are about seven times the terrain quads to mesh, upload and keep: 1.1 GB of the 1.5 GB budget in the flythrough before trees, and a frame p99 of 16 ms against 10.7 and a budget of 12.5 (`outcrop-render`, `outcrop-client`, PR-302).
 - Caves leave a few single blocks floating, mostly underground; one stands under open sky at (-167, 77, 67) in seed 1. `floating.rs` runs before the caves (`outcrop-worldgen/src/caves.rs`, PR-302).
 - Ore is often a fifth state of a section, which doubles the block data from 2 to 4 bits a block (`outcrop-world/src/section.rs`, PR-302).
 - The light of lava is 32 KB per section in the two lowest layers of the world (`outcrop-world`, PR-302).
