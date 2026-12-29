@@ -153,7 +153,11 @@ impl Area {
     }
 }
 
-/// Nothing that was taken out lies next to water, and no lava does, across column borders too.
+/// Blocks of ground that are left under water, at the least.
+const UNDER_WATER: i32 = 5;
+
+/// Nothing that was taken out lies next to water or within [`UNDER_WATER`] blocks below it, and no
+/// lava lies next to water, across column borders too.
 #[test]
 fn no_cave_and_no_lava_touches_water() {
     let content = content();
@@ -173,13 +177,24 @@ fn no_cave_and_no_lava_touches_water() {
         let side = area.edge * SECTION_SIZE;
         for z in 0..side {
             for x in 0..side {
-                let mut wet_above = false;
+                // The height of the lowest water above.
+                let mut water_at = None;
                 for y in (0..(SECTION_SIZE * SECTIONS_PER_COLUMN as i32)).rev() {
                     let at = |p| area.get(&area.with, p);
                     let with = at([x, y, z]).unwrap();
-                    wet_above |= with == water;
+                    if with == water {
+                        water_at = Some(y);
+                    }
                     let without = area.get(&area.without, [x, y, z]).unwrap();
-                    under_sea += u64::from(wet_above && carved(with, without));
+                    if let Some(water_at) = water_at
+                        && carved(with, without)
+                    {
+                        assert!(
+                            water_at - y > UNDER_WATER,
+                            "seed {seed}: thin floor, {x} {y} {z} from {first:?}"
+                        );
+                        under_sea += 1;
+                    }
                     lakes += u64::from(with == lava);
                     // Lava stands still where it was made: nothing open below it or beside it.
                     if with == lava {
@@ -239,23 +254,38 @@ fn some_caves_are_open_to_the_sky() {
     assert!((0.0005..0.05).contains(&share), "{share}");
 }
 
+/// Seeds where the best place by the surface alone is beside an opening or over a cave. Without
+/// the guard in `spawn_in` the player would start there.
+///
+/// Such seeds move when caves do: take the guard out, and see which starts are different.
+const GUARDED: [u64; 5] = [
+    74,   // an opening where the player would stand
+    959,  // the same
+    1200, // an opening beside the place only
+    707,  // a cave right below
+    156,  // a cave below, to one side only
+];
+
 /// The place to start is on whole ground, not in or over the opening of a cave.
 #[test]
 fn starts_away_from_openings() {
     let content = content();
-    for seed in 0..24 {
+    for seed in (0..24).chain(GUARDED) {
         let generator = TerrainGenerator::new(seed, Arc::clone(&content)).unwrap();
         let spawn = generator.spawn_point();
         let column = generator.generate(spawn.column());
         let plain = generator.surface_only(spawn.column());
-        assert_eq!(
-            column.height(spawn.x, spawn.z),
-            plain.height(spawn.x, spawn.z),
-            "seed {seed}: {spawn:?}"
-        );
-        for y in spawn.y - 6..spawn.y {
-            let block = column.get(BlockPos::new(spawn.x, y, spawn.z));
-            assert!(!block.is_air(), "seed {seed}: a cave under {spawn:?}");
+        for (dx, dz) in (-1..=1).flat_map(|z| (-1..=1).map(move |x| (x, z))) {
+            let (x, z) = (spawn.x + dx, spawn.z + dz);
+            assert_eq!(
+                column.height(x, z),
+                plain.height(x, z),
+                "seed {seed}: an opening by {spawn:?}"
+            );
+            for y in spawn.y - 6..spawn.y {
+                let block = column.get(BlockPos::new(x, y, z));
+                assert!(!block.is_air(), "seed {seed}: a cave under {spawn:?}");
+            }
         }
     }
 }

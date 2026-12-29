@@ -146,7 +146,7 @@ impl TerrainGenerator {
         (column, density)
     }
 
-    /// Takes out the caves and puts in the ores. Sections that neither reaches stay as they are,
+    /// Takes out the caves and puts in the ores. Sections that neither changes stay as they are,
     /// and so stay shared.
     fn dig(&self, column: &mut Column, density: &Density) {
         let pos = column.pos;
@@ -161,8 +161,11 @@ impl TerrainGenerator {
         let mut carved = Vec::new();
         for (i, section) in column.sections.iter_mut().enumerate() {
             carved.clear();
-            caves.carve(i, |y, index| carved.push((index, y)));
-            if carved.is_empty() && veins.is_empty(i) {
+            // Nothing is carved out of air.
+            if section.may_contain(|state| !state.is_air()) {
+                caves.carve(i, |y, index| carved.push((index, y)));
+            }
+            if carved.is_empty() && !veins.changes(i, section) {
                 continue;
             }
             section.copy_to(&mut blocks);
@@ -306,6 +309,25 @@ mod tests {
         let below = column.get(BlockPos::new(0, SEA_LEVEL, 0));
         assert!(!below.is_air() && !content.blocks.props(below).collision);
         assert_ne!(generator.spawn_point(), spawn);
+    }
+
+    #[test]
+    fn sections_of_air_stay_shared() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/base");
+        let content = Content::load(&[pack]).unwrap();
+        let generator = TerrainGenerator::new(1, Arc::clone(&content)).unwrap();
+        let empty = &generator.empty.sections;
+        let mut shared = 0;
+        for pos in (0..64).map(|i| ColumnPos::new(i % 8 * 5, i / 8 * 5)) {
+            let [column, plain] = [generator.generate(pos), generator.surface_only(pos)];
+            for ((column, plain), empty) in column.sections.iter().zip(&plain.sections).zip(empty) {
+                if Arc::ptr_eq(plain, empty) {
+                    assert!(Arc::ptr_eq(column, empty), "rebuilt for nothing in {pos:?}");
+                    shared += 1;
+                }
+            }
+        }
+        assert!(shared > 400, "{shared}");
     }
 
     #[test]

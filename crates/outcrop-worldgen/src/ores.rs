@@ -9,8 +9,10 @@ use std::sync::Arc;
 
 use outcrop_content::{Content, MAX_VEIN_SIZE, OreProps, VeinHeight};
 use outcrop_types::{
-    BlockState, ColumnPos, MAX_Y, MIN_Y, SECTION_SIZE, SECTION_VOLUME, SECTIONS_PER_COLUMN,
+    BlockState, ColumnPos, LocalPos, MAX_Y, MIN_Y, SECTION_SIZE, SECTION_VOLUME,
+    SECTIONS_PER_COLUMN,
 };
+use outcrop_world::Section;
 
 use crate::noise::Seeds;
 
@@ -88,8 +90,14 @@ impl Ores {
 }
 
 impl ColumnVeins<'_> {
-    pub fn is_empty(&self, section: usize) -> bool {
-        self.sections[section].is_empty()
+    /// Whether [`place`](Self::place) would change anything in this section: whether any block of
+    /// a vein hits its host rock there.
+    pub fn changes(&self, section: usize, of: &Section) -> bool {
+        self.sections[section].iter().any(|&(index, ore)| {
+            let at = LocalPos::from_index(usize::from(index));
+            let ore = self.content.ores.get(usize::from(ore));
+            ore.zip(at).is_some_and(|(ore, at)| of.get(at) == ore.host)
+        })
     }
 
     /// Puts the ore into the host rock of a section.

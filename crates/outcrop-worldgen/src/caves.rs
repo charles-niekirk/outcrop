@@ -29,9 +29,9 @@ const CAVERN_SQUASH: f64 = 1.7;
 /// Where the cavern noise is above this, far below the surface.
 const CAVERN_OVER: f32 = 0.55;
 /// Blocks between the bends of tunnels, and how much flatter.
-const TUNNEL_LENGTH: f64 = 76.0;
+const TUNNEL_LENGTH: f64 = 108.0;
 const TUNNEL_SQUASH: f64 = 1.6;
-/// Tunnels are where both noises are this near to zero, far below the surface: some 5 blocks wide.
+/// Tunnels are where both noises are this near to zero, far below the surface: some 7 blocks wide.
 const TUNNEL_RADIUS: f32 = 0.095;
 /// Blocks across the patches in which tunnels may reach the surface, and how high their noise has
 /// to be there.
@@ -337,7 +337,7 @@ mod tests {
         };
         // Carved blocks: in all, in the lakes, at the surface, and next to a column border.
         let mut seen = [0_usize; 4];
-        for (x, z) in [(-5, 4), (0, 0), (40, 40), (-29, -14), (70_000, -45_000)] {
+        for (x, z) in [(-5, 2), (0, 0), (40, 40), (-29, -14), (70_000, -45_000)] {
             for pos in
                 [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dz)| ColumnPos::new(x + dx, z + dz))
             {
