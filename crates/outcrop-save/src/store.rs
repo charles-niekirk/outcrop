@@ -409,6 +409,15 @@ pub(crate) fn builder() -> Builder {
 /// Makes an empty world beside `path` and then moves it there, so that a crash never leaves half
 /// a file that the next start would call damaged.
 fn create(path: &Path) -> Result<()> {
+    let make = |new: &Path| builder().create(new).map_err(|error| db_error(new, error));
+    create_with(path, make)?;
+    sync_folder(path);
+    Ok(())
+}
+
+/// [`create`] with the database that `make` gives, and without asking for the new name to be on
+/// the disk.
+pub(crate) fn create_with(path: &Path, make: impl FnOnce(&Path) -> Result<Database>) -> Result<()> {
     let new = path.with_extension("redb.new");
     match fs::remove_file(&new) {
         Err(source) if source.kind() != io::ErrorKind::NotFound => {
@@ -416,9 +425,7 @@ fn create(path: &Path) -> Result<()> {
         }
         _ => {}
     }
-    let db = builder()
-        .create(&new)
-        .map_err(|error| db_error(&new, error))?;
+    let db = make(&new)?;
     let error = |error: redb::Error| db_error(&new, error);
     let transaction = db.begin_write().map_err(|e| error(e.into()))?;
     {
@@ -446,9 +453,7 @@ fn create(path: &Path) -> Result<()> {
         .map_err(|e| error(e.into()))?;
     transaction.commit().map_err(|e| error(e.into()))?;
     drop(db);
-    fs::rename(&new, path).map_err(|source| io_error(path, source))?;
-    sync_folder(path);
-    Ok(())
+    fs::rename(&new, path).map_err(|source| io_error(path, source))
 }
 
 /// So that the new name is on the disk too. Windows gives no way to ask for that.
