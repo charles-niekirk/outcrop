@@ -65,12 +65,15 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - Changes that the server makes are silent, such as sand landing or water pouring, and so will other players be: they would need a message that says why a block changed (`outcrop-client/src/sound.rs`, PR-307).
 - Loops go on at their last level while the window is hidden or minimised, as no frames are drawn then, and sounds go on in a window without focus (`app/outcrop/src/window.rs`, PR-307).
 - PR-602: on Windows the audio thread has normal priority, as kira's `cpal-realtime` is off. Try it if sound crackles while the workers are busy (PR-307, not tried).
+- Wool sounds like grass and the storage blocks like stone: a cloth and a metal `material` would be their own (`assets/base/data/blocks/{wool,storage}.ron`, PR-304).
+- PR-405: the server takes any state of a block that some item places, so a client could place a furnace that is `lit` (`is_placeable` in `outcrop-sim/src/edit.rs`, PR-304).
 - Widgets make no sound. `Ui` knows when one is used or gets the focus, so it could collect that per frame for the sounds (`Fired` in `outcrop-ui/src/focus.rs`, PR-305).
 - PR-402: slots know a click and the other click. Dragging a stack over several, Shift and double clicks need events of their own (`UiEvent` in `outcrop-ui/src/input.rs`, PR-305).
 - The caret has no selection, and nothing copies or pastes by itself: the game can hand pasted text to `Ui::push_text` (PR-305).
 - Text runs from left to right in Latin-1 only. Other scripts need a larger font, and some of them shaping (`outcrop-ui/src/art.rs`, PR-305).
 - `Next` goes through a `list` of text or disabled lines 24 pixels at a time, so it takes about 1,000 presses to leave one of 1,000 lines (`go_on` in `outcrop-ui/src/focus.rs`, PR-305).
 - In lists inside lists, a line of text can rarely be passed over without having been in view (`Memory::go` in `outcrop-ui/src/focus.rs`, review of PR-305).
+- The save tests in `outcrop-sim/src/persistence.rs` give up after 30 s, and some take about that on the Windows runner: four of them failed there once while passing everywhere else (seen in PR-304, which leaves them alone).
 - Caves rarely open on mountains: the thinning follows the density, which changes fast on rough ground, and the openings' noise is flat (`outcrop-worldgen/src/caves.rs`, PR-302).
 - Near coasts under very rough ground caves start deeper than they must, as the margin to water goes by `base - roughness` and not by where water is (`outcrop-worldgen/src/caves.rs`, PR-302).
 - `outcrop-worldgen`'s `map --slice` draws caves and ores in the same greys as other blocks, so cuts through the ground are hard to read (`examples/map.rs`, PR-302).

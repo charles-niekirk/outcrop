@@ -96,7 +96,7 @@ fn vs_model(
         f32(field(levels, BLOCK_LIGHT_SHIFT, 4u)) / 15.0,
     );
     out.surface = vec2<u32>(
-        field(flags, 0u, TEXTURE_BITS),
+        layer_of(field(flags, 0u, TEXTURE_BITS)),
         field(flags, MODEL_TINT_SHIFT, TINT_BITS),
     );
     out.flags = flags;

@@ -105,6 +105,9 @@ pub enum Property {
     /// How stairs join others that meet them at a right angle. Follows from what is around them,
     /// see [`BlockRegistry::joined`].
     Corner,
+    /// Whether a block such as a furnace burns. What changes by it, its textures and the light it
+    /// gives, is written in the block's `lit`.
+    Lit,
 }
 
 impl Property {
@@ -117,6 +120,7 @@ impl Property {
             Self::Mount => "mount",
             Self::Level => "level",
             Self::Corner => "corner",
+            Self::Lit => "lit",
         }
     }
 
@@ -136,6 +140,7 @@ impl Property {
                 "inner_left",
                 "inner_right",
             ],
+            Self::Lit => &["false", "true"],
         }
     }
 
@@ -143,10 +148,12 @@ impl Property {
     const fn suits(self, shape: Shape) -> bool {
         match self {
             Self::Axis => true,
-            Self::Facing | Self::Corner => matches!(shape, Shape::Stairs),
+            Self::Facing => matches!(shape, Shape::Cube | Shape::Stairs),
+            Self::Corner => matches!(shape, Shape::Stairs),
             Self::Half => matches!(shape, Shape::Slab | Shape::Stairs),
             Self::Mount => matches!(shape, Shape::Torch),
             Self::Level => matches!(shape, Shape::Fluid),
+            Self::Lit => matches!(shape, Shape::Cube),
         }
     }
 
@@ -162,11 +169,20 @@ impl Property {
         };
         match self {
             Self::Axis => state.textures = turn(state.textures, value),
-            Self::Facing | Self::Mount => state.facing = side,
+            Self::Facing => {
+                state.facing = side;
+                // A cube turns its front there. The shape of stairs follows from `facing` alone.
+                if state.shape == Shape::Cube {
+                    state.textures = face_to(state.textures, side);
+                }
+            }
+            Self::Mount => state.facing = side,
             Self::Half => state.upper = value == "top",
             // Fits: there are few levels.
             Self::Level => state.level = index as u8,
             Self::Corner => state.corner = Corner::ALL[index],
+            // Applied before all others, see `BlockRegistry::build`.
+            Self::Lit => {}
         }
     }
 }
@@ -193,8 +209,8 @@ pub struct StateProps {
     /// How hard it is to break. Infinite for a block that cannot be broken.
     pub hardness: f32,
     pub material: Material,
-    /// The side towards which stairs rise, or on which a torch is fixed, down for the floor.
-    /// Means nothing for other shapes.
+    /// The side towards which stairs rise, that the front of a cube looks to, or on which a torch
+    /// is fixed, down for the floor. Means nothing for other shapes.
     pub facing: Direction,
     /// Whether a slab or stairs fill the upper half.
     pub upper: bool,
@@ -288,6 +304,16 @@ pub(crate) struct BlockDef {
     /// Stands in for blocks that a save names and no pack defines.
     placeholder: bool,
     behaviour: Option<BehaviourDef>,
+    /// What differs where `lit` is `true`.
+    lit: Option<LitDef>,
+}
+
+/// What the states of a block with [`Property::Lit`] differ in once they burn.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub(crate) struct LitDef {
+    textures: Option<Vec<String>>,
+    light_emission: Option<u8>,
 }
 
 /// A hardness, which is infinite only when the pack says `inf`.
@@ -326,6 +352,7 @@ impl Default for BlockDef {
             material: Material::default(),
             placeholder: false,
             behaviour: None,
+            lit: None,
         }
     }
 }
@@ -353,26 +380,43 @@ impl Definition for BlockDef {
         if let Some(behaviour) = &self.behaviour {
             behaviour.check(self.shape, &self.properties)?;
         }
+        let has_lit = self.properties.contains(&Property::Lit);
+        if has_lit != self.lit.is_some() {
+            return Err("the property `lit` and `lit: (...)` belong together".into());
+        }
+        if let Some(lit) = &self.lit {
+            if lit.light_emission.is_some_and(|light| light > MAX_LIGHT) {
+                return Err(format!("lit: light_emission is at most {MAX_LIGHT}"));
+            }
+            if let Some(textures) = &lit.textures {
+                check_textures(textures).map_err(|message| format!("lit: {message}"))?;
+            }
+        }
         let Some(textures) = &self.textures else {
             return Ok(());
         };
         if self.shape == Shape::None {
             return Err("textures: a block of shape `None` has none".into());
         }
-        if !matches!(textures.len(), 1 | 3 | 6) {
-            return Err(format!(
-                "textures: {} names given, expected 1 (all faces), 3 (top, bottom, side) \
-                 or 6 (down, up, north, south, west, east)",
-                textures.len()
-            ));
-        }
-        match textures.iter().find(|texture| !is_texture_name(texture)) {
-            Some(bad) => Err(format!(
-                "textures: `{bad}` is not a name like `block/stone` \
-                 (`a`-`z`, `0`-`9`, `_` and `/`)"
-            )),
-            None => Ok(()),
-        }
+        check_textures(textures)
+    }
+}
+
+/// Whether a list of texture names has a length that says which face each goes on, and names that
+/// stay within the pack.
+fn check_textures(textures: &[String]) -> Result<(), String> {
+    if !matches!(textures.len(), 1 | 3 | 6) {
+        return Err(format!(
+            "textures: {} names given, expected 1 (all faces), 3 (top, bottom, side) \
+             or 6 (down, up, north, south, west, east)",
+            textures.len()
+        ));
+    }
+    match textures.iter().find(|texture| !is_texture_name(texture)) {
+        Some(bad) => Err(format!(
+            "textures: `{bad}` is not a name like `block/stone` (`a`-`z`, `0`-`9`, `_` and `/`)"
+        )),
+        None => Ok(()),
     }
 }
 
@@ -384,24 +428,54 @@ impl BlockDef {
         }
         Some(match self.textures.as_deref() {
             None => std::array::from_fn(|_| format!("block/{name}")),
-            Some([all]) => std::array::from_fn(|_| all.clone()),
-            Some([top, bottom, side]) => std::array::from_fn(|face| {
-                match Direction::ALL[face] {
-                    Direction::Up => top,
-                    Direction::Down => bottom,
-                    _ => side,
-                }
-                .clone()
-            }),
-            // `check` lets no other length than six get here.
-            Some(six) => std::array::from_fn(|face| six[face].clone()),
+            Some(list) => by_face(list),
         })
+    }
+
+    /// Like [`Self::face_textures`] for the states that burn, if their textures differ.
+    fn lit_textures(&self) -> Option<[String; 6]> {
+        Some(by_face(self.lit.as_ref()?.textures.as_deref()?))
+    }
+}
+
+/// The texture of each face from a list that [`check_textures`] let through.
+fn by_face(list: &[String]) -> [String; 6] {
+    match list {
+        [all] => std::array::from_fn(|_| all.clone()),
+        [top, bottom, side] => std::array::from_fn(|face| {
+            match Direction::ALL[face] {
+                Direction::Up => top,
+                Direction::Down => bottom,
+                _ => side,
+            }
+            .clone()
+        }),
+        // `check_textures` lets no other length than six get here.
+        six => std::array::from_fn(|face| six[face].clone()),
     }
 }
 
 /// Names become paths under `textures/`, so nothing that could leave that folder is allowed.
 fn is_texture_name(name: &str) -> bool {
     name.len() <= MAX_TEXTURE_NAME_BYTES && name.split('/').all(crate::load::is_name)
+}
+
+/// Turns a cube about its upright axis, so that what faced north faces `front`. Top and bottom
+/// stay as they are.
+fn face_to(faces: [TextureId; 6], front: Direction) -> [TextureId; 6] {
+    // Clockwise, seen from above.
+    const ROUND: [Direction; 4] = [
+        Direction::North,
+        Direction::East,
+        Direction::South,
+        Direction::West,
+    ];
+    let turns = ROUND.iter().position(|&side| side == front).unwrap_or(0);
+    let mut turned = faces;
+    for (at, from) in ROUND.into_iter().enumerate() {
+        turned[ROUND[(at + turns) % 4].index()] = faces[from.index()];
+    }
+    turned
 }
 
 /// Turns a block standing along Y by a quarter turn, so that its top faces east for `x` and
@@ -472,11 +546,12 @@ impl BlockRegistry {
                 return Err(fail("is built in and cannot be defined".into()));
             }
             let faces = def.face_textures(&name);
-            names.extend(faces.iter().flatten().cloned());
+            let lit = def.lit_textures();
+            names.extend(faces.iter().chain(&lit).flatten().cloned());
             if names.len() > MAX_TEXTURES {
                 return Err(fail(format!("too many textures, at most {MAX_TEXTURES}")));
             }
-            defs.push((name, file, def, faces));
+            defs.push((name, file, def, faces, lit));
         }
         let textures: Vec<String> = names.into_iter().collect();
 
@@ -492,7 +567,7 @@ impl BlockRegistry {
             behaviours: vec![None],
         };
         let mut unresolved = Vec::new();
-        for (name, file, def, faces) in defs {
+        for (name, file, def, faces, lit_faces) in defs {
             let block = Block {
                 name: name.clone(),
                 first_state: 0,
@@ -503,16 +578,17 @@ impl BlockRegistry {
             if first + count > MAX_STATES {
                 return Err(entry_error(&file, &name, "too many block states"));
             }
-            let mut faces_by_id = [TextureId(0); 6];
-            if let Some(faces) = &faces {
-                for (id, face) in faces_by_id.iter_mut().zip(faces) {
+            let ids = |faces: &[String; 6]| {
+                faces.each_ref().map(|face| {
                     let index = textures
                         .binary_search(face)
                         .expect("every face name was collected");
                     // Fits: there are at most `MAX_TEXTURES`.
-                    *id = TextureId(index as u16);
-                }
-            }
+                    TextureId(index as u16)
+                })
+            };
+            let faces_by_id = faces.as_ref().map_or([TextureId(0); 6], ids);
+            let lit_by_id = lit_faces.as_ref().map(ids);
 
             // Both fit: there is at least one state per block, and the states were checked.
             let id = BlockId(registry.blocks.len() as u16);
@@ -552,9 +628,17 @@ impl BlockRegistry {
                 // Fits: the states were checked above.
                 registry.placeholder = BlockState(first as u16);
             }
+            let lit_emission = def.lit.as_ref().and_then(|lit| lit.light_emission);
             for offset in 0..count {
                 let mut state = props;
-                for (property, value) in block.properties.iter().zip(block.values(offset)) {
+                let values = block.values(offset);
+                let mut list = block.properties.iter().zip(&values);
+                // Before the others, which turn whatever textures the state has.
+                if list.any(|(&property, &value)| property == Property::Lit && value == 1) {
+                    state.textures = lit_by_id.unwrap_or(state.textures);
+                    state.light_emission = lit_emission.unwrap_or(state.light_emission);
+                }
+                for (&property, &value) in block.properties.iter().zip(&values) {
                     property.apply(value, &mut state);
                 }
                 registry.props.push(state);

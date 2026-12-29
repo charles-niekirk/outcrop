@@ -1,0 +1,57 @@
+// What is worked at, what holds things and what gives light.
+{
+    "torch": (
+        shape: Torch,
+        properties: [Mount],
+        render: Cutout,
+        light_emission: 14,
+        hardness: 0.0,
+        material: Wood,
+    ),
+    "emberstone": (light_emission: 15, hardness: 0.8, material: Glass),
+    "workbench": (
+        // top, bottom, side
+        textures: ["block/workbench_top", "block/planks", "block/workbench_side"],
+        hardness: 2.5,
+        material: Wood,
+    ),
+    "furnace": (
+        properties: [Facing, Lit],
+        // down, up, north (the front), south, west, east
+        textures: [
+            "block/furnace_top",
+            "block/furnace_top",
+            "block/furnace_front",
+            "block/furnace_side",
+            "block/furnace_side",
+            "block/furnace_side",
+        ],
+        lit: (
+            textures: [
+                "block/furnace_top",
+                "block/furnace_top",
+                "block/furnace_front_lit",
+                "block/furnace_side",
+                "block/furnace_side",
+                "block/furnace_side",
+            ],
+            light_emission: 13,
+        ),
+        hardness: 4.5,
+        material: Stone,
+    ),
+    "chest": (
+        properties: [Facing],
+        // down, up, north (the front), south, west, east
+        textures: [
+            "block/chest_top",
+            "block/chest_top",
+            "block/chest_front",
+            "block/chest_side",
+            "block/chest_side",
+            "block/chest_side",
+        ],
+        hardness: 2.5,
+        material: Wood,
+    ),
+}

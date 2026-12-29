@@ -1,0 +1,8 @@
+// A stock of what was dug up, in one block.
+{
+    "coal_block": (hardness: 5.0, material: Stone),
+    "iron_block": (hardness: 8.0, material: Stone),
+    "copper_block": (hardness: 6.0, material: Stone),
+    "gold_block": (hardness: 6.0, material: Stone),
+    "starstone_block": (hardness: 10.0, material: Stone),
+}

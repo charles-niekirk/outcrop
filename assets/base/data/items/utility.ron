@@ -1,0 +1,6 @@
+{
+    "emberstone": (places: "emberstone"),
+    "workbench": (places: "workbench"),
+    "furnace": (places: "furnace"),
+    "chest": (places: "chest"),
+}
