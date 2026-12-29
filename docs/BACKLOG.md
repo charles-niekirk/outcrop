@@ -73,3 +73,4 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - Text runs from left to right in Latin-1 only. Other scripts need a larger font, and some of them shaping (`outcrop-ui/src/art.rs`, PR-305).
 - `Next` goes through a `list` of text or disabled lines 24 pixels at a time, so it takes about 1,000 presses to leave one of 1,000 lines (`go_on` in `outcrop-ui/src/focus.rs`, PR-305).
 - In lists inside lists, a line of text can rarely be passed over without having been in view (`Memory::go` in `outcrop-ui/src/focus.rs`, review of PR-305).
+- The save tests in `outcrop-sim/src/persistence.rs` give up after 30 s, and some take about that on the Windows runner: four of them failed there once while passing everywhere else (seen in PR-304, which leaves them alone).
