@@ -46,10 +46,10 @@ the saved ones. A system malware scan took one of the 14 cores before and probab
 | `phase-2-second` | 34.2 ms | 2.3 ms | 6 | 4.3 ms | 10.6 ms |
 
 The 34 ms were one frame 0.12 s into the flight, with 1.3 ms of CPU time. As in Phase 1, the long
-frames wait inside `render`, off the CPU, for a reason not yet known (PR-601). Since Phase 1 the
-frame p50 grew from 3.7 to 4.4 ms, and memory from 0.51 to 0.66 GB. A tick in which nothing happens
-takes 24 µs instead of 0.3, which is the random ticks. The flood of PR-206
-(`cargo bench -p outcrop-sim --bench tick -- flood`) has a p99 of 2.4 ms.
+frames wait inside `render`, off the CPU; most of that has gone since, see
+[below](#what-the-times-depend-on). Since Phase 1 the frame p50 grew from 3.7 to 4.4 ms, and
+memory from 0.51 to 0.66 GB. A tick in which nothing happens takes 24 µs instead of 0.3, which is
+the random ticks. The flood of PR-206 (`cargo bench -p outcrop-sim --bench tick -- flood`) has a p99 of 2.4 ms.
 
 ## Commands
 
@@ -105,14 +105,39 @@ to 0.82.
 the threads that draw spinning instead, the same build had a main-thread p50 of 0.10 ms instead
 of 0.80, and a frame p50 of 1.8 ms instead of 3.7. The budgets are judged with sleeping.
 
-**The long frames.** In the frames over 3 ms the main thread was off the CPU for most of the
-time, inside `render`: no frame had more than 1.8 ms of CPU time, against 4 to 8 ms of wall time
-in the longest. The cause is unknown. They disappear when spinning (longest 0.5 to 0.9 ms), which
-shows a link and not a cause.
+**The long frames** came from the workers. With one per core less two, all as important to macOS
+as the main thread, a burst of jobs held the cores while a frame waited for the driver or for the
+GPU's answer. Since all workers but the first run a little behind (`outcrop-jobs/src/priority.rs`),
+that has all but gone. On the M4 Pro, two flights for the first and last line and three for the
+others; "waits" are frames of 4,800 with more than 3 ms that neither the main thread nor the GPU
+accounts for:
+
+| | Frame p50 | p95 | p99 | GPU p50 | Waits | Main thread over 3 ms, and longest |
+| --- | --- | --- | --- | --- | --- | --- |
+| `main` before | 4.17, 4.19 ms | 7.1, 7.5 ms | 10.7, 10.9 ms | 2.46 ms | 252, 270 | 1 and 7 frames, 6.5 and 7.3 ms |
+| `main` after | 4.14 to 4.18 ms | 5.7 ms | 6.4 to 6.6 ms | 2.46 ms | 0, 1, not counted | 0 to 1 frames, 2.6 to 6.1 ms |
+| with the caves of PR-302 before | 6.22 to 6.48 ms | 8.6 to 9.1 ms | 15.4 to 15.5 ms | 4.16 to 4.41 ms | 176 to 206 | 4 to 9 frames, 3.7 to 9.1 ms |
+| with the caves of PR-302 after | 6.63, 6.64 ms | 8.3, 8.4 ms | 9.0 ms | 4.63, 4.67 ms | 1, 2 | 3 and 8 frames, 3.3 and 3.5 ms |
+
+What exactly the frame waited for was not traced. Spinning instead of sleeping between frames also
+made the long frames go away, when that was tried. The one long frame that is left in two of the
+three flights of `main` waits off the CPU inside `render` as before; with caves most of what is
+left is CPU time.
+
+**The GPU's clock.** With caves the GPU p50 is 0.2 to 0.5 ms higher since, and that is its clock
+and not more work. macOS chooses the clock by itself: in the flights with the long waits the GPU
+was at its lowest step, 338 MHz, for 76 to 78 % of its busy time, and without them for 85 to 91 %.
+Clock times busy time stayed the same within 5 %. On `main` it is at the lowest step all the time,
+before and after.
+
+**A busy machine.** With 14 other threads that never rest, one per core, an edit is still there
+after 2 frames at most and a new world after 0.90 to 0.97 s, as before. For the edits that takes
+the first worker, which is not behind: without it 1 edit in 10 took at least 4 or 5 frames and the
+slowest 12. The frames themselves suffer from such a load either way (p99 20 ms).
 
 **Runs differ.** In eight runs of one build on an idle M4 Pro the frame p50 was either 3.74 to
 3.79 ms or 4.01 to 4.11 ms, with the GPU p50 at about 2.1 or 2.35 ms: probably two GPU clocks,
-which was not measured. Do not read a change under 10 % in one run as real; compare several.
+which was not measured then. Do not read a change under 10 % in one run as real; compare several.
 Counts do not have this problem.
 
 ## CI

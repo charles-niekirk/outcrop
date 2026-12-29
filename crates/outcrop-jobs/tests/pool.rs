@@ -52,6 +52,32 @@ fn runs_every_job_on_all_workers() {
     assert_eq!(results, (0..1000).collect::<Vec<_>>());
 }
 
+/// The one that does not run behind the rest of the game, see the crate's documentation.
+#[test]
+fn a_single_job_goes_to_the_first_worker() {
+    let pool = JobPool::new(4).unwrap();
+    let kind = pool.kind("test", 4);
+    // All are up, and then all are idle: a worker that is done looks for more under the lock
+    // under which it says so.
+    drop((0..4).map(|_| block(&pool, kind)).collect::<Vec<_>>());
+    let wait_until_idle = || {
+        while pool.counts(kind).running > 0 {
+            std::thread::yield_now();
+        }
+    };
+    let (sender, results) = channel();
+    for _ in 0..100 {
+        wait_until_idle();
+        let sender = sender.clone();
+        pool.spawn(kind, 0, move |_| {
+            let thread = std::thread::current();
+            sender.send(thread.name().map(str::to_owned)).unwrap();
+        });
+        let worker = results.recv_timeout(LONG).unwrap();
+        assert_eq!(worker.as_deref(), Some("job-0"));
+    }
+}
+
 #[test]
 fn the_lowest_rank_runs_first_and_ranks_can_change() {
     let pool = JobPool::new(1).unwrap();
