@@ -1,0 +1,9 @@
+{
+    "mossy_cobble": (places: "mossy_cobble"),
+    "stone_bricks": (places: "stone_bricks"),
+    "bricks_slab": (places: "bricks_slab"),
+    "bricks_stairs": (places: "bricks_stairs"),
+    "sandstone_slab": (places: "sandstone_slab"),
+    "sandstone_stairs": (places: "sandstone_stairs"),
+    "basalt_glass": (places: "basalt_glass"),
+}

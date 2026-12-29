@@ -18,12 +18,15 @@ pub struct FrameInput<'a> {
     /// With a [`Sky`](crate::Sky) pass, what it shows. Fog then takes the colours of the sky,
     /// and [`Fog::colour`] is not used.
     pub sky: Option<SkyInput>,
+    /// Seconds that animated textures have run. The caller counts them: the renderer never asks
+    /// what time it is, so that the same input gives the same picture.
+    pub animation: f64,
     /// Shows the developer overlay. Ignored without the `debug-ui` feature.
     pub overlay: Option<OverlayInput<'a>>,
 }
 
 impl FrameInput<'_> {
-    /// Noon, without sky, fog or overlay.
+    /// Noon, without sky, fog or overlay, with all textures at their first frame.
     pub fn new(camera: Camera) -> Self {
         Self {
             camera,
@@ -31,6 +34,7 @@ impl FrameInput<'_> {
             fog: Fog::default(),
             fluid: None,
             sky: None,
+            animation: 0.0,
             overlay: None,
         }
     }
@@ -154,7 +158,7 @@ pub(crate) struct FrameUniform {
     fluid_surface: f32,
     glow_towards: [f32; 2],
     near: f32,
-    _pad: u32,
+    animation_ms: u32,
 }
 
 impl FrameUniform {
@@ -191,7 +195,8 @@ impl FrameUniform {
             fluid_surface: fluid.map_or(0.0, |f| (f.surface - input.camera.position.y) as f32),
             glow_towards: atmosphere.glow_towards.to_array(),
             near: Camera::NEAR,
-            ..Zeroable::zeroed()
+            // Starts over after 49 days, which nobody will see.
+            animation_ms: (input.animation * 1000.0).round() as u64 as u32,
         }
     }
 }
@@ -259,6 +264,7 @@ mod tests {
             fluid_surface,
             glow_towards,
             near,
+            animation_ms,
         );
         assert_eq!(layout::wgsl(FRAME_WGSL, "Frame"), rust);
     }

@@ -121,6 +121,8 @@ pub struct Game {
     timing: Timing,
     /// Seconds until the next tick.
     until_tick: f64,
+    /// Seconds that animated textures have run.
+    animation: f64,
     fog: Fog,
     overlay: Overlay,
     content: Arc<Content>,
@@ -198,6 +200,7 @@ impl Game {
             renderer,
             timing,
             until_tick: 0.0,
+            animation: 0.0,
             fog: view.fog(),
             overlay: Overlay::new(view),
             soundscape: Soundscape::new(Arc::clone(&content)),
@@ -293,7 +296,9 @@ impl Game {
         }
         moving(&mut self.renderer).show(self.client.falling());
         let meshed = Instant::now();
+        self.animation += dt;
         let mut input = FrameInput {
+            animation: self.animation,
             fog: self.fog,
             fluid: self.client.world.fluid_around(&camera),
             ..FrameInput::new(camera)

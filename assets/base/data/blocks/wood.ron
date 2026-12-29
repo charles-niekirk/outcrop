@@ -1,0 +1,59 @@
+// The two woods: trunks, leaves, planks and what is made of planks.
+{
+    "log": (
+        properties: [Axis],
+        textures: ["block/log_top", "block/log_top", "block/log_side"],
+        hardness: 3.0,
+        material: Wood,
+    ),
+    "leaves": (
+        render: Cutout,
+        light_filter: 1,
+        tint: Foliage,
+        hardness: 0.3,
+        material: Leaves,
+    ),
+    "planks": (hardness: 2.5, material: Wood),
+    "planks_slab": (
+        shape: Slab,
+        properties: [Half],
+        textures: ["block/planks"],
+        hardness: 2.5,
+        material: Wood,
+    ),
+    "planks_stairs": (
+        shape: Stairs,
+        properties: [Facing, Half, Corner],
+        textures: ["block/planks"],
+        hardness: 2.5,
+        material: Wood,
+    ),
+    "pine_log": (
+        properties: [Axis],
+        textures: ["block/pine_log_top", "block/pine_log_top", "block/pine_log_side"],
+        hardness: 3.0,
+        material: Wood,
+    ),
+    "pine_leaves": (
+        render: Cutout,
+        light_filter: 1,
+        tint: Foliage,
+        hardness: 0.3,
+        material: Leaves,
+    ),
+    "pine_planks": (hardness: 2.5, material: Wood),
+    "pine_planks_slab": (
+        shape: Slab,
+        properties: [Half],
+        textures: ["block/pine_planks"],
+        hardness: 2.5,
+        material: Wood,
+    ),
+    "pine_planks_stairs": (
+        shape: Stairs,
+        properties: [Facing, Half, Corner],
+        textures: ["block/pine_planks"],
+        hardness: 2.5,
+        material: Wood,
+    ),
+}

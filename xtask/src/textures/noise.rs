@@ -36,6 +36,24 @@ fn smooth(t: i32) -> i32 {
     (t * t * (768 - 2 * t)) >> 16
 }
 
+/// A field less its mean within `reach` pixels around each pixel. That takes out broad light and
+/// dark patches, which show as stripes and blots where a texture repeats over a large area. The
+/// result is the difference times the number of pixels in the window.
+pub fn evened(field: impl Fn(i32, i32) -> i32, reach: i32) -> impl Fn(i32, i32) -> i32 {
+    let values: Vec<i32> = points().map(|(x, y)| field(x, y)).collect();
+    let at =
+        move |x: i32, y: i32| values[(y.rem_euclid(SIZE) * SIZE + x.rem_euclid(SIZE)) as usize];
+    move |x, y| {
+        let window = -reach..=reach;
+        let sum: i32 = window
+            .clone()
+            .flat_map(|dy| window.clone().map(move |dx| (dx, dy)))
+            .map(|(dx, dy)| at(x + dx, y + dy))
+            .sum();
+        at(x, y) * (2 * reach + 1) * (2 * reach + 1) - sum
+    }
+}
+
 /// Sorts the pixels of a field into bands by rank: `shares` says how many parts of the whole each
 /// band gets, lowest first. The result is the band of each pixel, however the noise is spread.
 pub fn bands(seed: u32, field: impl Fn(i32, i32) -> i32, shares: &[u32]) -> Bands {

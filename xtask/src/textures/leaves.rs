@@ -1,4 +1,4 @@
-//! Foliage: a cutout in grey for the foliage tint.
+//! Foliage and needles: cutouts in grey for the foliage tint.
 
 use super::canvas::{Canvas, with_alpha};
 use super::palette::grey;
@@ -77,4 +77,64 @@ fn paint(canvas: &mut Canvas, layer: &Layer, [lit, middle, shaded]: [u8; 3]) {
             }
         }
     }
+}
+
+/// One sprig of needles, hanging: `l` lit, `m` middle, `d` shaded.
+const SPRIG: [&str; 5] = ["..l..", "l.l.m", ".lmm.", "m.m.d", ".mdd."];
+
+/// Where each sprig starts. Behind and in front, as for the leaves.
+const NEEDLES_BEHIND: [(i32, i32); 17] = [
+    (1, 0),
+    (7, 1),
+    (12, 0),
+    (4, 3),
+    (10, 4),
+    (15, 3),
+    (0, 6),
+    (6, 6),
+    (12, 7),
+    (3, 9),
+    (9, 9),
+    (14, 10),
+    (1, 12),
+    (6, 12),
+    (11, 13),
+    (15, 14),
+    (4, 15),
+];
+const NEEDLES_IN_FRONT: [(i32, i32); 9] = [
+    (3, 0),
+    (9, 2),
+    (14, 5),
+    (5, 6),
+    (0, 9),
+    (10, 8),
+    (7, 11),
+    (13, 12),
+    (2, 14),
+];
+
+/// Sprigs of needles over holes, darker than leaves and in herringbones rather than rounds.
+pub fn needles() -> Canvas {
+    let mut canvas = Canvas::filled(with_alpha(grey(96), 0));
+    for (places, tones) in [
+        (&NEEDLES_BEHIND[..], [82, 66, 52]),
+        (&NEEDLES_IN_FRONT[..], [146, 110, 80]),
+    ] {
+        let [lit, middle, shaded] = tones;
+        for &(x, y) in places {
+            for (cells, y) in SPRIG.iter().zip(y..) {
+                for (cell, x) in cells.bytes().zip(x..) {
+                    let value = match cell {
+                        b'l' => lit,
+                        b'm' => middle,
+                        b'd' => shaded,
+                        _ => continue,
+                    };
+                    canvas.put(x, y, grey(value));
+                }
+            }
+        }
+    }
+    canvas
 }

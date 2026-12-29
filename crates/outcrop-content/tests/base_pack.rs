@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use outcrop_content::{
-    Behaviour, Content, DEFAULT_TINTS, Fluid, Hardens, RenderLayer, Shape, Spreads, Tint,
+    Behaviour, Content, DEFAULT_TINTS, Fluid, Hardens, RenderLayer, Shape, Spreads, TextureId, Tint,
 };
 use outcrop_types::{BiomeId, BlockId, BlockState, Direction, ItemId};
 
@@ -13,7 +13,7 @@ fn base() -> Arc<Content> {
     Content::load(&[pack]).expect("the base pack loads")
 }
 
-const BLOCKS: [&str; 29] = [
+const BLOCKS: [&str; 62] = [
     "air",
     "stone",
     "cobble",
@@ -24,25 +24,58 @@ const BLOCKS: [&str; 29] = [
     "gravel",
     "clay",
     "bedrock",
-    "log",
-    "leaves",
-    "planks",
-    "bricks",
-    "glass",
     "ice",
     "snow_block",
     "water",
+    "lava",
     "coal_ore",
     "iron_ore",
     "unknown",
+    "log",
+    "leaves",
+    "planks",
     "planks_slab",
     "planks_stairs",
+    "pine_log",
+    "pine_leaves",
+    "pine_planks",
+    "pine_planks_slab",
+    "pine_planks_stairs",
     "cobble_slab",
     "cobble_stairs",
+    "mossy_cobble",
+    "stone_bricks",
+    "bricks",
+    "bricks_slab",
+    "bricks_stairs",
+    "sandstone_slab",
+    "sandstone_stairs",
+    "glass",
+    "basalt_glass",
     "torch",
+    "emberstone",
+    "workbench",
+    "furnace",
+    "chest",
+    "coal_block",
+    "iron_block",
+    "copper_block",
+    "gold_block",
+    "starstone_block",
+    "wool",
+    "red_wool",
+    "yellow_wool",
+    "green_wool",
+    "blue_wool",
+    "black_wool",
     "grass_tuft",
+    "fern",
+    "dead_bush",
     "emberbell",
-    "lava",
+    "skyflax",
+    "moonpetal",
+    "berry_bush",
+    "cactus",
 ];
 
 fn textures_of<'a>(content: &'a Content, state: &str) -> [&'a str; 6] {
@@ -60,9 +93,12 @@ fn holds_the_first_blocks() {
     for name in BLOCKS {
         assert!(content.blocks.state(name).is_some(), "{name}");
     }
-    // 21 blocks of one state, the log of 3, two slabs of 2, two stairs of 40, 5 of the torch and
-    // 8 levels each of water and lava.
-    assert_eq!(content.blocks.len(), 21 + 3 + 2 * 2 + 2 * 40 + 5 + 2 * 8);
+    // 45 blocks of one state, two logs of 3, five slabs of 2, five stairs of 40, 5 of the torch,
+    // 8 of the furnace, 4 of the chest and 8 levels each of water and lava.
+    assert_eq!(
+        content.blocks.len(),
+        45 + 2 * 3 + 5 * 2 + 5 * 40 + 5 + 8 + 4 + 2 * 8
+    );
     assert_eq!(content.blocks.state("air"), Some(BlockState::AIR));
 }
 
@@ -198,32 +234,67 @@ fn textures() {
     assert_eq!(
         content.textures(),
         [
+            "basalt_glass",
             "bedrock",
+            "berry_bush",
+            "black_wool",
+            "blue_wool",
             "bricks",
+            "cactus_side",
+            "cactus_top",
+            "chest_front",
+            "chest_side",
+            "chest_top",
             "clay",
+            "coal_block",
             "coal_ore",
             "cobble",
+            "copper_block",
+            "dead_bush",
             "dirt",
             "emberbell",
+            "emberstone",
+            "fern",
+            "furnace_front",
+            "furnace_front_lit",
+            "furnace_side",
+            "furnace_top",
             "glass",
+            "gold_block",
             "grass_block_side",
             "grass_block_top",
             "grass_tuft",
             "gravel",
+            "green_wool",
             "ice",
+            "iron_block",
             "iron_ore",
             "lava",
             "leaves",
             "log_side",
             "log_top",
+            "moonpetal",
+            "mossy_cobble",
+            "pine_leaves",
+            "pine_log_side",
+            "pine_log_top",
+            "pine_planks",
             "planks",
+            "red_wool",
             "sand",
             "sandstone",
+            "skyflax",
             "snow_block",
+            "starstone_block",
             "stone",
+            "stone_bricks",
             "torch",
             "unknown",
             "water",
+            "wool",
+            "workbench_side",
+            "workbench_top",
+            "yellow_wool",
         ]
         .map(|name| format!("block/{name}"))
     );
@@ -261,6 +332,61 @@ fn log_textures_turn_with_the_axis() {
             assert_eq!(faces[face.index()], expected, "{state} {face:?}");
         }
     }
+}
+
+/// A chest and a furnace have a front, and a furnace burns or not.
+#[test]
+fn fronts_turn_and_furnaces_burn() {
+    let content = base();
+    let front = |state: &str| {
+        let faces = textures_of(&content, state);
+        Direction::ALL
+            .into_iter()
+            .filter(|face| faces[face.index()].contains("_front"))
+            .map(|face| (face, faces[face.index()].to_owned()))
+            .collect::<Vec<_>>()
+    };
+    for (name, facing) in [
+        ("north", Direction::North),
+        ("east", Direction::East),
+        ("south", Direction::South),
+        ("west", Direction::West),
+    ] {
+        let seen = front(&format!("chest[facing={name}]"));
+        assert_eq!(seen, [(facing, "block/chest_front".to_owned())]);
+        for (lit, texture) in [
+            ("false", "block/furnace_front"),
+            ("true", "block/furnace_front_lit"),
+        ] {
+            let seen = front(&format!("furnace[facing={name},lit={lit}]"));
+            assert_eq!(seen, [(facing, texture.to_owned())]);
+        }
+    }
+    let blocks = &content.blocks;
+    let [cold, burning] = ["furnace", "furnace[lit=true]"].map(|s| blocks.state(s).unwrap());
+    assert_eq!(blocks.name(cold), "furnace[facing=north,lit=false]");
+    assert_eq!(blocks.block_of(cold), blocks.block_of(burning));
+    assert_eq!(blocks.props(cold).light_emission, 0);
+    assert_eq!(blocks.props(burning).light_emission, 13);
+    assert_eq!(
+        blocks
+            .props(blocks.state("emberstone").unwrap())
+            .light_emission,
+        15
+    );
+}
+
+#[test]
+fn fluids_and_the_fire_of_a_furnace_are_animated() {
+    let content = base();
+    let animated: Vec<_> = (0..content.textures().len())
+        .filter(|&i| content.animation(TextureId(i as u16)).is_some())
+        .map(|i| content.textures()[i].as_str())
+        .collect();
+    assert_eq!(
+        animated,
+        ["block/furnace_front_lit", "block/lava", "block/water"]
+    );
 }
 
 /// What code asks for when it places or draws one of the new shapes.
@@ -301,7 +427,7 @@ fn items_place_their_blocks() {
         assert_eq!(props.places, content.blocks.state(name));
         assert_eq!(props.max_stack.get(), 64);
     }
-    assert_eq!(content.items.len(), 27);
+    assert_eq!(content.items.len(), 60);
 }
 
 #[test]

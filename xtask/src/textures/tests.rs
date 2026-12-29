@@ -11,12 +11,17 @@ fn content() -> std::sync::Arc<Content> {
     Content::load(&[base_pack()]).expect("the base pack loads")
 }
 
+/// The first frame of a texture.
 fn painted(name: &str) -> Canvas {
-    let (_, paint) = PAINTERS
-        .iter()
-        .find(|(n, _)| *n == name)
-        .unwrap_or_else(|| panic!("nothing paints {name}"));
-    paint()
+    frames(name)[0]
+}
+
+fn frames(name: &str) -> Vec<Canvas> {
+    paint_all()
+        .into_iter()
+        .find(|texture| texture.name == name)
+        .unwrap_or_else(|| panic!("nothing paints {name}"))
+        .frames
 }
 
 fn pixels(canvas: &Canvas) -> impl Iterator<Item = canvas::Rgba> {
@@ -40,9 +45,10 @@ fn files_on_disk_are_what_the_painter_makes() {
 fn painted_textures_are_exactly_those_the_content_names() {
     let content = content();
     let named: BTreeSet<&str> = content.textures().iter().map(String::as_str).collect();
-    let painters: BTreeSet<&str> = PAINTERS.iter().map(|&(name, _)| name).collect();
+    let all = paint_all();
+    let painters: BTreeSet<&str> = all.iter().map(|texture| texture.name).collect();
     assert_eq!(painters, named);
-    assert_eq!(painters.len(), PAINTERS.len(), "a name is listed twice");
+    assert_eq!(painters.len(), all.len(), "a name is listed twice");
 
     let folder = base_pack().join("textures");
     let on_disk: BTreeSet<PathBuf> = files(&folder).unwrap().into_iter().collect();
@@ -54,16 +60,52 @@ fn painted_textures_are_exactly_those_the_content_names() {
 }
 
 #[test]
-fn files_decode_to_the_painted_pixels_as_16x16_rgba() {
-    for (name, canvas) in paint_all() {
-        let decoder = png::Decoder::new(Cursor::new(encode(&canvas).unwrap()));
+fn files_decode_to_the_painted_pixels_as_strips_of_16x16_rgba() {
+    for Texture { name, frames } in paint_all() {
+        let decoder = png::Decoder::new(Cursor::new(encode(&frames).unwrap()));
         let mut reader = decoder.read_info().unwrap();
         let mut bytes = vec![0; reader.output_buffer_size().unwrap()];
         let info = reader.next_frame(&mut bytes).unwrap();
-        assert_eq!((info.width, info.height), (16, 16), "{name}");
+        let height = 16 * frames.len() as u32;
+        assert_eq!((info.width, info.height), (16, height), "{name}");
         assert_eq!(info.color_type, png::ColorType::Rgba, "{name}");
         assert_eq!(info.bit_depth, png::BitDepth::Eight, "{name}");
-        assert_eq!(bytes, canvas.bytes(), "{name}");
+        let painted: Vec<u8> = frames.iter().flat_map(Canvas::bytes).copied().collect();
+        assert_eq!(bytes, painted, "{name}");
+    }
+}
+
+/// What the content says moves is what the painter draws in frames, and no more.
+#[test]
+fn animated_textures_are_those_of_the_pack() {
+    let content = content();
+    for (id, name) in (0..)
+        .map(outcrop_content::TextureId)
+        .zip(content.textures())
+    {
+        let frames = frames(name).len() as u32;
+        assert_eq!(content.animation(id).is_some(), frames > 1, "{name}");
+        assert!(frames <= outcrop_content::MAX_FRAMES, "{name}");
+    }
+}
+
+/// The renderer draws the waves of water against the mean of its texture, which is a constant in
+/// `model.wgsl`. So every frame has to have it, and lava must not pulse either. Both hold if each
+/// frame has the same pixels as the first in other places.
+#[test]
+fn every_frame_of_a_fluid_has_the_same_colours() {
+    for name in ["block/water", "block/lava"] {
+        let frames = frames(name);
+        let colours = |canvas: &Canvas| {
+            let mut colours: Vec<_> = pixels(canvas).collect();
+            colours.sort_unstable();
+            colours
+        };
+        for (i, frame) in frames.iter().enumerate().skip(1) {
+            assert_eq!(colours(frame), colours(&frames[0]), "{name} frame {i}");
+            assert_ne!(*frame, frames[i - 1], "{name} frame {i} stands still");
+        }
+        assert_ne!(frames[0], frames[frames.len() - 1], "{name}");
     }
 }
 
@@ -170,7 +212,7 @@ fn noise_has_no_seam_across_the_edges() {
 #[test]
 fn check_names_changed_missing_and_stray_files() {
     let folder = tempfile::tempdir().unwrap();
-    let count = PAINTERS.len() + outcrop_ui::art::FILES.len();
+    let count = PAINTERS.len() + ANIMATED.len() + outcrop_ui::art::FILES.len();
     assert_eq!(write(folder.path()).unwrap(), count);
     assert_eq!(write(folder.path()).unwrap(), 0, "nothing left to write");
     check(folder.path()).unwrap();
@@ -190,7 +232,8 @@ fn check_names_changed_missing_and_stray_files() {
 
 #[test]
 fn the_contact_sheet_is_drawn_for_the_base_pack() {
-    let bytes = sheet::draw(&content(), &paint_all())
+    let families = sheet::families(&base_pack()).unwrap();
+    let bytes = sheet::draw(&content(), &paint_all(), &families)
         .unwrap()
         .encode()
         .unwrap();
