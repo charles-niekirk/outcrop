@@ -2,6 +2,9 @@
 //!
 //! It is the real store on the real file, with [`Faults`] between redb and the disk, so that a
 //! test meets what redb does with an error and not what a stand-in store would.
+//!
+//! With the feature `unflushed`, which only tests are to turn on, `open_unflushed` gives a store
+//! that does not wait for the disk.
 
 use std::fmt;
 use std::fs::File;
@@ -14,7 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use outcrop_content::Content;
 use outcrop_types::{Error, Result};
 use redb::backends::FileBackend;
-use redb::{BackendError, StorageBackend};
+use redb::{BackendError, Database, StorageBackend};
 
 use crate::store::{RedbStore, builder, db_error};
 
@@ -97,6 +100,45 @@ fn failure(what: &str) -> BackendError {
 pub fn open(dir: &Path, content: &Content, faults: &Faults) -> Result<RedbStore> {
     // Made the usual way if it is not there yet.
     drop(RedbStore::open(dir, content)?);
+    open_on(dir, content, faults, true)
+}
+
+/// Like [`open`], but nothing waits until what was written is on the disk, and a world that is
+/// not there yet is made. For tests that are not about what survives a crash of the system or a
+/// loss of power: what is written is there for whoever opens the world next, as the system has
+/// it, and no sooner on the disk than the system pleases.
+///
+/// # Errors
+/// As [`RedbStore::open`].
+#[cfg(feature = "unflushed")]
+pub fn open_unflushed(dir: &Path, content: &Content, faults: &Faults) -> Result<RedbStore> {
+    let path = dir.join(crate::store::FILE_NAME);
+    let io = |source| Error::Io {
+        path: path.clone(),
+        source,
+    };
+    std::fs::create_dir_all(dir).map_err(io)?;
+    // Unlike `RedbStore::open`, this looks for the file before the world is locked, so two must
+    // not make the same world at once.
+    if !path.try_exists().map_err(io)? {
+        crate::store::create_with(&path, |new| {
+            let file = File::options()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(new);
+            let file = file.map_err(|source| Error::Io {
+                path: new.to_owned(),
+                source,
+            })?;
+            backed(new, file, faults, false, false)
+        })?;
+    }
+    open_on(dir, content, faults, false)
+}
+
+/// The world that is there, on a disk with these faults.
+fn open_on(dir: &Path, content: &Content, faults: &Faults, flush: bool) -> Result<RedbStore> {
     let faults = faults.clone();
     let open = move |path: &Path| {
         let file = File::options().read(true).write(true).open(path);
@@ -104,21 +146,28 @@ pub fn open(dir: &Path, content: &Content, faults: &Faults) -> Result<RedbStore>
             path: path.to_owned(),
             source,
         })?;
-        let backend = Faulty {
-            file: FileBackend::new(file),
-            faults: faults.clone(),
-        };
-        let opened = builder()
-            .set_check_integrity_on_open(true)
-            .create_with_backend(backend);
-        opened.map_err(|error| db_error(path, error))
+        backed(path, file, &faults, flush, true)
     };
     RedbStore::open_through(dir, content, Box::new(open))
+}
+
+fn backed(path: &Path, file: File, faults: &Faults, flush: bool, check: bool) -> Result<Database> {
+    let backend = Faulty {
+        file: FileBackend::new(file),
+        faults: faults.clone(),
+        flush,
+    };
+    let opened = builder()
+        .set_check_integrity_on_open(check)
+        .create_with_backend(backend);
+    opened.map_err(|error| db_error(path, error))
 }
 
 struct Faulty {
     file: FileBackend,
     faults: Faults,
+    /// Whether a sync waits for the disk. Faults meet it either way.
+    flush: bool,
 }
 
 impl fmt::Debug for Faulty {
@@ -147,7 +196,11 @@ impl StorageBackend for Faulty {
 
     fn sync_data(&self) -> Done<()> {
         self.faults.write()?;
-        self.file.sync_data()
+        if self.flush {
+            self.file.sync_data()
+        } else {
+            Ok(())
+        }
     }
 
     fn write(&self, offset: u64, data: &[u8]) -> Done<()> {
