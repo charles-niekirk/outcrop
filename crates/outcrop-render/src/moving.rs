@@ -48,6 +48,7 @@ pub(crate) struct Resources {
     pub textures: wgpu::TextureView,
     pub sampler: wgpu::Sampler,
     pub tints: wgpu::Buffer,
+    pub strips: wgpu::Buffer,
 }
 
 #[derive(Debug)]
@@ -120,6 +121,7 @@ impl MovingBlocks {
             textures,
             sampler,
             tints,
+            strips,
         } = &self.resources;
         let resources = [
             blocks.as_entire_binding(),
@@ -127,6 +129,7 @@ impl MovingBlocks {
             wgpu::BindingResource::TextureView(textures),
             wgpu::BindingResource::Sampler(sampler),
             tints.as_entire_binding(),
+            strips.as_entire_binding(),
         ];
         let entries: Vec<_> = (0..)
             .zip(resources)

@@ -10,6 +10,16 @@
 @group(1) @binding(3) var texture_sampler: sampler;
 // Linear RGB by tint number, the palette of the biomes. 0 is white.
 @group(1) @binding(4) var<uniform> tints: array<vec4<f32>, 256>;
+// Where the frames of each texture lie, see `terrain/animation.rs`.
+@group(1) @binding(5) var<storage, read> strips: array<Strip>;
+
+struct Strip {
+    frames: u32,
+    frame_ms: u32,
+    // The layer of the second frame.
+    second: u32,
+    padding: u32,
+}
 
 // How far each quad reaches beyond its edges, as a share of the depth: 0.0001 is a tenth of a
 // pixel at 1440p. Where the edge of one quad ends in the middle of another's, the
@@ -23,6 +33,16 @@ const FACE_SHADE = array<f32, 6>(0.45, 1.0, 0.78, 0.78, 0.62, 0.62);
 const OPENNESS = array<f32, 4>(0.32, 0.54, 0.77, 1.0);
 // So that caves are not pitch black.
 const DARKEST: f32 = 0.015;
+
+// The layer of the array that shows `texture` now.
+fn layer_of(texture: u32) -> u32 {
+    let strip = strips[texture];
+    let step = (frame.animation_ms / strip.frame_ms) % strip.frames;
+    if step == 0u {
+        return texture;
+    }
+    return strip.second + step - 1u;
+}
 
 struct Varyings {
     @builtin(position) position: vec4<f32>,
@@ -89,7 +109,7 @@ fn vs_main(@builtin(vertex_index) index: u32, @builtin(instance_index) instance:
         f32(field(levels, BLOCK_LIGHT_SHIFT, 4u)) / 15.0,
     );
     out.surface = vec2<u32>(
-        field(surface, TEXTURE_SHIFT, TEXTURE_BITS),
+        layer_of(field(surface, TEXTURE_SHIFT, TEXTURE_BITS)),
         field(surface, TINT_SHIFT, TINT_BITS),
     );
     return out;

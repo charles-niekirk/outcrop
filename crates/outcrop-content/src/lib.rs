@@ -9,6 +9,7 @@ mod block;
 mod item;
 mod load;
 mod stairs;
+mod texture;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -26,6 +27,7 @@ pub use block::{
 };
 pub use item::{ItemProps, ItemRegistry};
 pub use stairs::Corner;
+pub use texture::{Animation, MAX_FRAME_MS, MAX_FRAMES, MIN_FRAME_MS};
 
 /// Everything loaded from the content packs. Immutable, so it is shared as an `Arc`.
 #[derive(Debug)]
@@ -34,6 +36,8 @@ pub struct Content {
     pub items: ItemRegistry,
     pub biomes: BiomeRegistry,
     textures: Vec<String>,
+    /// By [`TextureId`].
+    animations: Vec<Option<Animation>>,
 }
 
 impl Content {
@@ -49,11 +53,13 @@ impl Content {
         let (blocks, textures) = BlockRegistry::build(sources.blocks)?;
         let items = ItemRegistry::build(sources.items, &blocks)?;
         let biomes = BiomeRegistry::build(sources.biomes, &blocks)?;
+        let animations = texture::build(sources.animations, &textures)?;
         Ok(Arc::new(Self {
             blocks,
             items,
             biomes,
             textures,
+            animations,
         }))
     }
 
@@ -61,5 +67,10 @@ impl Content {
     /// and the image is `textures/<name>.png` in the pack.
     pub fn textures(&self) -> &[String] {
         &self.textures
+    }
+
+    /// How a texture moves, `None` if it is still.
+    pub fn animation(&self, texture: TextureId) -> Option<Animation> {
+        texture::of(&self.animations, texture)
     }
 }

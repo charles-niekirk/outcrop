@@ -52,11 +52,22 @@ fn matches(golden: &str, gpu: &Gpu, renderer: &mut Renderer, frame: &FrameInput<
     testing::assert_golden(golden, &image, Tolerance::default());
 }
 
-/// All states of blocks with one of these shapes, in the order of the registry.
+/// All states of the cobble and oak plank blocks with one of these shapes, in the order of the
+/// registry. Two materials are enough to tell shapes apart.
 fn states(blocks: &BlockRegistry, shapes: &[Shape]) -> Vec<BlockState> {
+    // Without names: this runs for every voxel of a scene, and a name is a new string.
+    let pictured = [
+        "cobble_slab",
+        "cobble_stairs",
+        "planks_slab",
+        "planks_stairs",
+    ]
+    .map(|name| blocks.block_of(blocks.state(name).unwrap()));
     let all = (0..blocks.len()).map(|i| BlockState(i as u16));
-    all.filter(|&s| shapes.contains(&blocks.props(s).shape))
-        .collect()
+    all.filter(|&s| {
+        shapes.contains(&blocks.props(s).shape) && pictured.contains(&blocks.block_of(s))
+    })
+    .collect()
 }
 
 /// Slabs, then stairs without corners, on open ground.

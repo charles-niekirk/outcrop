@@ -18,6 +18,7 @@ use serde::de::{DeserializeOwned, Deserializer, MapAccess, Visitor};
 use crate::biome::BiomeDef;
 use crate::block::BlockDef;
 use crate::item::ItemDef;
+use crate::texture::AnimationDef;
 
 /// Limits that keep a damaged or hostile pack from using unbounded memory.
 const MAX_FILE_BYTES: u64 = 1 << 20;
@@ -26,7 +27,7 @@ const MAX_ENTRIES: usize = 1 << 16;
 const MAX_NAME_BYTES: usize = 64;
 
 /// The folders `data` may hold. Anything else is taken to be a typo.
-const FOLDERS: [&str; 3] = ["biomes", "blocks", "items"];
+const FOLDERS: [&str; 4] = ["animations", "biomes", "blocks", "items"];
 
 /// What a pack defines.
 pub(crate) trait Definition: DeserializeOwned {
@@ -50,6 +51,7 @@ pub(crate) struct PackSources {
     pub blocks: Sources<BlockDef>,
     pub items: Sources<ItemDef>,
     pub biomes: Sources<BiomeDef>,
+    pub animations: Sources<AnimationDef>,
 }
 
 pub(crate) fn content_error(file: &Path, message: impl Into<String>) -> Error {
@@ -71,6 +73,7 @@ pub(crate) fn read(packs: &[PathBuf]) -> Result<PackSources> {
         blocks: BTreeMap::new(),
         items: BTreeMap::new(),
         biomes: BTreeMap::new(),
+        animations: BTreeMap::new(),
     };
     for pack in packs {
         let data = pack.join("data");
@@ -85,6 +88,8 @@ pub(crate) fn read(packs: &[PathBuf]) -> Result<PackSources> {
         read_folder(&data.join("blocks"), "block", &mut sources.blocks)?;
         read_folder(&data.join("items"), "item", &mut sources.items)?;
         read_folder(&data.join("biomes"), "biome", &mut sources.biomes)?;
+        let animations = data.join("animations");
+        read_folder(&animations, "animation", &mut sources.animations)?;
     }
     Ok(sources)
 }
@@ -196,7 +201,7 @@ fn read_file<T: Definition>(path: &Path, kind: &str, into: &mut Sources<T>) -> R
     Ok(())
 }
 
-/// Whether `name` can name a block, an item or a biome. It excludes the characters of a state string.
+/// Whether `name` can name a block, an item, a biome or an animation. It excludes the characters of a state string.
 pub(crate) fn is_name(name: &str) -> bool {
     (1..=MAX_NAME_BYTES).contains(&name.len())
         && name

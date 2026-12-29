@@ -10,9 +10,11 @@
 //! | `ranges.rs` | Free space in a page |
 //! | `cull.rs` | Which sections and directions to draw, and in what order |
 //! | `textures.rs` | PNG files to a texture array with mip levels |
+//! | `animation.rs` | Where the frames of textures that move lie in that array |
 //!
 //! What is blended lies in the same buffers, but [`Translucent`] draws it.
 
+mod animation;
 mod cull;
 mod ranges;
 mod store;
@@ -102,6 +104,8 @@ pub struct Terrain {
     textures: wgpu::TextureView,
     sampler: wgpu::Sampler,
     tints: wgpu::Buffer,
+    /// A [`Strip`](animation::Strip) per texture.
+    strips: wgpu::Buffer,
     pages: Vec<Page>,
     belt: StagingBelt,
     upload_budget: u64,
@@ -182,7 +186,7 @@ impl Terrain {
         page_quads: u32,
         origins: u32,
     ) -> Result<Self> {
-        let textures = textures::load(setup.gpu, content, packs)?;
+        let (textures, strips) = textures::load(setup.gpu, content, packs)?;
         let device = &setup.gpu.device;
         let group_layout = group_layout(device);
         let indices: Vec<u16> = (0..DRAW_QUADS)
@@ -230,6 +234,11 @@ impl Terrain {
                 bytemuck::cast_slice(&tints),
                 wgpu::BufferUsages::UNIFORM,
             ),
+            strips: init(
+                "texture strips",
+                bytemuck::cast_slice(&strips),
+                wgpu::BufferUsages::STORAGE,
+            ),
             pages: Vec::new(),
             belt: StagingBelt::new(device.clone(), STAGING_BYTES),
             upload_budget: DEFAULT_UPLOAD_BUDGET,
@@ -265,6 +274,7 @@ impl Terrain {
             textures: self.textures.clone(),
             sampler: self.sampler.clone(),
             tints: self.tints.clone(),
+            strips: self.strips.clone(),
         };
         MovingBlocks::new(pipeline, layout, resources)
     }
@@ -396,6 +406,7 @@ impl Terrain {
             textures,
             sampler,
             tints,
+            strips,
             pages,
             belt,
             upload_budget,
@@ -432,6 +443,10 @@ impl Terrain {
                     wgpu::BindGroupEntry {
                         binding: 4,
                         resource: tints.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: strips.as_entire_binding(),
                     },
                 ],
             })
@@ -687,6 +702,11 @@ fn group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             entry(2, fragment, texture),
             entry(3, fragment, sampler),
             entry(4, fragment, buffer(wgpu::BufferBindingType::Uniform, tints)),
+            entry(
+                5,
+                vertex,
+                buffer(storage, size_of::<animation::Strip>() as u64),
+            ),
         ],
     })
 }

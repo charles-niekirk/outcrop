@@ -30,6 +30,8 @@ struct Frame {
     glow_towards: vec2<f32>,
     // How far away the picture begins.
     near: f32,
+    // How long animated textures have run.
+    animation_ms: u32,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;

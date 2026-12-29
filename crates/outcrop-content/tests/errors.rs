@@ -5,7 +5,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use outcrop_content::{
-    Content, MAX_SURFACE_DEPTH, MAX_TEXTURES, Material, Property, RenderLayer, Shape, Tint,
+    Content, MAX_FRAME_MS, MAX_SURFACE_DEPTH, MAX_TEXTURES, MIN_FRAME_MS, Material, Property,
+    RenderLayer, Shape, TextureId, Tint,
 };
 use outcrop_types::{BlockState, Direction, Error, ItemId};
 use tempfile::TempDir;
@@ -471,8 +472,9 @@ fn default_light_filter() {
 #[test]
 fn a_property_has_to_suit_the_shape() {
     for (fields, name) in [
-        ("properties: [Facing]", "facing"),
+        ("shape: Cross, properties: [Facing]", "facing"),
         ("shape: Slab, properties: [Facing]", "facing"),
+        ("shape: Slab, properties: [Lit], lit: ()", "lit"),
         ("properties: [Half]", "half"),
         ("shape: Fluid, properties: [Mount]", "mount"),
         ("shape: Torch, properties: [Level]", "level"),
@@ -482,6 +484,104 @@ fn a_property_has_to_suit_the_shape() {
         let message = refuse(&[("blocks/a.ron", &entry)], "blocks/a.ron");
         assert_mentions(&message, &["`x`", name]);
     }
+}
+
+#[test]
+fn lit_needs_the_property_and_the_description() {
+    for fields in ["properties: [Lit]", "lit: (light_emission: 3)"] {
+        let message = refuse_block(&format!(r#"{{ "x": ({fields}) }}"#));
+        assert_mentions(&message, &["`x`", "belong together"]);
+    }
+    for (lit, why) in [
+        ("light_emission: 16", "at most 15"),
+        (r#"textures: ["a", "b"]"#, "expected 1"),
+        (r#"textures: ["../a"]"#, "textures"),
+        ("glow: 1", "glow"),
+    ] {
+        let entry = format!(r#"{{ "x": (properties: [Lit], lit: ({lit})) }}"#);
+        assert_mentions(&refuse_block(&entry), &["`x`", why]);
+    }
+}
+
+#[test]
+fn a_cube_turns_its_front_and_burns_with_other_textures() {
+    let content = load(&[(
+        "blocks/a.ron",
+        r#"{
+            "oven": (
+                properties: [Facing, Lit],
+                textures: ["down", "up", "front", "back", "west", "east"],
+                lit: (textures: ["down", "up", "fire", "back", "west", "east"], light_emission: 7),
+            ),
+            "lamp": (properties: [Lit], lit: (light_emission: 9)),
+        }"#,
+    )])
+    .unwrap();
+    let blocks = &content.blocks;
+    let faces = |state: &str| {
+        let textures = blocks.props(blocks.state(state).expect(state)).textures;
+        textures.map(|id| content.textures()[id.index()].as_str())
+    };
+    // By direction: down, up, north, south, west, east.
+    assert_eq!(
+        faces("oven"),
+        ["down", "up", "front", "back", "west", "east"]
+    );
+    assert_eq!(
+        faces("oven[facing=east]"),
+        ["down", "up", "west", "east", "back", "front"]
+    );
+    assert_eq!(
+        faces("oven[facing=south,lit=true]"),
+        ["down", "up", "back", "fire", "east", "west"]
+    );
+    let light = |state: &str| {
+        blocks
+            .props(blocks.state(state).expect(state))
+            .light_emission
+    };
+    assert_eq!(light("oven"), 0);
+    assert_eq!(light("oven[lit=true]"), 7);
+    assert_eq!(light("lamp[lit=true]"), 9);
+    assert_eq!(faces("lamp[lit=true]"), faces("lamp"));
+}
+
+#[test]
+fn animations_name_a_texture_of_a_block_once() {
+    let blocks = ("blocks/a.ron", r#"{ "sea": (textures: ["sea"]) }"#);
+    let load_with = |animations: &str| {
+        refuse(
+            &[blocks, ("animations/a.ron", animations)],
+            "animations/a.ron",
+        )
+    };
+    let content = load(&[
+        blocks,
+        (
+            "animations/a.ron",
+            r#"{ "waves": (texture: "sea", frame_ms: 120) }"#,
+        ),
+    ])
+    .unwrap();
+    let sea = content.textures().iter().position(|t| t == "sea").unwrap();
+    let animation = content.animation(TextureId(sea as u16)).unwrap();
+    assert_eq!(animation.frame_ms, 120);
+    assert_eq!(content.animation(TextureId(u16::MAX)), None);
+
+    let message = load_with(r#"{ "waves": (texture: "lake", frame_ms: 120) }"#);
+    assert_mentions(&message, &["animation `waves`", "lake"]);
+    let message = load_with(
+        r#"{ "a": (texture: "sea", frame_ms: 120), "b": (texture: "sea", frame_ms: 90) }"#,
+    );
+    assert_mentions(&message, &["animation `b`", "twice"]);
+    for frame_ms in [0, MIN_FRAME_MS - 1, MAX_FRAME_MS + 1] {
+        let message = load_with(&format!(
+            r#"{{ "waves": (texture: "sea", frame_ms: {frame_ms}) }}"#
+        ));
+        assert_mentions(&message, &["animation `waves`", "frame_ms"]);
+    }
+    let message = load_with(r#"{ "waves": (texture: "sea", frame_ms: 120, frames: 2) }"#);
+    assert_mentions(&message, &["animation `waves`", "frames"]);
 }
 
 #[test]
