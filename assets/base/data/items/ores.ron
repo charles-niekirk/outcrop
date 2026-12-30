@@ -1,0 +1,7 @@
+{
+    "coal_ore": (places: "coal_ore"),
+    "iron_ore": (places: "iron_ore"),
+    "copper_ore": (places: "copper_ore"),
+    "gold_ore": (places: "gold_ore"),
+    "starstone_ore": (places: "starstone_ore"),
+}

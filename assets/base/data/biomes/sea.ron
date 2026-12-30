@@ -7,7 +7,7 @@
             foliage: (0x62, 0x96, 0x4C),
             water: (0x3A, 0x72, 0xC2),
         ),
-        ground: (floor: "bedrock", rock: "stone", sea: "water"),
+        ground: (floor: "bedrock", rock: "stone", sea: "water", deep: "lava"),
         surface: [
             (block: "gravel", depth: 4, height: (max: 48), noise: (min: 0.15)),
             (block: "clay", depth: 3, height: (min: 50, max: 61), noise: (max: -0.4)),

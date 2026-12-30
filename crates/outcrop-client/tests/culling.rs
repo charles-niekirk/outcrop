@@ -19,7 +19,7 @@ use outcrop_render::{
     testing,
 };
 use outcrop_types::{BlockPos, BlockState, ColumnPos, LocalPos, SECTION_VOLUME, SectionPos};
-use outcrop_world::Column;
+use outcrop_world::{Column, Section};
 
 const SIZE: (u32, u32) = (640, 360);
 /// Columns each way from the middle.
@@ -359,14 +359,20 @@ fn nothing_that_can_be_seen_is_left_out() {
 fn nothing_is_left_out_after_edits() {
     let Some(gpu) = testing::gpu() else { return };
     let content = content();
-    let column = terrain(&content);
-    let columns = square(4).map(|pos| (*column(pos)).clone());
+    let stone = content.blocks.state("stone").expect("in the base pack");
+    let generated = terrain(&content);
+    // Solid rock below y 0, where the generator has caves and ore.
+    let column = |pos| {
+        let mut column = (*generated(pos)).clone();
+        column.sections[..4].fill(Arc::new(Section::uniform(stone)));
+        column
+    };
+    let columns = square(4).map(column);
     let mut stage = Stage::new(gpu, &content, columns);
     // Deep down, looking east along a row of sections.
     let eye = place(Where::Under, [16.5, -47.5, -47.5], 90.0, 0.0);
     let camera = camera(&eye);
     let row = [0, 1, 2].map(|x| SectionPos::new(x, -2, -2));
-    let stone = content.blocks.state("stone").expect("in the base pack");
     let filled = |state: fn(LocalPos, BlockState) -> BlockState| -> Vec<_> {
         (0..SECTION_VOLUME)
             .map(|i| LocalPos::from_index(i).expect("inside"))
@@ -419,7 +425,7 @@ fn nothing_is_left_out_after_edits() {
     // The column with the wall goes and comes back as it was in the beginning.
     let terrain_pass = stage.renderer.pass_mut::<Terrain>().expect("added above");
     stage.world.unload(row[1].column(), terrain_pass);
-    stage.world.load(column(row[1].column()));
+    stage.world.load(Arc::new(column(row[1].column())));
     compare(&mut stage, "a column sent again");
 }
 

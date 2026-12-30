@@ -13,7 +13,7 @@ fn base() -> Arc<Content> {
     Content::load(&[pack]).expect("the base pack loads")
 }
 
-const BLOCKS: [&str; 62] = [
+const BLOCKS: [&str; 65] = [
     "air",
     "stone",
     "cobble",
@@ -76,6 +76,9 @@ const BLOCKS: [&str; 62] = [
     "moonpetal",
     "berry_bush",
     "cactus",
+    "copper_ore",
+    "gold_ore",
+    "starstone_ore",
 ];
 
 fn textures_of<'a>(content: &'a Content, state: &str) -> [&'a str; 6] {
@@ -93,11 +96,11 @@ fn holds_the_first_blocks() {
     for name in BLOCKS {
         assert!(content.blocks.state(name).is_some(), "{name}");
     }
-    // 45 blocks of one state, two logs of 3, five slabs of 2, five stairs of 40, 5 of the torch,
+    // 48 blocks of one state, two logs of 3, five slabs of 2, five stairs of 40, 5 of the torch,
     // 8 of the furnace, 4 of the chest and 8 levels each of water and lava.
     assert_eq!(
         content.blocks.len(),
-        45 + 2 * 3 + 5 * 2 + 5 * 40 + 5 + 8 + 4 + 2 * 8
+        48 + 2 * 3 + 5 * 2 + 5 * 40 + 5 + 8 + 4 + 2 * 8
     );
     assert_eq!(content.blocks.state("air"), Some(BlockState::AIR));
 }
@@ -250,6 +253,7 @@ fn textures() {
             "coal_ore",
             "cobble",
             "copper_block",
+            "copper_ore",
             "dead_bush",
             "dirt",
             "emberbell",
@@ -261,6 +265,7 @@ fn textures() {
             "furnace_top",
             "glass",
             "gold_block",
+            "gold_ore",
             "grass_block_side",
             "grass_block_top",
             "grass_tuft",
@@ -286,6 +291,7 @@ fn textures() {
             "skyflax",
             "snow_block",
             "starstone_block",
+            "starstone_ore",
             "stone",
             "stone_bricks",
             "torch",
@@ -427,7 +433,7 @@ fn items_place_their_blocks() {
         assert_eq!(props.places, content.blocks.state(name));
         assert_eq!(props.max_stack.get(), 64);
     }
-    assert_eq!(content.items.len(), 60);
+    assert_eq!(content.items.len(), 63);
 }
 
 #[test]
@@ -524,5 +530,19 @@ fn blended_colours_are_close() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn holds_the_ores() {
+    let content = base();
+    let stone = content.blocks.state("stone").unwrap();
+    let ores: Vec<_> = content.ores.iter().collect();
+    let names = ["coal", "copper", "gold", "iron", "starstone"];
+    assert_eq!(ores.len(), names.len());
+    for ((name, ore), expected) in ores.into_iter().zip(names) {
+        assert_eq!(name, expected);
+        assert_eq!(content.blocks.name(ore.block), format!("{name}_ore"));
+        assert_eq!(ore.host, stone);
     }
 }
