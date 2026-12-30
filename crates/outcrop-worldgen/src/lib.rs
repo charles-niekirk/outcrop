@@ -8,7 +8,9 @@
 //!    (`floating`). The surface rules of the biomes choose the blocks (`surface`). Then caves are
 //!    taken out (`caves`) and ore is put into the rock that is left (`ores`). Finished columns
 //!    stay in a bounded cache.
-//! 2. **Features** may read the terrain of the 3×3 columns around it. Nothing does yet.
+//! 2. **Features** reads the terrain of the 3×3 columns around it, never their features. Trees,
+//!    boulders, plants and ruins are worked out for all nine, and the column takes the blocks that
+//!    fall into it (`features`).
 //!
 //! Every machine must compute the same bits, so this crate uses `+ - * /`, `sqrt` and `libm`
 //! only. `tests/determinism.rs` compares hashes between systems.
@@ -18,6 +20,7 @@ mod cache;
 mod caves;
 mod climate;
 mod density;
+mod features;
 mod floating;
 mod noise;
 mod ores;
@@ -38,11 +41,12 @@ use outcrop_world::{Column, ColumnStage, Section};
 use cache::StageCache;
 use caves::Caves;
 use density::{Density, Terrain};
+use features::Features;
 use ores::Ores;
 use surface::Surface;
 
 /// Raise it with every change that gives a seed different terrain.
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 
 /// How far below the ground to look for caves under a place to start, in blocks.
 const SPAWN_GROUND: i32 = 6;
@@ -60,6 +64,7 @@ pub struct TerrainGenerator {
     surface: Surface,
     caves: Caves,
     ores: Ores,
+    features: Features,
     /// All air. Columns start as a clone, so that they share their empty sections.
     empty: Column,
     /// Columns at stage `Terrain`.
@@ -80,6 +85,7 @@ impl TerrainGenerator {
             surface: Surface::new(seed, Arc::clone(&content)),
             caves: Caves::new(seed),
             ores: Ores::new(seed, Arc::clone(&content)),
+            features: Features::new(seed, Arc::clone(&content)),
             content,
             empty: Column::empty(ColumnPos::default()),
             finished: StageCache::new(),
@@ -99,7 +105,7 @@ impl TerrainGenerator {
         column
     }
 
-    /// The column as the surface rules leave it, with no caves and no ores.
+    /// The column as the surface rules leave it, with no caves, no ores and no features.
     ///
     /// For tests and tools, which compare it with what [`generate`](ColumnGenerator::generate)
     /// gives. Not cached.
@@ -198,11 +204,13 @@ impl TerrainGenerator {
     }
 
     /// A block column with level, dry ground around it and nothing above. No cave opens there, nor
-    /// is there one right below.
+    /// is there one right below, and no feature stands there.
     fn spawn_in(&self, pos: ColumnPos) -> Option<BlockPos> {
         let column = self.terrain(pos);
         // The same without caves, made only if a place looks good.
         let plain = OnceCell::new();
+        // And with features.
+        let finished = OnceCell::new();
         let origin = pos.section(0).origin();
         let mut places = (1..SECTION_SIZE - 1)
             .flat_map(|z| (1..SECTION_SIZE - 1).map(move |x| (origin.x + x, origin.z + z)));
@@ -222,7 +230,14 @@ impl TerrainGenerator {
                             .all(|y| !column.get(BlockPos::new(x, y, z)).is_air())
                 })
             });
-            whole.then(|| BlockPos::new(x, y, z))
+            if !whole {
+                return None;
+            }
+            // A crown overhead, a boulder and a wall all make it higher.
+            let finished = finished.get_or_init(|| self.generate(pos));
+            let spot = BlockPos::new(x, y, z);
+            let free = (-1..=1).all(|dz| (-1..=1).all(|dx| finished.height(x + dx, z + dz) == y));
+            (free && finished.get(spot).is_air()).then_some(spot)
         })
     }
 
@@ -240,8 +255,13 @@ impl TerrainGenerator {
 
 impl ColumnGenerator for TerrainGenerator {
     fn generate(&self, pos: ColumnPos) -> Column {
-        // Nothing reads the neighbours yet: PR-303 places features here.
-        let mut column = Column::clone(&self.terrain(pos));
+        let terrain = self.terrain(pos);
+        let mut column = Column::clone(&terrain);
+        let land = &self.terrain.land;
+        let around = |pos| self.terrain(pos);
+        if (self.features).place(&mut column, &terrain, land, around) {
+            self.finish(&mut column);
+        }
         column.stage = ColumnStage::Features;
         column
     }
@@ -259,7 +279,8 @@ impl ColumnGenerator for TerrainGenerator {
     }
 
     /// The block to put the player's feet in: level, dry ground under an open sky, as near to
-    /// the origin as the search finds it. Usually takes well under a millisecond.
+    /// the origin as the search finds it. Usually takes some ten milliseconds, for the columns
+    /// around it.
     ///
     /// If there is no such place within 128 columns of the origin, this is the block above the
     /// ground or the water at x = 0, z = 0. Over open sea that is not dry: the player starts at
@@ -321,7 +342,8 @@ mod tests {
         for pos in (0..64).map(|i| ColumnPos::new(i % 8 * 5, i / 8 * 5)) {
             let [column, plain] = [generator.generate(pos), generator.surface_only(pos)];
             for ((column, plain), empty) in column.sections.iter().zip(&plain.sections).zip(empty) {
-                if Arc::ptr_eq(plain, empty) {
+                // Unless a tree reaches into it.
+                if Arc::ptr_eq(plain, empty) && !column.may_contain(|state| !state.is_air()) {
                     assert!(Arc::ptr_eq(column, empty), "rebuilt for nothing in {pos:?}");
                     shared += 1;
                 }

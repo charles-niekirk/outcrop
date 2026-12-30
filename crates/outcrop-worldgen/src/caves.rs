@@ -236,7 +236,6 @@ mod tests {
     use super::*;
     use crate::TerrainGenerator;
     use crate::density::tests::{Known, content, density_at};
-    use outcrop_protocol::ColumnGenerator;
     use outcrop_types::{BlockPos, BlockState, COLUMN_AREA, MAX_Y};
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -341,7 +340,8 @@ mod tests {
             for pos in
                 [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dz)| ColumnPos::new(x + dx, z + dz))
             {
-                let column = generator.generate(pos);
+                // Before anything stands on it.
+                let column = generator.terrain(pos);
                 let plain = generator.surface_only(pos);
                 let origin = pos.section(0).origin();
                 for i in 0..COLUMN_AREA as i32 {

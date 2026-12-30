@@ -169,7 +169,9 @@ mod tests {
 
     #[test]
     fn a_value_over_its_limit_or_missing_fails() {
-        let budgets = budgets();
+        let mut budgets = budgets();
+        // None is at present.
+        budgets[0].preliminary = Some("without something".into());
         let (text, failed) = table(&budgets, &at_the_limit());
         assert_eq!(failed, Vec::<String>::new());
         assert_eq!(text.matches("not measured yet").count(), 1, "{text}");

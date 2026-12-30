@@ -1,0 +1,42 @@
+// Boulders and ruins. Fields are described in docs/content.md.
+{
+    "boulder": (
+        shape: Boulder(blocks: ["stone", "stone", "cobble"], radius: (min: 1, max: 2)),
+        on: ["grass_block", "snow_block", "gravel"],
+        every: 32,
+        biomes: {"plains": 0.06, "forest": 0.05, "snowy_taiga": 0.1, "mountains": 0.22, "ocean": 0.05},
+    ),
+    "boulder_mossy": (
+        shape: Boulder(blocks: ["mossy_cobble", "cobble", "stone"], radius: (min: 1, max: 3)),
+        on: ["grass_block"],
+        every: 32,
+        biomes: {"forest": 0.12, "plains": 0.02},
+    ),
+    "boulder_sandstone": (
+        shape: Boulder(blocks: ["sandstone"], radius: (min: 1, max: 2)),
+        on: ["sand"],
+        every: 32,
+        biomes: {"desert": 0.12},
+    ),
+    // One in every 256 blocks, where the land allows it.
+    "ruin": (
+        shape: Ruin(
+            walls: ["stone_bricks", "stone_bricks", "mossy_cobble", "cobble"],
+            floor: ["stone_bricks", "cobble", "mossy_cobble"],
+            side: (min: 7, max: 11), height: (min: 4, max: 6),
+        ),
+        on: ["grass_block", "snow_block", "sand", "gravel", "stone"],
+        every: 256,
+        biomes: {"plains": 1.0, "forest": 1.0, "snowy_taiga": 1.0, "mountains": 1.0, "ocean": 1.0},
+    ),
+    "ruin_sandstone": (
+        shape: Ruin(
+            walls: ["sandstone", "sandstone", "sandstone", "bricks"],
+            floor: ["sandstone", "bricks"],
+            side: (min: 7, max: 11), height: (min: 4, max: 6),
+        ),
+        on: ["sand", "sandstone"],
+        every: 256,
+        biomes: {"desert": 1.0},
+    ),
+}
