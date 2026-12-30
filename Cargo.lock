@@ -2317,6 +2317,7 @@ dependencies = [
  "outcrop-save",
  "outcrop-sim",
  "outcrop-types",
+ "outcrop-ui",
  "outcrop-world",
  "outcrop-worldgen",
  "ron",
@@ -2359,8 +2360,12 @@ dependencies = [
  "outcrop-world",
  "outcrop-worldgen",
  "proptest",
+ "ron",
  "rustc-hash 2.1.5",
+ "serde",
+ "tempfile",
  "tracing",
+ "tracing-subscriber",
  "winit",
 ]
 

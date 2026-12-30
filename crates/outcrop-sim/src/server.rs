@@ -8,7 +8,7 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, select, unbounded};
 use outcrop_content::Content;
 use outcrop_jobs::JobPool;
 use outcrop_protocol::{ClientTransport, ColumnGenerator, WorldStore};
-use outcrop_types::{BlockPos, Error, Result, TICKS_PER_SECOND, WorldTime};
+use outcrop_types::{BlockPos, Error, GameMode, Result, TICKS_PER_SECOND, WorldTime};
 
 use crate::Sim;
 use crate::clock::{TickClock, TickStats};
@@ -32,6 +32,10 @@ pub struct ServerConfig {
     /// What time a new world starts at; sunrise, unless said otherwise. A world that is there
     /// already keeps its own.
     pub new_world_time: WorldTime,
+    /// What a new world is called. A world that is there already keeps its own name.
+    pub new_world_name: String,
+    /// The mode of a new world. A world that is there already keeps its own.
+    pub new_world_mode: GameMode,
 }
 
 impl ServerConfig {
@@ -50,6 +54,9 @@ impl ServerConfig {
             jobs,
             transport: TransportKind::default(),
             new_world_time: WorldTime::default(),
+            new_world_name: "New World".into(),
+            // There is nothing to survive on before Phase 4.
+            new_world_mode: GameMode::Creative,
         }
     }
 }
