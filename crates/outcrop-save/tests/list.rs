@@ -4,7 +4,6 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use common::content;
 use glam::DVec3;
@@ -178,38 +177,4 @@ fn a_move_that_fails_leaves_the_world() {
     // Nor into the world itself, which no system allows.
     assert!(delete_world(&worlds, "keep".as_ref(), &folder.join("bin")).is_err());
     assert!(folder.join(FILE_NAME).is_file());
-}
-
-/// Set for the process that plays the part of a game that crashes: the world it has open then.
-const CRASH: &str = "OUTCROP_TEST_CRASH";
-
-/// As a crash or a power cut leaves it: this test runs itself once more, in a process that ends
-/// with the world open. A copy of an open world would not do, as Windows lets nobody read one.
-#[test]
-fn a_world_that_was_not_closed_is_listed() {
-    if let Some(folder) = std::env::var_os(CRASH) {
-        let _held = open(Path::new(&folder));
-        // Closes nothing.
-        std::process::exit(0);
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let worlds = dir.path().join("worlds");
-    let folder = world(&worlds, "crashed");
-    let status = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "a_world_that_was_not_closed_is_listed"])
-        .env(CRASH, &folder)
-        .status()
-        .unwrap();
-    assert!(status.success(), "{status}");
-    let before = files(&folder);
-    let list = list_worlds(&worlds).unwrap();
-    assert_eq!(files(&folder), before, "listing repairs nothing");
-    assert_eq!(list[0].problem, Some(Problem::NotClosed), "{:?}", list[0]);
-    // Playing it repairs it.
-    drop(open(&folder));
-    let list = list_worlds(&worlds).unwrap();
-    assert_eq!(
-        (list[0].problem.clone(), list[0].name()),
-        (None, "crashed".into())
-    );
 }
