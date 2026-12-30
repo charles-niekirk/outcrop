@@ -119,22 +119,23 @@ accounts for:
 | with the caves of PR-302 before | 6.22 to 6.48 ms | 8.6 to 9.1 ms | 15.4 to 15.5 ms | 4.16 to 4.41 ms | 176 to 206 | 4 to 9 frames, 3.7 to 9.1 ms |
 | with the caves of PR-302 after | 6.63, 6.64 ms | 8.3, 8.4 ms | 9.0 ms | 4.63, 4.67 ms | 1, 2 | 3 and 8 frames, 3.3 and 3.5 ms |
 
-**With the trees and plants of PR-303**, three flights, with one of `main` (`0490ef1`) between the first
-two. The load was 3.5 to 7 at their starts with no build running; the desktop was in use:
-
-| | Frame p50 | p99 | GPU p50 | Main thread over 3 ms, longest, and most CPU time | Memory | Column |
-| --- | --- | --- | --- | --- | --- | --- |
-| `main` | 6.74 ms | 9.11 ms | 4.61 ms | 20 frames, 5.8 ms, 3.7 ms | 1.11 GB | 1.37 ms |
-| PR-303 | 7.07, 6.64, 6.76 ms | 9.60, 9.72, 9.53 ms | 5.28, 5.45, 5.00 ms | 14, 7 and 32 frames, 4.2, 31.1 and 5.4 ms, 3.2, 2.6 and 4.6 ms | 1.29, 1.29, 1.30 GB | 2.07, 2.15, 2.12 ms |
-
-The 3 ms are missed in all four. The 31 ms were off the CPU inside `render`, and the five longest frames
-of that flight all came between 3.2 and 4.2 s; no other flight had that. Why was not traced. The flight
-meshes 29.4 million quads instead of 24.4 and ends with 8.0 million on the GPU instead of 6.4.
-
 What exactly the frame waited for was not traced. Spinning instead of sleeping between frames also
 made the long frames go away, when that was tried. The one long frame that is left in two of the
 three flights of `main` waits off the CPU inside `render` as before; with caves most of what is
 left is CPU time.
+
+**With the trees and plants of PR-303**, four flights, and one of `main` (`0490ef1`) right before the
+last of them. The load was 2.6 to 6.9 on 14 cores at their starts. Two more flights are left out, as
+another session compiled and tested during them:
+
+| | Frame p50 | p99 | GPU p50 | Main thread over 3 ms, longest, and most CPU time | Memory | Column |
+| --- | --- | --- | --- | --- | --- | --- |
+| `main` | 6.64 ms | 9.08 ms | 4.66 ms | 18 frames, 16.4 ms, 3.6 ms | 1.11 GB | 1.39 ms |
+| PR-303 | 6.76 to 7.11 ms | 9.5 to 9.8 ms | 5.00 to 5.30 ms | 14 to 32 frames, 4.2 to 18.2 ms, 3.2 to 4.6 ms | 1.29 to 1.30 GB | 2.02 to 2.12 ms |
+
+The 3 ms are missed in all of them. The 16.4 and 18.2 ms were single frames, mostly off the CPU inside
+`render`. Why was not traced. The flight meshes 29.4 million quads instead of 24.4 and ends with 8.0
+million on the GPU instead of 6.4.
 
 **The GPU's clock.** With caves the GPU p50 is 0.2 to 0.5 ms higher since, and that is its clock
 and not more work. macOS chooses the clock by itself: in the flights with the long waits the GPU
