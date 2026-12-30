@@ -95,3 +95,6 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - A window that loses the focus while a world loads does not pause once it is there (`Shell::focus_lost`, review of PR-306).
 - The settings file is renamed into place without being synced first (`SettingsFile::save` in `outcrop-client/src/settings.rs`, review of PR-306).
 - A `Game` is built on the main thread at every entering and leaving of a world, a frame of 14 to 19 ms in release on an M4 Pro, and 105 ms the first time (`Shell::play` and `Shell::open_title`, PR-306).
+- In a world from before PR-303, all explored land that was never edited gets trees, plants and ruins when it is loaded again, as only edited columns are saved. Edited ones stay bare, and crowns and boulders can end at their border (`outcrop-sim/src/chunks.rs`, `outcrop-worldgen`, review of PR-303).
+- Two kinds of ruins with a different `every` can be put into the same column, one through the other. The base pack has only one `every` (`outcrop-worldgen/src/features/ruin.rs`, review of PR-303).
+- If no good start is found, the one at (0, 0) ignores features and may be inside a tree or a boulder (`spawn_within` in `outcrop-worldgen/src/lib.rs`, review of PR-303).

@@ -324,18 +324,18 @@ What stands on the finished ground: trees, boulders, plants and ruins.
 | `on` | list of 1 to 16 block states | required | The ground it stands on. For a ruin, all the ground under it |
 | `every` | a power of two: 64 to 1024 for a ruin, 4 to 32 for trees and boulders, 1 to 32 for the others | required | The land is divided into squares with sides of so many blocks, and each has one spot at random |
 | `biomes` | map from biome to a chance, 0 to 1 | required | How often this is what stands on a spot there. Never in a biome that is left out |
-| `noise` | span | all | Noise from -1 to 1, in patches some 40 blocks wide. Not for ruins |
+| `noise` | span | all | Noise from -1 to 1, in patches some 40 blocks wide. An error for a ruin |
 | `height` | span | all | World y of the ground |
 
 **Features of the same kind with the same `every` share their spots.** At most one of them stands on
 each: their chances in a biome add up, and what is missing to 1 is the chance that the spot stays
-empty. So a wood of two kinds of trees has both in the same squares, never one inside the other. With
+empty. More than 1 in total is an error, also where `noise` or `height` keeps them apart. So a wood of two kinds of trees has both in the same squares, never one inside the other. With
 `every: 8` a column of 32×32 has 16 spots.
 
 | Shape | Fields | Looks |
 | --- | --- | --- |
 | `Tree(...)` | `crown`: `Clouds` or `Tiers`. `trunk`, `leaves`: a block state each. `height`: blocks of trunk, 3 to 24. `width`: how far the crown reaches from the trunk, 1 to 6 | `Clouds`: round clumps of leaves, on boughs too if the trunk has 6 blocks or more. If the trunk has the property `Axis`, boughs lie along it. `Tiers`: layers that get narrower towards a tip |
-| `Boulder(...)` | `blocks`: 1 to 16 block states, one at random for each place. `radius`: 1 to 6 | One or two lumps, half sunk into the ground |
+| `Boulder(...)` | `blocks`: 1 to 16 block states, one at random for each place. `radius`: 1 to 6 | One or two lumps, half sunk into the ground. Over a slope it goes on down to the ground, up to 8 blocks. What is over a cliff, deep water or a hole is left out |
 | `Stack(...)` | `block`. `height`: 1 to 24 | Blocks on top of each other |
 | `Plant(...)` | `block` | One block |
 | `Ruin(...)` | `walls`, `floor`: as `blocks` above. `side`: 5 to 16 blocks. `height` of the tallest corner: 1 to 24 | Broken walls around a floor, levelled into the ground |
@@ -343,8 +343,9 @@ empty. So a wood of two kinds of trees has both in the same squares, never one i
 `height`, `width`, `radius` and `side` are `(min: 5, max: 8)`, both ends included. To make one of
 several blocks more common, name it more than once.
 
-A tree or a boulder also needs four blocks of ground below it, and nothing stands inside a ruin
-except plants. A ruin is one to a square at most: of the columns there, one that the climate says is
+A tree or a boulder also needs four blocks of ground below it. Nothing but plants stands inside a
+ruin or right beside its walls, and up to the height that its walls may have nothing reaches into it
+either: such blocks of crowns and boulders are left out. Crowns may hang over it. A ruin is one to a square at most: of the columns there, one that the climate says is
 dry and level gets it, if it has room.
 
 Where two features meet, the order in the whole world decides: ruins first, then trees, boulders,

@@ -8,7 +8,8 @@
 //! Where two meet, all columns have to agree on who has the place. Therefore there is one order for
 //! the whole world: by kind of feature, then by column, then by square. And whether a block is
 //! placed depends on nothing but what is in its own block column by then, which is known in
-//! whichever chunk column it lies.
+//! whichever chunk column it lies. A ruin never leaves its column, so it is known there too whether
+//! a block column goes through one.
 
 mod canvas;
 mod ruin;
@@ -146,6 +147,7 @@ impl Features {
                     if here {
                         for ruin in ground().ruins.iter().filter(|ruin| group.has(ruin.props)) {
                             ruin.draw(&mut canvas);
+                            canvas.keep_free(ruin.room());
                         }
                     }
                     continue;
@@ -292,7 +294,7 @@ impl Features {
                                 && (-GROUND..TALLEST).contains(&dy),
                             "{dx} {dy} {dz} is out of reach: {props:?}"
                         );
-                        canvas.put([here[0] + dx, y + dy, here[1] + dz], how, state);
+                        canvas.put_outside([here[0] + dx, y + dy, here[1] + dz], how, state);
                     },
                 );
             }

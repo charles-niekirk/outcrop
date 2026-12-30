@@ -27,6 +27,9 @@ const MAX_RADIUS: u8 = 6;
 /// Of a ruin along one side. It has to fit into a column of 32 with room to choose a place.
 const RUIN_SIDES: [u8; 2] = [5, 16];
 
+/// What a sum of chances may be off by.
+const ROUNDING: f32 = 1e-4;
+
 /// From one number to another, both included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -263,6 +266,9 @@ impl Definition for FeatureDef {
             ));
         }
         self.noise.check("noise")?;
+        if matches!(self.shape, FeatureShape::Ruin { .. }) && !self.noise.is_all() {
+            return Err("noise: means nothing for a ruin".into());
+        }
         self.height.check("height")?;
         if let Some((biome, _)) = (self.biomes.iter()).find(|(_, c)| !(0.0..=1.0).contains(*c)) {
             return Err(format!("biomes: the chance in `{biome}` is from 0 to 1"));
@@ -288,6 +294,8 @@ impl FeatureRegistry {
         biomes: &BiomeRegistry,
     ) -> Result<Self> {
         let mut all = Vec::with_capacity(sources.len());
+        // By what shares its spots, and biome.
+        let mut taken: BTreeMap<_, Vec<f32>> = BTreeMap::new();
         for (name, Source { def, file }) in sources {
             let fail =
                 |message: String| content_error(&file, format!("feature `{name}`: {message}"));
@@ -312,6 +320,21 @@ impl FeatureRegistry {
                 height: def.height,
                 chances,
             };
+            // Whoever comes last would never stand anywhere.
+            let taken = (taken.entry(props.order())).or_insert_with(|| vec![0.0; biomes.len()]);
+            for biome in def.biomes.keys() {
+                let id = biomes.id(biome).unwrap_or(BiomeId::UNKNOWN);
+                let Some(taken) = taken.get_mut(id.index()) else {
+                    continue;
+                };
+                *taken += props.chance(id);
+                if *taken > 1.0 + ROUNDING {
+                    return Err(fail(format!(
+                        "biomes: with the others of its kind that have the same `every`, the \
+                         chances in `{biome}` add up to more than 1"
+                    )));
+                }
+            }
             all.push((name.clone(), props));
         }
         // Stable, and they come sorted by name.
@@ -429,6 +452,13 @@ mod tests {
                 "noise",
             ),
             (plant, 1, r#"height: (min: NaN), biomes: {}"#, "height"),
+            (
+                r#"Ruin(walls: ["rock"], floor: ["rock"], side: (min: 5, max: 9),
+                    height: (min: 2, max: 4))"#,
+                256,
+                r#"noise: (min: 0.0), biomes: {"here": 1.0}"#,
+                "noise",
+            ),
             (r#"Plant(block: "gone")"#, 1, here, "gone"),
             (&tree("(min: 5, max: 4)", few), 8, here, "height"),
             (&tree("(min: 5, max: 25)", few), 8, here, "height"),
@@ -460,6 +490,27 @@ mod tests {
                 "{shape} {rest}: {error}"
             );
         }
+    }
+
+    #[test]
+    fn chances_of_what_shares_its_spots_add_up_to_one_at_most() {
+        let plant = |every, chance: f32| {
+            let biomes = format!(r#"biomes: {{"here": {chance}}}"#);
+            feature(r#"Plant(block: "bud")"#, every, &biomes)
+        };
+        let tree = feature(TREE, 4, r#"biomes: {"here": 0.9}"#);
+        let (some, more, other) = (plant(4, 0.6), plant(4, 0.5), plant(8, 0.5));
+        let text = format!(r#"{{"a": {some}, "b": {more}, "c": {tree}}}"#);
+        let error = load(&text).map(|_| ()).unwrap_err();
+        for says in ["`b`", "`here`", "more than 1"] {
+            assert!(error.contains(says), "{error}");
+        }
+        // Another kind and another `every` have spots of their own.
+        load(&format!(r#"{{"a": {some}, "b": {other}, "c": {tree}}}"#)).unwrap();
+        // Ten tenths are a little more than one.
+        let tenths = (0..10).map(|i| format!(r#""{i}": {}"#, plant(1, 0.1)));
+        let tenths: Vec<_> = tenths.collect();
+        load(&format!("{{{}}}", tenths.join(","))).unwrap();
     }
 
     /// The largest of each shape that a pack may ask for.

@@ -1,5 +1,6 @@
 //! The blocks of one column while features are placed in it.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use outcrop_content::{Behaviour, BlockRegistry};
@@ -17,10 +18,27 @@ pub enum How {
     Loose,
     /// Also of leaves.
     Firm,
-    /// The same, and the block goes on downwards until something carries it.
+    /// Of all that carries nothing, water too. The block goes on downwards until something carries
+    /// it, and is left out if that is too far down.
     Rooted,
     /// Of anything.
     Always,
+}
+
+/// The inside of a ruin, walls included. Nothing below its floor belongs to anyone else either.
+#[derive(Clone, Debug)]
+pub struct Room {
+    pub x: Range<i32>,
+    pub z: Range<i32>,
+    /// The highest block that may be part of it.
+    pub top: i32,
+}
+
+impl Room {
+    /// Whether a block that is placed at `y` would be in the room, or its roots would.
+    pub fn takes(&self, [x, y, z]: [i32; 3], how: How) -> bool {
+        self.x.contains(&x) && self.z.contains(&z) && (y <= self.top || how == How::Rooted)
+    }
 }
 
 pub struct Canvas<'a> {
@@ -30,6 +48,8 @@ pub struct Canvas<'a> {
     sections: &'a mut [Arc<Section>; SECTIONS_PER_COLUMN],
     /// The sections that were changed, unpacked.
     open: [Option<Box<[BlockState; SECTION_VOLUME]>>; SECTIONS_PER_COLUMN],
+    /// Of the ruins in this column. No other ruin reaches into it.
+    rooms: Vec<Room>,
 }
 
 impl<'a> Canvas<'a> {
@@ -43,6 +63,7 @@ impl<'a> Canvas<'a> {
             leaves,
             sections,
             open: std::array::from_fn(|_| None),
+            rooms: Vec::new(),
         }
     }
 
@@ -79,6 +100,18 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// From now on `put_outside` leaves this place alone.
+    pub fn keep_free(&mut self, room: Room) {
+        self.rooms.push(room);
+    }
+
+    /// The same as `put`, but not inside a ruin.
+    pub fn put_outside(&mut self, at: [i32; 3], how: How, state: BlockState) {
+        if !self.rooms.iter().any(|room| room.takes(at, how)) {
+            self.put(at, how, state);
+        }
+    }
+
     /// Does nothing outside the column.
     pub fn put(&mut self, [x, y, z]: [i32; 3], how: How, state: BlockState) {
         let inside = 0..SECTION_SIZE;
@@ -88,18 +121,21 @@ impl<'a> Canvas<'a> {
         let before = self.get([x, y, z]);
         let free = match how {
             How::Loose => before.is_air(),
-            How::Firm | How::Rooted => self.gives_way(before),
+            How::Firm => self.gives_way(before),
+            How::Rooted => !self.carries(before),
             How::Always => true,
         };
         if !free {
             return;
         }
         let lowest = match how {
-            How::Rooted => (y - ROOTS..y)
-                .rev()
-                .take_while(|&below| self.gives_way(self.get([x, below, z])))
-                .last()
-                .unwrap_or(y),
+            How::Rooted => {
+                let mut below = (y - ROOTS - 1..y).rev();
+                let Some(ground) = below.find(|&y| self.carries(self.get([x, y, z]))) else {
+                    return;
+                };
+                ground + 1
+            }
             _ => y,
         };
         for y in lowest..=y {
@@ -124,6 +160,11 @@ impl<'a> Canvas<'a> {
 
     fn gives_way(&self, state: BlockState) -> bool {
         state.is_air() || self.leaves.binary_search(&state).is_ok()
+    }
+
+    /// Whether a boulder may lie on it: not on water, nor on leaves.
+    fn carries(&self, state: BlockState) -> bool {
+        self.blocks.props(state).collision && !self.gives_way(state)
     }
 
     /// Puts the sections back that were changed. Returns whether there are any.

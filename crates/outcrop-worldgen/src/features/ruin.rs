@@ -6,6 +6,7 @@ use outcrop_content::{FeatureProps, FeatureShape};
 use outcrop_types::{BlockPos, BlockState, ColumnPos, MAX_Y, SEA_LEVEL, SECTION_SIZE};
 use outcrop_world::Column;
 
+use super::canvas::Room;
 use super::{Canvas, Dice, Features, Group, How, TALLEST};
 use crate::biome::Land;
 
@@ -146,6 +147,21 @@ impl<'a> Ruin<'a> {
             (self.corner[axis] - 1..=self.corner[axis] + self.size[axis]).contains(&v)
         };
         near(x, 0) && near(z, 1)
+    }
+
+    /// Where nothing else may be, but for what grows on the ground that is left. Crowns may hang
+    /// over it.
+    pub fn room(&self) -> Room {
+        let FeatureShape::Ruin { height, .. } = self.props.shape else {
+            unreachable!("only ruins are made into one");
+        };
+        let along = |axis: usize| self.corner[axis]..self.corner[axis] + self.size[axis];
+        Room {
+            x: along(0),
+            z: along(1),
+            // Walls are ragged, by one block at most.
+            top: self.floor + i32::from(height.max) + 1,
+        }
     }
 
     pub fn draw(&self, canvas: &mut Canvas) {

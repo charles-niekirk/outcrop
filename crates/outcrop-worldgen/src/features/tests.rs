@@ -5,6 +5,7 @@ use outcrop_content::Behaviour;
 use outcrop_protocol::ColumnGenerator;
 use outcrop_types::{MIN_Y, SECTION_VOLUME, SECTIONS_PER_COLUMN};
 
+use super::canvas::Room;
 use super::*;
 use crate::TerrainGenerator;
 use crate::density::tests::content;
@@ -79,6 +80,8 @@ struct Slow {
     first: ColumnPos,
     edge: i32,
     blocks: HashMap<[i32; 3], BlockState>,
+    /// The ruins, in world coordinates.
+    rooms: Vec<Room>,
     columns: HashMap<ColumnPos, Arc<Column>>,
 }
 
@@ -113,6 +116,7 @@ impl Slow {
             first,
             edge,
             blocks: HashMap::new(),
+            rooms: Vec::new(),
             columns: near(-2, edge + 2)
                 .map(|pos| (pos, generator.terrain(pos)))
                 .collect(),
@@ -126,6 +130,7 @@ impl Slow {
             let mut canvas = Canvas::new(&content.blocks, &features.leaves, &mut column.sections);
             for ruin in &ground.ruins {
                 ruin.draw(&mut canvas);
+                slow.rooms.push(in_world(ruin, pos));
             }
             canvas.finish();
             slow.columns.insert(pos, Arc::new(column));
@@ -134,27 +139,49 @@ impl Slow {
             .flat_map(|pos| All { generator }.of(pos))
             .collect();
         all.sort_by_key(|whole| whole.order);
-        let leaves: HashSet<_> = features.leaves.iter().copied().collect();
         for whole in all {
             for (at, how, state) in whole.blocks {
-                let soft = |s: BlockState| s.is_air() || leaves.contains(&s);
+                let there = slow.get(at);
                 let free = match how {
-                    How::Loose => slow.get(at).is_air(),
-                    How::Firm | How::Rooted => soft(slow.get(at)),
+                    How::Loose => there.is_air(),
+                    How::Firm => there.is_air() || features.leaves.contains(&there),
+                    How::Rooted => !carries(features, there),
                     How::Always => true,
                 };
-                if !free {
+                if !free || slow.rooms.iter().any(|room| room.takes(at, how)) {
                     continue;
                 }
-                slow.set(&content.blocks, at, state);
-                let mut below = [at[0], at[1] - 1, at[2]];
-                while how == How::Rooted && at[1] - below[1] <= 8 && soft(slow.get(below)) {
-                    slow.set(&content.blocks, below, state);
-                    below[1] -= 1;
+                let mut lowest = at;
+                if how == How::Rooted {
+                    let down = |[x, y, z]: [i32; 3]| [x, y - 1, z];
+                    while !carries(features, slow.get(down(lowest))) && at[1] - lowest[1] <= 8 {
+                        lowest = down(lowest);
+                    }
+                    if at[1] - lowest[1] > 8 {
+                        continue;
+                    }
+                }
+                for y in lowest[1]..=at[1] {
+                    slow.set(&content.blocks, [at[0], y, at[2]], state);
                 }
             }
         }
         slow
+    }
+}
+
+/// Whether something may lie on this block without hanging in the air.
+fn carries(features: &Features, state: BlockState) -> bool {
+    features.content.blocks.props(state).collision && !features.leaves.contains(&state)
+}
+
+fn in_world(ruin: &Ruin, pos: ColumnPos) -> Room {
+    let origin = pos.section(0).origin();
+    let Room { x, z, top } = ruin.room();
+    Room {
+        x: x.start + origin.x..x.end + origin.x,
+        z: z.start + origin.z..z.end + origin.z,
+        top,
     }
 }
 
@@ -268,15 +295,191 @@ fn compare_with_the_slow_reference(content: &Arc<Content>, areas: &[(u64, Column
     crossed
 }
 
-/// Columns of seed 1 with spots right over a cave: without the look at the ground, seven trees or
-/// boulders would stand there. Such places move when caves or spots do.
+/// Boulders end where the ground does, at cliffs, shores and the mouths of caves.
+#[test]
+fn no_boulder_hangs_in_the_air() {
+    // Of a block that nothing else is made of.
+    let content = with_features(
+        r#"{"rock": (
+            shape: Boulder(blocks: ["red_wool"], radius: (min: 1, max: 6)),
+            on: ["grass_block", "snow_block", "stone", "sand", "gravel"], every: 8,
+            biomes: {"forest": 0.3, "snowy_taiga": 0.3, "mountains": 0.3, "plains": 0.3,
+                "ocean": 0.3},
+        )}"#,
+    );
+    let rock = content.blocks.state("red_wool").unwrap();
+    let (mut placed, mut left_out, mut wet) = (0, 0, 0);
+    // And both shores of the bay at the start.
+    for (seed, first) in AREAS.into_iter().chain([(1, ColumnPos::new(-2, -2))]) {
+        let generator = TerrainGenerator::new(seed, Arc::clone(&content)).unwrap();
+        let features = &generator.features;
+        for pos in (0..16).map(|i| first.offset(i % 4, i / 4)) {
+            let blocks = flat(&generator.generate(pos));
+            for (at, _) in blocks.iter().enumerate().filter(|(_, s)| **s == rock) {
+                let below = blocks[at - COLUMN_AREA];
+                let what = content.blocks.name(below);
+                assert!(
+                    carries(features, below),
+                    "one hangs over {what} in {pos:?}, seed {seed}"
+                );
+                placed += 1;
+            }
+            // How many blocks have nothing under them for a long way.
+            let terrain = generator.terrain(pos);
+            for whole in (All {
+                generator: &generator,
+            })
+            .of(pos)
+            {
+                let rocks = whole.blocks.iter().filter(|(.., state)| *state == rock);
+                let own = rocks.filter(|([x, y, z], ..)| BlockPos::new(*x, *y, *z).column() == pos);
+                let own: Vec<_> = own.collect();
+                left_out += (own.iter())
+                    .filter(|([x, y, z], ..)| {
+                        let mut down = y - 9..=*y;
+                        down.all(|y| !carries(features, terrain.get(BlockPos::new(*x, y, *z))))
+                    })
+                    .count();
+                // And how many have water there.
+                wet += (own.iter())
+                    .filter(|([x, y, z], ..)| {
+                        let below = terrain.get(BlockPos::new(*x, y - 1, *z));
+                        !below.is_air() && !carries(features, below)
+                    })
+                    .count();
+            }
+        }
+    }
+    assert!(wet > 20, "no shore here: {wet}");
+    assert!(placed > 10_000, "{placed}");
+    assert!(left_out > 100, "the rule is not needed here: {left_out}");
+}
+
+/// Up to the top of its walls there is nothing in a ruin but itself and plants, also where trees
+/// and boulders grow all around it.
+#[test]
+fn nothing_reaches_into_a_ruin() {
+    let on = r#"on: ["grass_block", "snow_block", "sand", "gravel", "stone"], every: 4"#;
+    let biomes = r#"biomes: {"forest": 0.3, "snowy_taiga": 0.3, "mountains": 0.3, "plains": 0.3,
+        "ocean": 0.3, "desert": 0.3}"#;
+    let content = with_features(&format!(
+        r#"{{
+            "a": (shape: Tree(crown: Clouds, trunk: "log", leaves: "leaves",
+                height: (min: 3, max: 9), width: (min: 3, max: 5)), {on}, {biomes}),
+            "b": (shape: Boulder(blocks: ["red_wool"], radius: (min: 2, max: 6)), {on}, {biomes}),
+        }}"#
+    ));
+    let generator = TerrainGenerator::new(1, Arc::clone(&content)).unwrap();
+    let features = &generator.features;
+    let land = &generator.terrain.land;
+    let plants: HashSet<_> = (content.features.iter())
+        .filter_map(|(_, props)| match props.shape {
+            FeatureShape::Plant { block } => Some(block),
+            _ => None,
+        })
+        .collect();
+    let group = features.groups().find(Group::is_ruin).unwrap();
+    // By how they stand: in the same column as the ruin, or in the next.
+    let (mut ruins, mut kept_out) = (0, [0; 2]);
+    for number in 0..16 {
+        let corner = ColumnPos::new((number % 4 - 2) * 8, (number / 4 - 2) * 8);
+        let region = ruin::region(features, &group, land, &mut Vec::new(), corner);
+        let Some(pos) = (0..64)
+            .map(|i| corner.offset(i % 8, i / 8))
+            .find(|pos| region.is_in(*pos))
+        else {
+            continue;
+        };
+        let terrain = generator.terrain(pos);
+        let Some(ruin) = Ruin::find(features, &group, region, &terrain) else {
+            continue;
+        };
+        ruins += 1;
+        let mut alone = Column::clone(&terrain);
+        let mut canvas = Canvas::new(&content.blocks, &features.leaves, &mut alone.sections);
+        ruin.draw(&mut canvas);
+        canvas.finish();
+        let column = generator.generate(pos);
+        let room = in_world(&ruin, pos);
+        for (x, z) in (room.x.clone()).flat_map(|x| room.z.clone().map(move |z| (x, z))) {
+            for y in MIN_Y..=room.top {
+                let at = BlockPos::new(x, y, z);
+                let (got, own) = (column.get(at), alone.get(at));
+                assert!(
+                    got == own || own.is_air() && plants.contains(&got),
+                    "{} in the ruin at {at:?}, not {}",
+                    content.blocks.name(got),
+                    content.blocks.name(own)
+                );
+            }
+        }
+        for near in (0..9).map(|i| pos.offset(i % 3 - 1, i / 3 - 1)) {
+            for whole in (All {
+                generator: &generator,
+            })
+            .of(near)
+            {
+                let mut blocks = whole.blocks.iter();
+                let enters = blocks.any(|(at, how, _)| room.takes(*at, *how));
+                kept_out[usize::from(near != pos)] += usize::from(enters);
+            }
+        }
+    }
+    assert!(ruins >= 6, "{ruins}");
+    assert!(kept_out.iter().all(|&n| n >= 5), "{kept_out:?}");
+}
+
+/// Columns of seed 1 with spots right over a cave, where trees or boulders would stand without the
+/// look at the ground. Such places move when caves or spots do: `spots_over_caves` finds others.
 const HOLLOW: [ColumnPos; 2] = [ColumnPos::new(-39, 2), ColumnPos::new(-42, 3)];
+
+/// How many trees and boulders do not stand in a column only because the ground there is hollow.
+fn spots_over_caves(generator: &TerrainGenerator, pos: ColumnPos) -> usize {
+    let features = &generator.features;
+    let land = &generator.terrain.land;
+    let terrain = generator.terrain(pos);
+    let stone = generator.content.blocks.state("stone").unwrap();
+    let mut filled = Column::clone(&terrain);
+    let origin = pos.section(0).origin();
+    for i in 0..COLUMN_AREA as i32 {
+        let (x, z) = (origin.x + i % SECTION_SIZE, origin.z + i / SECTION_SIZE);
+        let top = terrain.height(x, z);
+        for at in (top - GROUND..top).map(|y| BlockPos::new(x, y, z)) {
+            if filled.get(at).is_air() {
+                filled.set(at, stone);
+            }
+        }
+    }
+    let [as_it_is, filled] = [terrain, Arc::new(filled)]
+        .map(|terrain| features.ground(terrain, land, &mut Vec::new(), false));
+    let groups = (features.groups()).filter(|group| !group.is_ruin() && group.reach > 0);
+    groups
+        .flat_map(|group| {
+            let spots = group.spots().filter(|spot| {
+                let stands = |ground: &Ground| {
+                    let mut dice = features.dice(group.salt, pos, *spot);
+                    let at = group.spot(*spot, &mut dice);
+                    let share = dice.share();
+                    (features.standing(&group, ground, at, share, dice)).is_some()
+                };
+                stands(&filled) && !stands(&as_it_is)
+            });
+            spots.collect::<Vec<_>>()
+        })
+        .count()
+}
 
 /// Every tree has its whole trunk, stands on solid ground, and no other is beside it.
 #[test]
 fn trees_stand_on_solid_ground_with_room_around_them() {
     let content = content();
     let generator = TerrainGenerator::new(1, Arc::clone(&content)).unwrap();
+    for pos in HOLLOW {
+        assert!(
+            spots_over_caves(&generator, pos) > 0,
+            "none is over a cave in {pos:?}: take another column"
+        );
+    }
     let mut trunks = HashSet::new();
     let (mut heights, mut shapes) = (HashSet::new(), HashSet::new());
     let areas = AREAS.iter().filter(|(seed, _)| *seed == 1);

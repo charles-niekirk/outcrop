@@ -137,7 +137,7 @@ fn tiers(height: i32, width: i32, leaves: BlockState, dice: &mut Dice, put: &mut
     }
 }
 
-/// Part of a boulder. What hangs over sloping ground goes on down to it.
+/// Part of a boulder. What hangs over sloping ground goes on down to it, and over a cliff it ends.
 fn lump(
     [cx, cy, cz]: [i32; 3],
     radius: i32,
@@ -154,8 +154,8 @@ fn lump(
                 if fx * fx + fz * fz + fy * fy * 1.2 > size * size {
                     continue;
                 }
-                let how = if y == 0 { How::Rooted } else { How::Firm };
-                put([cx + x, cy + y, cz + z], how, dice.one_of(blocks));
+                // All of them, so that nothing is left over a root that has found no ground.
+                put([cx + x, cy + y, cz + z], How::Rooted, dice.one_of(blocks));
             }
         }
     }
