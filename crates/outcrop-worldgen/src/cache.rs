@@ -1,6 +1,6 @@
 //! A bounded cache of finished stages, shared by all threads that generate.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use outcrop_types::ColumnPos;
 
@@ -8,8 +8,9 @@ use outcrop_types::ColumnPos;
 const SHARD_BITS: i32 = 2;
 const SHARDS: usize = 1 << (2 * SHARD_BITS);
 /// Features read a 3×3 neighbourhood, and columns load in rings around the player. All shards
-/// together hold several rings at a view radius of 16.
-const PER_SHARD: usize = 16;
+/// together hold the three rings that are read at a time at a view radius of 16, of some 110 columns
+/// each.
+const PER_SHARD: usize = 24;
 
 /// Keeps the values used last, at most `SHARDS * PER_SHARD`. Values are cheap to clone (`Arc`).
 #[derive(Debug)]
@@ -28,7 +29,8 @@ struct Shard<T> {
 struct Entry<T> {
     pos: ColumnPos,
     used: u64,
-    value: T,
+    /// Empty while the first thread that asked for it is still at work.
+    value: Arc<OnceLock<T>>,
 }
 
 impl<T: Clone> StageCache<T> {
@@ -43,19 +45,15 @@ impl<T: Clone> StageCache<T> {
         }
     }
 
-    /// The cached value, or a new one from `make`.
+    /// The cached value, or a new one from `make`, which must not ask for the same column.
     ///
-    /// No lock is held while `make` runs. Two threads that miss the same column at the same time
-    /// both compute it, which wastes a little work but never waits; since stages are pure
-    /// functions, both get the same value.
+    /// No lock on the cache is held while `make` runs. A thread that asks for a column which another
+    /// one is making waits for it. That is never longer than making it once more would take, and
+    /// neighbours are made at the same time so often that doing so doubled the work.
     pub fn get_or_make(&self, pos: ColumnPos, make: impl FnOnce() -> T) -> T {
-        if let Some(value) = self.shard(pos).find(pos) {
-            return value;
-        }
-        let value = make();
-        // Dropped after the lock is released: freeing a column takes a while.
-        let _evicted = self.shard(pos).insert(pos, value.clone());
-        value
+        // What is evicted is dropped after the lock is released: freeing a column takes a while.
+        let (value, _evicted) = self.shard(pos).entry(pos);
+        value.get_or_init(make).clone()
     }
 
     fn shard(&self, pos: ColumnPos) -> MutexGuard<'_, Shard<T>> {
@@ -76,42 +74,36 @@ impl<T: Clone> StageCache<T> {
     }
 }
 
-impl<T: Clone> Shard<T> {
-    fn find(&mut self, pos: ColumnPos) -> Option<T> {
+impl<T> Shard<T> {
+    /// The place for a column, and what had to go for it.
+    fn entry(&mut self, pos: ColumnPos) -> (Arc<OnceLock<T>>, Option<Entry<T>>) {
         self.clock += 1;
-        let entry = self.entries.iter_mut().find(|entry| entry.pos == pos)?;
-        entry.used = self.clock;
-        Some(entry.value.clone())
-    }
-
-    /// Returns what had to go.
-    fn insert(&mut self, pos: ColumnPos, value: T) -> Option<T> {
-        self.clock += 1;
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.pos == pos) {
+            entry.used = self.clock;
+            return (Arc::clone(&entry.value), None);
+        }
         let new = Entry {
             pos,
             used: self.clock,
-            value,
+            value: Arc::default(),
         };
-        // Another thread may have been faster.
-        let same = self.entries.iter().position(|entry| entry.pos == pos);
-        let slot = match same {
-            Some(slot) => slot,
-            None if self.entries.len() < PER_SHARD => {
-                self.entries.push(new);
-                return None;
-            }
-            None => {
-                let oldest = self.entries.iter().enumerate();
-                oldest.min_by_key(|(_, entry)| entry.used)?.0
-            }
-        };
-        Some(std::mem::replace(&mut self.entries[slot], new).value)
+        let value = Arc::clone(&new.value);
+        if self.entries.len() < PER_SHARD {
+            self.entries.push(new);
+            return (value, None);
+        }
+        let oldest = self.entries.iter_mut().min_by_key(|entry| entry.used);
+        (value, oldest.map(|oldest| std::mem::replace(oldest, new)))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Barrier;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
+    use std::time::Duration;
 
     #[test]
     fn stays_bounded_and_returns_the_value_of_the_position() {
@@ -143,12 +135,26 @@ mod tests {
         assert_eq!(cache.get_or_make(pos(1), || 99), 99);
     }
 
+    /// However many threads ask for a column at once, one makes it and all get it.
     #[test]
-    fn a_race_leaves_one_entry() {
+    fn a_race_makes_it_once() {
+        const THREADS: usize = 8;
         let cache = StageCache::new();
-        let pos = ColumnPos::new(3, 3);
-        // The inner call finishes first, as another thread could.
-        cache.get_or_make(pos, || cache.get_or_make(pos, || 1));
-        assert_eq!(cache.len(), 1);
+        let made = AtomicUsize::new(0);
+        let start = Barrier::new(THREADS);
+        thread::scope(|scope| {
+            for _ in 0..THREADS {
+                scope.spawn(|| {
+                    start.wait();
+                    let value = cache.get_or_make(ColumnPos::new(3, 3), || {
+                        // Time for the others to come.
+                        thread::sleep(Duration::from_millis(20));
+                        made.fetch_add(1, Ordering::Relaxed)
+                    });
+                    assert_eq!(value, 0);
+                });
+            }
+        });
+        assert_eq!((made.into_inner(), cache.len()), (1, 1));
     }
 }

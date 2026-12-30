@@ -92,13 +92,13 @@ const HASHES: [(u64, [u64; PLACES.len()]); 3] = [
     (
         1,
         [
-            0xD5B3_3FC2_AC57_C84E,
-            0x5C4C_D088_9428_6862,
-            0xA102_1460_D381_E0C1,
+            0x1E8C_A8BA_41FF_6D9E,
+            0x97B7_2B3E_ECF4_7D5C,
+            0xBC02_6536_83C3_E614,
             0xAE0A_4DEA_DAF1_75CE,
             0x8CD7_8776_7652_D842,
             0x6ACE_52B0_5D24_DC15,
-            0x3914_5F28_B4D0_E761,
+            0xF8F2_1BB4_5312_0C67,
         ],
     ),
     (
@@ -109,19 +109,19 @@ const HASHES: [(u64, [u64; PLACES.len()]); 3] = [
             0xB378_19F4_6346_2F4D,
             0xBA40_AB1A_EA98_6BFD,
             0x7009_EA8E_E050_309C,
-            0xE1BD_99EF_0B61_7862,
-            0xC8B3_F2EE_3809_0290,
+            0x6F6C_A5C3_915C_DD26,
+            0xC92B_96BE_CB8C_9F79,
         ],
     ),
     (
         0xFEDC_BA98_7654_3210,
         [
-            0xADFE_2CFC_5797_4392,
-            0xBA06_330B_F3A7_0C06,
+            0x5CE1_F9F6_6636_056E,
+            0x5B63_451D_47DC_8F08,
             0x047A_24D7_BF7A_5F51,
             0xF103_71E9_5B4D_897E,
-            0xDBD9_5542_E05E_D782,
-            0x799F_FD96_656E_1DBA,
+            0x6564_5A68_A2A9_3883,
+            0xE580_A09D_61E2_B620,
             0x09C9_938D_515B_5A79,
         ],
     ),
@@ -171,7 +171,7 @@ fn shuffled(len: usize, mut seed: u64) -> Vec<usize> {
 #[test]
 fn order_and_threads_do_not_matter() {
     // More columns than the cache holds, so some are made again after they were dropped.
-    const EDGE: i32 = 18;
+    const EDGE: i32 = 20;
     let content = content();
     let places: Vec<_> = (0..EDGE * EDGE)
         .map(|i| ColumnPos::new(i % EDGE + 28, i / EDGE + 28))

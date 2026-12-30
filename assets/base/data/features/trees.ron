@@ -1,0 +1,55 @@
+// Trees and cacti. Fields are described in docs/content.md.
+{
+    "oak": (
+        shape: Tree(
+            crown: Clouds, trunk: "log", leaves: "leaves",
+            height: (min: 5, max: 8), width: (min: 2, max: 3),
+        ),
+        on: ["grass_block"],
+        every: 8,
+        // Some glades stay open.
+        noise: (min: -0.42),
+        height: (max: 150),
+        biomes: {"forest": 0.5, "plains": 0.015, "ocean": 0.06, "mountains": 0.06},
+    ),
+    // Here and there one that has outgrown the others.
+    "oak_old": (
+        shape: Tree(
+            crown: Clouds, trunk: "log", leaves: "leaves",
+            height: (min: 10, max: 13), width: (min: 3, max: 4),
+        ),
+        on: ["grass_block"],
+        every: 8,
+        noise: (min: -0.42),
+        height: (max: 130),
+        biomes: {"forest": 0.04, "plains": 0.004},
+    ),
+    "pine": (
+        shape: Tree(
+            crown: Tiers, trunk: "pine_log", leaves: "pine_leaves",
+            height: (min: 7, max: 12), width: (min: 2, max: 3),
+        ),
+        on: ["grass_block", "snow_block"],
+        every: 8,
+        noise: (min: -0.42),
+        height: (max: 165),
+        biomes: {"snowy_taiga": 0.42, "mountains": 0.12, "forest": 0.05},
+    ),
+    "pine_tall": (
+        shape: Tree(
+            crown: Tiers, trunk: "pine_log", leaves: "pine_leaves",
+            height: (min: 13, max: 18), width: (min: 3, max: 4),
+        ),
+        on: ["grass_block", "snow_block"],
+        every: 8,
+        noise: (min: 0.1),
+        height: (max: 140),
+        biomes: {"snowy_taiga": 0.1, "mountains": 0.02},
+    ),
+    "cactus": (
+        shape: Stack(block: "cactus", height: (min: 1, max: 4)),
+        on: ["sand"],
+        every: 8,
+        biomes: {"desert": 0.12},
+    ),
+}

@@ -1,7 +1,7 @@
 # Content packs
 
-Blocks, items, biomes, ores and animations are data. `Content::load` reads them from packs; the game asks the
-registries for properties and never names a block, item or biome. The shipped pack is `assets/base`.
+Blocks, items, biomes, ores, features and animations are data. `Content::load` reads them from packs; the
+game asks the registries for properties and never names a block, item or biome. The shipped pack is `assets/base`.
 
 ## Layout
 
@@ -13,6 +13,7 @@ registries for properties and never names a block, item or biome. The shipped pa
     biomes/*.ron
     animations/*.ron
     ores/*.ron
+    features/*.ron
   lang/*.ron
   textures/**/*.png
   sounds/*.wav
@@ -296,6 +297,64 @@ loses what lies in air, lava or other blocks than its host. Where two meet, the 
 first has the place. At most 64 ores, and all together at most 32,768 blocks in a column
 (`veins` × `size`, added up). The seed, the name of the ore and the position decide where veins lie,
 so another ore in a pack moves none of the others'.
+
+## Features
+
+What stands on the finished ground: trees, boulders, plants and ruins.
+
+```ron
+{
+    "oak": (
+        shape: Tree(
+            crown: Clouds, trunk: "log", leaves: "leaves",
+            height: (min: 5, max: 8), width: (min: 2, max: 3),
+        ),
+        on: ["grass_block"],
+        every: 8,
+        noise: (min: -0.42),
+        height: (max: 150),
+        biomes: {"forest": 0.5, "plains": 0.015},
+    ),
+}
+```
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `shape` | see below | required | What it is made of and how large it gets |
+| `on` | list of 1 to 16 block states | required | The ground it stands on. For a ruin, all the ground under it |
+| `every` | a power of two: 64 to 1024 for a ruin, 4 to 32 for trees and boulders, 1 to 32 for the others | required | The land is divided into squares with sides of so many blocks, and each has one spot at random |
+| `biomes` | map from biome to a chance, 0 to 1 | required | How often this is what stands on a spot there. Never in a biome that is left out |
+| `noise` | span | all | Noise from -1 to 1, in patches some 40 blocks wide. Not for ruins |
+| `height` | span | all | World y of the ground |
+
+**Features of the same kind with the same `every` share their spots.** At most one of them stands on
+each: their chances in a biome add up, and what is missing to 1 is the chance that the spot stays
+empty. So a wood of two kinds of trees has both in the same squares, never one inside the other. With
+`every: 8` a column of 32×32 has 16 spots.
+
+| Shape | Fields | Looks |
+| --- | --- | --- |
+| `Tree(...)` | `crown`: `Clouds` or `Tiers`. `trunk`, `leaves`: a block state each. `height`: blocks of trunk, 3 to 24. `width`: how far the crown reaches from the trunk, 1 to 6 | `Clouds`: round clumps of leaves, on boughs too if the trunk has 6 blocks or more. If the trunk has the property `Axis`, boughs lie along it. `Tiers`: layers that get narrower towards a tip |
+| `Boulder(...)` | `blocks`: 1 to 16 block states, one at random for each place. `radius`: 1 to 6 | One or two lumps, half sunk into the ground |
+| `Stack(...)` | `block`. `height`: 1 to 24 | Blocks on top of each other |
+| `Plant(...)` | `block` | One block |
+| `Ruin(...)` | `walls`, `floor`: as `blocks` above. `side`: 5 to 16 blocks. `height` of the tallest corner: 1 to 24 | Broken walls around a floor, levelled into the ground |
+
+`height`, `width`, `radius` and `side` are `(min: 5, max: 8)`, both ends included. To make one of
+several blocks more common, name it more than once.
+
+A tree or a boulder also needs four blocks of ground below it, and nothing stands inside a ruin
+except plants. A ruin is one to a square at most: of the columns there, one that the climate says is
+dry and level gets it, if it has room.
+
+Where two features meet, the order in the whole world decides: ruins first, then trees, boulders,
+stacks and plants, and within a kind by `every`, then by the place. Leaves only take the place of
+air; trunks and boulders also that of leaves. A block that keeps light off turns what `spreads` below
+it into what it grows `over`, as time would. The seed and the place decide where features stand. At
+most 256 in all packs.
+
+No feature reaches further than the 32 blocks of a column (`FeatureShape::reach`), as a column looks
+at those of the 3×3 around it and no further. `outcrop-worldgen/src/features` draws the shapes.
 
 ## Text
 

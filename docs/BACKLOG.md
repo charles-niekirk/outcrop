@@ -7,8 +7,6 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - Remove `TestPattern` and its golden image from `outcrop-render`: since PR-103 the app draws `DebugBoxes` through `Renderer`.
 - The debug overlay and the contact sheets have bitmap fonts of their own (`outcrop-render/src/overlay/font.txt`). They could use the one of the interface (`xtask/src/textures/ui_font.txt`), which has more letters (PR-305).
 - A `Lost` surface is only reconfigured (`outcrop-render/src/surface.rs`), while wgpu 30 says to recreate it through `Instance::create_surface`. Device loss is not handled either.
-- PR-303: the lock of the stage cache (`outcrop-worldgen/src/cache.rs`) took about 8.5 µs per call when 8 threads read the same nine columns. Measure it once features read their neighbours.
-- PR-303: AO and light cost 2.35× the quads at 1/100 trees per block of ground, 2.54× at 1/45 and 2.83× at 1/20 (synthetic hills). Dense forest passes ADR 0003's 2.5× limit: measure again on real terrain and forests.
 - A client dismissed while its channel is full sees the connection close without the reason (`outcrop-sim/src/session.rs`). Matters once there is a network transport.
 - `Image::load_png` (`outcrop-render/src/image.rs`) allocates whatever size the PNG header claims. Only tests call it; block textures have their own reader (PR-107).
 - PR-601: 6 million drawn quads take 14 ms of GPU time on an M4 Pro (PR-107's synthetic scene), against about 1 ms for generated terrain at radius 16. Look there if forests or view distance raise the quad count.
@@ -83,3 +81,5 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - The light of lava is 32 KB per section in the two lowest layers of the world (`outcrop-world`, PR-302).
 - PR-601: with caves, the longest main-thread frame of a flight was 10 to 19 ms in three runs, off the CPU inside `render`, and the most CPU time of a frame 3.3 to 3.5 ms; `docs/BUDGETS.md` has 3.3 and 3.5 ms for the longest. Not traced (PR-302).
 - PR-602: the app's tests have failed twice on Windows CI with `wgpu error: Out of Memory`, once on a branch without caves (PR-204) and once with them (`an_edit_is_in_the_picture_when_the_game_says_so`); cause unknown. On a Mac their peak memory with four threads is about 1.05 GB with caves and 0.9 GB without (`app/outcrop`, PR-302).
+- Leaves are drawn on all six sides also where they touch each other (`outcrop-mesh/src/mesher.rs`), and most quads of a crown are inside it. Leaving out faces between two blocks of the same leaves would make forests much cheaper, but less dense to look at (PR-303).
+- `cargo xtask bench flythrough` still notes "preliminary: no features" next to the number of columns (`app/outcrop/src/bench.rs`). Features are in since PR-303, which left `app` to PR-306.

@@ -6,12 +6,16 @@ mod common;
 use std::collections::HashMap;
 use std::hint::black_box;
 use std::io::Write;
+use std::sync::Arc;
 
 use common::World;
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-use outcrop_content::BlockRegistry;
+use outcrop_content::{BlockRegistry, Content};
 use outcrop_mesh::{Neighbourhood, Quad, QuadFields, Scratch, SectionMesh, layout, mesh_section};
-use outcrop_world::Light;
+use outcrop_protocol::ColumnGenerator;
+use outcrop_types::{ColumnPos, LocalPos, SECTION_VOLUME};
+use outcrop_world::{Light, light_column};
+use outcrop_worldgen::TerrainGenerator;
 
 /// How many different landscapes to measure of each kind.
 const SEEDS: u32 = 16;
@@ -56,6 +60,57 @@ fn remerged(mesh: &SectionMesh, simplify: impl Fn(&mut QuadFields)) -> usize {
         }
     }
     count
+}
+
+/// Lit sections of generated forest with something of a tree in them, and of these the sixteen with
+/// the most leaves.
+fn forests(content: &Arc<Content>) -> [Vec<Neighbourhood>; 2] {
+    let generator = TerrainGenerator::new(1, Arc::clone(content)).expect("a complete pack");
+    let forest = content.biomes.id("forest").expect("in the base pack");
+    let leaves = ["leaves", "pine_leaves"].map(|name| content.blocks.state(name));
+    let mut found = Vec::new();
+    // Far enough apart that no two share a neighbour.
+    for center in (0..400).map(|i| ColumnPos::new((i % 20 - 10) * 5, (i / 20 - 10) * 5)) {
+        let near = |radius: i32| {
+            (-radius..=radius)
+                .flat_map(move |z| (-radius..=radius).map(move |x| center.offset(x, z)))
+        };
+        if !generator
+            .generate(center)
+            .biomes()
+            .iter()
+            .all(|&biome| biome == forest)
+        {
+            continue;
+        }
+        let dark: HashMap<_, _> = near(2).map(|pos| (pos, generator.generate(pos))).collect();
+        let lit: HashMap<_, _> = near(1)
+            .map(|pos| {
+                let around =
+                    std::array::from_fn(|i| &dark[&pos.offset(i as i32 % 3 - 1, i as i32 / 3 - 1)]);
+                (pos, light_column(&around, &content.blocks))
+            })
+            .collect();
+        for (i, section) in dark[&center].sections.iter().enumerate() {
+            let count = (0..SECTION_VOLUME)
+                .filter_map(LocalPos::from_index)
+                .filter(|&at| leaves.contains(&Some(section.get(at))))
+                .count();
+            if count > 0 {
+                let around = Neighbourhood::gather(center.section(i), |at| {
+                    let (column, i) = (at.column(), at.index_in_column()?);
+                    Some((
+                        Arc::clone(&dark[&column].sections[i]),
+                        Arc::clone(&lit[&column][i]),
+                    ))
+                });
+                found.push((count, around));
+            }
+        }
+    }
+    found.sort_by_key(|(count, _)| std::cmp::Reverse(*count));
+    let all: Vec<_> = found.into_iter().map(|(_, around)| around).collect();
+    [all[..16.min(all.len())].to_vec(), all]
 }
 
 fn report(registry: &BlockRegistry, name: &str, sections: &[Neighbourhood]) {
@@ -120,6 +175,10 @@ fn mesh(c: &mut Criterion) {
     for (name, sections) in &scenes {
         report(registry, name, sections);
     }
+    let [densest, forest] = forests(&content);
+    let _ = writeln!(std::io::stderr(), "{} sections of forest", forest.len());
+    report(registry, "forest", &forest);
+    report(registry, "densest_forest", &densest);
 
     let mut group = c.benchmark_group("mesh_section");
     let mut scratch = Scratch::default();

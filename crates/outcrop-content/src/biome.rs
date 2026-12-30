@@ -56,7 +56,7 @@ impl Span {
         *self == Self::ALL
     }
 
-    fn check(&self, what: &str) -> Result<(), String> {
+    pub(crate) fn check(&self, what: &str) -> Result<(), String> {
         // Also refuses what is no number.
         if self.min <= self.max && self.min < f32::INFINITY && self.max > f32::NEG_INFINITY {
             Ok(())

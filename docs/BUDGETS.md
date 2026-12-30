@@ -13,7 +13,7 @@ On the reference machine (M4 Pro, 24 GB), 2560×1440, view radius 16 sections, f
 | Frame time in the scripted flythrough | p50 at most 8.3 ms, p99 at most 12.5 ms | |
 | Main-thread CPU per frame | at most 3 ms | |
 | Meshing one section, with AO and light | at most 200 µs median | |
-| Full column: generate, features, light | at most 8 ms median on one core | Yes: no features |
+| Full column: generate, features, light | at most 8 ms median on one core | |
 | New world to full view distance | at most 5 s | |
 | Tick with 200 mobs | p99 at most 10 ms | |
 | Block edit to visible | at most 2 frames | |
@@ -86,10 +86,10 @@ count the same in every frame; `every_frame_digest` shows that they did.
 | `memory_gb` | macOS: the peak physical footprint of the process that flies, from `/usr/bin/time -l`, which includes GPU memory. Linux: peak resident size (`VmHWM`). Windows: not measured, so the budget fails there. |
 | `full_view_s` | From `Game::open` until everything in view is on the screen. |
 | `mesh_section_median_us` | Sections with faces around the end of the flight, one at a time on one thread. |
-| `column_median_ms` | The columns next to where the flight was, one at a time: generating and lighting. No features yet. |
+| `column_median_ms` | The columns next to where the flight was, one at a time: generating, with the terrain of neighbours that nobody has made yet, and lighting. Without features before PR-303. |
 | `light_column_*_ms` | Of that, the light. |
 | `allocations_*` | Allocations of the main thread inside `Game::frame`, wgpu's own included. `still` is with nothing new to show. |
-| `quad_ratio` | Quads with AO and light over quads without, on every surrounded column that the flight saw. This is what the limit of 2.5 in [ADR 0003](adr/0003-light-in-quads.md) is about. No trees until PR-303. `quad_ratio_ao_only` and `quad_ratio_light_only` are the same with one of the two. In results from before PR-201, `quad_ratio_ao_only` is all there is. |
+| `quad_ratio` | Quads with AO and light over quads without, on every surrounded column that the flight saw. This is what the limit of 2.5 in [ADR 0003](adr/0003-light-in-quads.md) is about. No trees before PR-303. `quad_ratio_ao_only` and `quad_ratio_light_only` are the same with one of the two. In results from before PR-201, `quad_ratio_ao_only` is all there is. |
 | `block_edit_frames` | The most frames that any of 200 edits took from the click until its new meshes were in the picture. The frame that takes the click is the first and the one that draws the meshes the last. Half of the edits (`_still`) are made with everything loaded, the other half (`_loading`) 1000 blocks away as soon as the ground there is drawn, while the world around still comes in. They dig and fill up at every phase between two ticks. Only the edit's own sections count. In earlier results all others that waited for the GPU did too, which with caves read up to 6 where the edits took 2. |
 | `live_*` | What the game that was timed had drawn. It should be close to the stepped game's counts: a world that falls behind would only look faster. |
 

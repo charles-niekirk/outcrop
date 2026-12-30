@@ -6,6 +6,7 @@
 mod behaviour;
 mod biome;
 mod block;
+mod feature;
 mod item;
 mod load;
 mod ore;
@@ -26,6 +27,7 @@ pub use block::{
     BlockRegistry, MAX_TEXTURES, Material, Property, RenderLayer, Shape, StateProps, TextureId,
     Tint,
 };
+pub use feature::{Crown, Extent, FeatureProps, FeatureRegistry, FeatureShape};
 pub use item::{ItemProps, ItemRegistry};
 pub use ore::{MAX_VEIN_SIZE, OreProps, OreRegistry, VeinHeight};
 pub use stairs::Corner;
@@ -38,6 +40,7 @@ pub struct Content {
     pub items: ItemRegistry,
     pub biomes: BiomeRegistry,
     pub ores: OreRegistry,
+    pub features: FeatureRegistry,
     textures: Vec<String>,
     /// By [`TextureId`].
     animations: Vec<Option<Animation>>,
@@ -57,12 +60,14 @@ impl Content {
         let items = ItemRegistry::build(sources.items, &blocks)?;
         let biomes = BiomeRegistry::build(sources.biomes, &blocks)?;
         let ores = OreRegistry::build(sources.ores, &blocks)?;
+        let features = FeatureRegistry::build(sources.features, &blocks, &biomes)?;
         let animations = texture::build(sources.animations, &textures)?;
         Ok(Arc::new(Self {
             blocks,
             items,
             biomes,
             ores,
+            features,
             textures,
             animations,
         }))
