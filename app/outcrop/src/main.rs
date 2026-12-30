@@ -307,21 +307,23 @@ mod tests {
                 let is = is.to_owned();
                 Step::Expect(script::Expectation::Block { x, y, z, is })
             };
-            // A hole in the ground, a log that stands and one that lies against it.
-            let there = |[hole, standing, lying]: [&str; 3]| {
+            // A plant and the ground below it, a log that stands and one that lies against it.
+            let there = |[plant, ground, standing, lying]: [&str; 4]| {
                 [
-                    block(1, 67, 0, hole),
+                    block(1, 68, 0, plant),
+                    block(1, 67, 0, ground),
                     block(2, 68, 1, standing),
                     block(1, 68, 1, lying),
                 ]
             };
-            let built = there(["air", "log[axis=y]", "log[axis=x]"]);
+            let built = there(["air", "air", "log[axis=y]", "log[axis=x]"]);
 
             let mut steps = vec![Step::WaitLoaded];
-            steps.extend(there(["grass_block", "air", "air"]));
+            steps.extend(there(["grass_tuft", "grass_block", "air", "air"]));
             steps.extend([
                 Step::Teleport(1.5, 69.0, 1.5),
                 look(0.0, -65.0),
+                Step::Break,
                 Step::Break,
                 Step::Take("log".into()),
                 look(90.0, -65.0),
