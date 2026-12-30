@@ -41,13 +41,13 @@ Outcrop v0.1.0 in six phases after the bootstrap. Each PR has a brief in [`prs/`
 
 | PR | Scope | Depends | Model | Status |
 | --- | --- | --- | --- | --- |
-| [301](prs/PR-301.md) | Biomes and surface rules | P2 | **O** | in progress |
-| [302](prs/PR-302.md) | Caves, ores and lava | 301 | **S** | |
+| [301](prs/PR-301.md) | Biomes and surface rules | P2 | **O** | merged |
+| [302](prs/PR-302.md) | Caves, ores and lava | 301 | **S** | merged |
 | [303](prs/PR-303.md) | Trees, plants and small structures | 302, 304 | **O** | |
-| [304](prs/PR-304.md) | Full block set and animated textures | 301 | **S** | |
-| [305](prs/PR-305.md) | Pixel UI toolkit | P2 | **O** | in progress |
-| [306](prs/PR-306.md) | Menus and settings | 305, 307 | **S** | |
-| [307](prs/PR-307.md) | Sound effects and ambience | P2 | **S** | in progress |
+| [304](prs/PR-304.md) | Full block set and animated textures | 301 | **S** | merged |
+| [305](prs/PR-305.md) | Pixel UI toolkit | P2 | **O** | merged |
+| [306](prs/PR-306.md) | Menus and settings | 305, 307 | **S** | merged |
+| [307](prs/PR-307.md) | Sound effects and ambience | P2 | **S** | merged |
 
 **Order:** 301, 305 and 307 first, which share no files. Then 302, 304 and 306, and 303 last.
 
@@ -96,7 +96,7 @@ Outcrop v0.1.0 in six phases after the bootstrap. Each PR has a brief in [`prs/`
 
 ## v1 content
 
-- **Blocks (about 60):** solid, gravity (sand, gravel), liquid (water, lava), transparent (glass, ice, leaves), plants, shaped (slab, stairs, torch), light-emitting, interactive (crafting table, furnace, chest), ores.
+- **Blocks (about 60):** solid, gravity (sand, gravel), liquid (water, lava), transparent (glass, ice, leaves), plants, shaped (slab, stairs, torch), light-emitting, interactive (workbench, furnace, chest), ores.
 - **Biomes (6):** plains, forest, desert, snowy taiga, mountains, ocean with beaches.
 - **Mobs:** boar, goat and grouse; shambler (melee), spitter (ranged), crawler (climbs, lives in caves).
 
