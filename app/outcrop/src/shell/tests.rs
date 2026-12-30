@@ -3,11 +3,15 @@
 
 use std::{fs, time::Instant};
 
+use outcrop_protocol::{WorldMeta, WorldStore};
 use outcrop_render::{Offscreen, testing};
+use outcrop_save::RedbStore;
+use outcrop_types::{ColumnPos, Error};
 use outcrop_ui::screens::menu::{
     Audio, Capture, ConfirmDelete, Controls as ControlsScreen, CreateWorld, Keys, SettingsMenu,
     Video,
 };
+use outcrop_world::Column;
 
 use super::*;
 use crate::assets;
@@ -25,17 +29,27 @@ struct Harness {
 impl Harness {
     /// The game at its title screen, keeping everything below `data`.
     fn new(gpu: &Gpu, data: &Path, size: (u32, u32)) -> Self {
+        Self::start(gpu, data, size, None, Start::Title)
+    }
+
+    /// The game as the command line starts it, with `view` for `--view-distance`.
+    fn start(
+        gpu: &Gpu,
+        data: &Path,
+        size: (u32, u32),
+        view: Option<ViewDistance>,
+        start: Start,
+    ) -> Self {
         let packs = assets::packs(None).unwrap();
         let options = Options {
             content: Content::load(&packs).unwrap(),
             packs,
             folders: Some(Folders::below(data)),
             transport: TransportKind::Local,
-            view: None,
+            view,
             audio: AudioEngine::silent(),
         };
-        let shell =
-            Shell::new(gpu.clone(), Offscreen::FORMAT, size, options, Start::Title).unwrap();
+        let shell = Shell::new(gpu.clone(), Offscreen::FORMAT, size, options, start).unwrap();
         Self {
             shell,
             gpu: gpu.clone(),
@@ -392,6 +406,195 @@ fn a_click_takes_the_mouse_without_digging_and_escape_pauses() {
     assert!(!digs(&input));
     input.button(Button::Key(KeyCode::Escape), true);
     assert!(in_world(&mut input, &mut wants_mouse, true));
+}
+
+/// A world named on the command line, for [`Harness::start`].
+fn named() -> Box<Setup> {
+    let packs = assets::packs(None).unwrap();
+    Box::new(Setup::new(packs, 1, ViewDistance::new(16)).unwrap())
+}
+
+/// A store that takes a world in and cannot write it down.
+struct Full;
+
+impl WorldStore for Full {
+    fn load_meta(&mut self) -> outcrop_types::Result<Option<WorldMeta>> {
+        Ok(None)
+    }
+
+    fn save_meta(&mut self, _: &WorldMeta) -> outcrop_types::Result<()> {
+        Err(Error::Storage("the disk is full".into()))
+    }
+
+    fn load_column(&mut self, _: ColumnPos) -> outcrop_types::Result<Option<Column>> {
+        Ok(None)
+    }
+
+    fn save_columns(&mut self, _: &[Arc<Column>]) -> outcrop_types::Result<()> {
+        Err(Error::Storage("the disk is full".into()))
+    }
+}
+
+#[test]
+fn quitting_stays_to_say_that_a_world_was_not_saved() {
+    let Some(gpu) = testing::gpu() else { return };
+    let data = tempfile::tempdir().unwrap();
+    short_sighted(data.path());
+    let mut setup = named();
+    setup.store = Some(Box::new(Full));
+    let mut game = Harness::start(&gpu, data.path(), SIZE, None, Start::World(setup));
+    game.playing();
+    game.press(KeyCode::Escape);
+    // "Save and quit".
+    game.choose(3);
+    // The title screen and the message.
+    game.menu(2);
+    assert!(!game.shell.wants_exit());
+    game.press(KeyCode::Enter);
+    game.menu(1);
+    game.choose(2);
+    assert!(game.shell.wants_exit());
+    game.close();
+}
+
+#[test]
+fn a_named_world_is_seen_as_far_as_the_settings_say() {
+    let Some(gpu) = testing::gpu() else { return };
+    let data = tempfile::tempdir().unwrap();
+    short_sighted(data.path());
+    for (asked, columns) in [(None, 2), (Some(ViewDistance::new(3)), 3)] {
+        let game = Harness::start(&gpu, data.path(), SIZE, asked, Start::World(named()));
+        assert_eq!(game.game().client().view().columns(), columns);
+        game.close();
+    }
+}
+
+#[test]
+fn a_listed_world_that_has_gone_is_not_made_anew() {
+    let Some(gpu) = testing::gpu() else { return };
+    let data = tempfile::tempdir().unwrap();
+    short_sighted(data.path());
+    let worlds = data.path().join("worlds");
+    let folder = outcrop_save::create_world_folder(&worlds, "gone").unwrap();
+    let content = Content::load(&assets::packs(None).unwrap()).unwrap();
+    drop(RedbStore::open(&folder, &content).unwrap());
+    let mut game = Harness::new(&gpu, data.path(), SIZE);
+    game.menu(1);
+    game.choose(0);
+    game.menu(2);
+    fs::remove_dir_all(&folder).unwrap();
+    game.choose(0);
+    // The title screen, the list and what went wrong.
+    game.menu(3);
+    assert!(!folder.exists());
+    assert!(game.shell.running.as_ref().is_some_and(|r| r.title));
+    game.close();
+}
+
+/// A message that comes while something else is waited for is not what goes away when that is
+/// done, and is still there to be read.
+#[test]
+fn a_message_waits_until_nothing_else_is_waited_for() {
+    let Some(gpu) = testing::gpu() else { return };
+    let data = tempfile::tempdir().unwrap();
+    short_sighted(data.path());
+    let mut game = Harness::new(&gpu, data.path(), SIZE);
+    game.menu(1);
+    let not_saved = || Done::NotSaved("no room".into());
+    // While the list is read.
+    game.shell.request(Request::ListWorlds);
+    game.shell.answered(not_saved());
+    game.menu(3);
+    game.press(KeyCode::Enter);
+    game.menu(2);
+    game.press(KeyCode::Escape);
+    game.menu(1);
+    // While a world opens and loads.
+    game.shell.request(Request::Create {
+        name: String::new(),
+        seed: "1".into(),
+        survival: false,
+    });
+    game.shell.answered(not_saved());
+    game.until("the message over the world", |shell| {
+        shell.state == State::Playing && shell.screens.len() == 1
+    });
+    assert!(!game.shell.wants_mouse());
+    game.frame();
+    game.press(KeyCode::Enter);
+    game.playing();
+    assert!(game.shell.wants_mouse());
+    game.close();
+}
+
+#[test]
+fn a_lost_world_takes_the_waiting_for_a_key_with_it() {
+    let Some(gpu) = testing::gpu() else { return };
+    let data = tempfile::tempdir().unwrap();
+    short_sighted(data.path());
+    let mut game = Harness::start(&gpu, data.path(), SIZE, None, Start::World(named()));
+    game.playing();
+    game.press(KeyCode::Escape);
+    // Settings, Controls, Key bindings and the first of them.
+    game.choose(1);
+    game.choose(2);
+    game.choose(1);
+    game.choose(0);
+    assert_eq!(game.shell.capture, Some(0));
+    game.shell.lost(&anyhow::anyhow!("the server is gone"));
+    game.menu(2);
+    let before = game.shell.settings.controls.buttons(Action::MoveForward);
+    game.press(KeyCode::KeyI);
+    let after = game.shell.settings.controls.buttons(Action::MoveForward);
+    assert_eq!(after, before);
+    assert_eq!(game.shell.screens.len(), 2, "the message is still there");
+    game.close();
+}
+
+/// A block broken in a world that is left by the menu is still gone when it is played again.
+#[test]
+fn what_was_dug_is_saved_by_leaving_through_the_menu() {
+    let Some(gpu) = testing::gpu() else { return };
+    let data = tempfile::tempdir().unwrap();
+    short_sighted(data.path());
+    let mut game = Harness::new(&gpu, data.path(), SIZE);
+    game.menu(1);
+    game.choose(0);
+    game.menu(2);
+    game.choose(0);
+    game.menu(3);
+    game.choose(4);
+    game.playing();
+    game.shell.set_captured(true);
+    // Straight down, and until the player stands on something.
+    game.shell.mouse_motion(0.0, 5000.0);
+    let block = |shell: &Shell, pos| shell.running.as_ref()?.game.client().world.block(pos);
+    let under = |shell: &Shell| Some(shell.running.as_ref()?.game.client().target()?.pos);
+    for _ in 0..60 {
+        game.frame();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    game.until("something under the feet", |shell| under(shell).is_some());
+    let pos = under(&game.shell).unwrap();
+    let there = block(&game.shell, pos).unwrap();
+    game.shell.mouse_button(MouseButton::Left, true);
+    game.frame();
+    game.shell.mouse_button(MouseButton::Left, false);
+    game.frame();
+    let gone = block(&game.shell, pos).unwrap();
+    assert_ne!(gone, there, "nothing was broken");
+
+    game.press(KeyCode::Escape);
+    // "Save and leave".
+    game.choose(2);
+    game.menu(1);
+    game.choose(0);
+    game.menu(2);
+    game.choose(0);
+    game.playing();
+    game.until("the block", |shell| block(shell, pos).is_some());
+    assert_eq!(block(&game.shell, pos), Some(gone));
+    game.close();
 }
 
 /// What wgpu holds on to, by kind.

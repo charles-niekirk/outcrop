@@ -192,6 +192,9 @@ fn open(tools: &Tools, which: Which, view: ViewDistance) -> Result<Setup> {
     let setup = |seed| Setup::with_content(tools.packs.clone(), content, seed, view);
     match which {
         Which::Existing(folder) => {
+            // Opening would make an empty world in place of one that has gone.
+            std::fs::metadata(folder.join(outcrop_save::FILE_NAME))
+                .with_context(|| format!("cannot open the world in {}", folder.display()))?;
             // A world that is there brings its own seed. One that never got so far as to say
             // which gets the one that the game has always started with.
             let mut setup = setup(1)?;

@@ -79,3 +79,8 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - Keys are named after the US layout, and the names are not translated (`outcrop-client/src/input.rs`, PR-306).
 - A world cannot be renamed, and a deleted one is only got back by moving its folder by hand (PR-306).
 - Deleted worlds go to `deleted-worlds` and not to the system's trash, as the `trash` crate is unmaintained and its successors are very new (PR-306).
+- A damaged world file may make redb's read-only open take very long, and the list of worlds and quitting wait for it (`outcrop-save/src/list.rs`, review of PR-306).
+- A new world that is closed before the server has saved what it is forgets its seed and mode (`worker::open` in `app/outcrop/src/worker.rs`, review of PR-306).
+- A world that could not be made leaves a folder with only `world.lock` in it (`worker::open`, review of PR-306).
+- A window that loses the focus while a world loads does not pause once it is there (`Shell::focus_lost`, review of PR-306).
+- The settings file is renamed into place without being synced first (`SettingsFile::save` in `outcrop-client/src/settings.rs`, review of PR-306).

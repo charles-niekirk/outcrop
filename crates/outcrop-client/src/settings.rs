@@ -380,7 +380,16 @@ mod tests {
         ];
         for (i, bytes) in damaged.into_iter().enumerate() {
             fs::write(&path, bytes).unwrap();
-            assert_eq!(load(dir.path()), Settings::default(), "{i}");
+            let log = dir.path().join("log");
+            let writer = std::sync::Arc::new(fs::File::create(&log).unwrap());
+            let subscriber = tracing_subscriber::fmt().with_writer(writer).finish();
+            let loaded = tracing::subscriber::with_default(subscriber, || load(dir.path()));
+            assert_eq!(loaded, Settings::default(), "{i}");
+            let log = fs::read_to_string(log).unwrap();
+            assert!(
+                log.contains("WARN") && log.contains("damaged"),
+                "{i}: {log}"
+            );
             assert!(!path.exists(), "{i}");
             let aside = match i {
                 0 => path.with_extension("ron.damaged"),

@@ -138,6 +138,8 @@ pub struct Shell {
     since: f64,
     /// What the worker listed last.
     listed: Vec<WorldEntry>,
+    /// Messages that wait until nothing else is on top of the screens. See [`Self::complain`].
+    held: Vec<Message>,
     settings: Settings,
     /// Whether the settings are different from their file.
     unsaved: bool,
@@ -214,6 +216,7 @@ impl Shell {
             busy: None,
             since: 0.0,
             listed: Vec::new(),
+            held: Vec::new(),
             settings,
             unsaved: false,
             view_override: view,
@@ -234,7 +237,8 @@ impl Shell {
         shell.describe_keys();
         match start {
             Start::Title => shell.show_title(),
-            Start::World(setup) => {
+            Start::World(mut setup) => {
+                setup.view = shell.view();
                 shell.play(*setup)?;
                 shell.state = State::Playing;
             }
@@ -425,6 +429,7 @@ impl Shell {
         if let State::Loading { near } = self.state {
             self.load(near, dt);
         }
+        self.show_held();
         if self.state == State::Playing
             && self.screens.is_empty()
             && in_world(&mut self.input, &mut self.wants_mouse, self.captured)
@@ -922,13 +927,15 @@ impl Shell {
         let quit = matches!(self.state, State::Leaving { quit: true });
         self.state = State::Menu;
         self.screens.clear(&mut self.ui);
-        if quit || self.worker.is_none() {
+        let failed = closed.err();
+        // Not even a player who asked to quit should be left to think that all is saved. They
+        // can quit from the title screen once they have read it.
+        if failed.is_none() && (quit || self.worker.is_none()) {
             self.exit = true;
-            self.failure = self.failure.take().or(closed.err());
             return;
         }
         self.show_title();
-        if let Err(error) = closed {
+        if let Some(error) = failed {
             tracing::error!("the world was not saved properly: {error:#}");
             self.complain("menu.error.save", format!("{error:#}"));
         }
@@ -970,18 +977,34 @@ impl Shell {
         }
     }
 
+    /// Says that something went wrong, as soon as there is room to say it.
     fn complain(&mut self, text: &'static str, details: String) {
-        self.screens.push(Message {
+        self.held.push(Message {
             title: "menu.error.title",
             text,
             details,
         });
+        self.show_held();
+    }
+
+    /// Shows the messages that wait. Not over a screen that the game takes away by itself, which
+    /// would take the message with it, nor over one that takes the next button.
+    fn show_held(&mut self) {
+        let settled = matches!(self.state, State::Menu | State::Playing) && self.busy.is_none();
+        if !settled || self.capture.is_some() || self.held.is_empty() {
+            return;
+        }
+        for message in std::mem::take(&mut self.held) {
+            self.screens.push(message);
+        }
         self.point();
     }
 
     /// The title screen, with its world behind it.
     fn show_title(&mut self) {
         self.screens.clear(&mut self.ui);
+        // Nothing waits for a button once its screen is gone.
+        self.capture = None;
         self.screens.push(Title {
             version: env!("CARGO_PKG_VERSION").into(),
         });

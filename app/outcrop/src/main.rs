@@ -30,7 +30,8 @@ use script::{Pace, Player, Step};
 use shell::{Options, Start};
 use worker::Folders;
 
-/// How far a world that is named on the command line is seen, if nothing says otherwise.
+/// How far a world that is named on the command line is seen where there are no settings, as in
+/// headless runs.
 const VIEW_DISTANCE: u8 = 16;
 
 #[derive(Debug, Parser)]
