@@ -10,7 +10,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Error, Result, ensure};
-use glam::Vec3;
+use glam::{DVec3, Vec3};
 use outcrop_audio::AudioEngine;
 use outcrop_client::{Action, ActionState, Client, Player, Soundscape, ViewDistance};
 use outcrop_content::Content;
@@ -19,11 +19,12 @@ use outcrop_physics::{FULL, outline_of};
 use outcrop_protocol::{ColumnGenerator, WorldStore};
 use outcrop_render::{
     Camera, CullingView, Fog, FrameInput, FrameStats, Gpu, MovingBlocks, Outline, OutlineBox,
-    OverlayInput, Renderer, Sky, SkyInput, Terrain, TerrainStats, wgpu,
+    OverlayInput, Renderer, Sky, SkyInput, Terrain, TerrainStats, UiPass, wgpu,
 };
 use outcrop_save::RedbStore;
 use outcrop_sim::{ServerConfig, TransportKind};
-use outcrop_types::{DAY_TICKS, TICK_SECONDS, WorldTime};
+use outcrop_types::{DAY_TICKS, GameMode, TICK_SECONDS, WorldTime};
+use outcrop_ui::{Art, DrawList};
 use outcrop_worldgen::TerrainGenerator;
 
 use crate::{
@@ -31,7 +32,11 @@ use crate::{
     overlay::Overlay,
 };
 
+/// The height of the view in degrees, until [`Game::set_fov`] says otherwise.
 const FOV_Y: f32 = 70.0;
+
+/// What a world that is new is called, if nobody says.
+pub const NEW_WORLD: &str = "New World";
 
 /// How long a frame may take in what the server has sent. A column takes some 5 µs, or 60 µs if
 /// it has to be decoded.
@@ -51,6 +56,9 @@ pub struct Setup {
     pub seed: u64,
     /// Made with `seed`.
     pub generator: Arc<dyn ColumnGenerator>,
+    /// What a new world is called and how it is played. A world that is there keeps its own.
+    pub name: String,
+    pub mode: GameMode,
     pub view: ViewDistance,
     pub transport: TransportKind,
     pub timing: Timing,
@@ -66,8 +74,20 @@ impl Setup {
     /// A live game with the local transport, in a world that is not kept.
     pub fn new(packs: Vec<PathBuf>, seed: u64, view: ViewDistance) -> Result<Self> {
         let content = Content::load(&packs)?;
+        Self::with_content(packs, content, seed, view)
+    }
+
+    /// Like [`Self::new`], with content that is loaded already.
+    pub fn with_content(
+        packs: Vec<PathBuf>,
+        content: Arc<Content>,
+        seed: u64,
+        view: ViewDistance,
+    ) -> Result<Self> {
         Ok(Self {
             generator: Arc::new(TerrainGenerator::new(seed, Arc::clone(&content))?),
+            name: NEW_WORLD.into(),
+            mode: GameMode::Creative,
             packs,
             content,
             seed,
@@ -131,6 +151,39 @@ pub struct Game {
     /// Silent until [`Self::set_audio`].
     audio: AudioEngine,
     soundscape: Soundscape,
+    /// The height of the view, in degrees.
+    fov: f32,
+    vantage: Option<Vantage>,
+    /// Whether a menu is over the picture.
+    covered: bool,
+}
+
+/// A view from somewhere above the player, for a picture that nobody plays.
+#[derive(Clone, Copy, Debug)]
+pub struct Vantage {
+    pub rise: f64,
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+/// What is left of a game that is being left. Closing it takes as long as saving does, so it
+/// may be given to another thread.
+pub struct Leaving {
+    client: Client,
+    host: Host,
+    jobs: Arc<JobPool>,
+}
+
+impl Leaving {
+    /// Waits for the server to save, and for jobs that are running, but not for those in the
+    /// queue.
+    pub fn close(self) -> Result<()> {
+        let Self { client, host, jobs } = self;
+        client.leave();
+        let stopped = host.stop();
+        jobs.shutdown();
+        stopped
+    }
 }
 
 /// What a frame cost.
@@ -160,6 +213,8 @@ impl Game {
             content,
             seed,
             generator,
+            name,
+            mode,
             view,
             transport,
             timing,
@@ -184,6 +239,8 @@ impl Game {
             transport,
             store,
             new_world_time: start_time.unwrap_or_default(),
+            new_world_name: name,
+            new_world_mode: mode,
             ..ServerConfig::new(seed, Arc::clone(&content), generator, Arc::clone(&jobs))
         };
         let mut host = Host::start(config, timing)?;
@@ -207,6 +264,9 @@ impl Game {
             content,
             aim: false,
             audio: AudioEngine::silent(),
+            fov: FOV_Y,
+            vantage: None,
+            covered: false,
         })
     }
 
@@ -245,6 +305,8 @@ impl Game {
         }
         self.client.steer(actions, dt);
         let aspect = self.renderer.aspect();
+        let (fov, vantage) = (self.fov, self.vantage);
+        let camera = |player: &Player| camera(player, aspect, fov, vantage);
         // Before anything that could make them out of date: an edit of the last frame must not
         // wait for the light that comes after it.
         self.client.world.finish_meshes(terrain(&mut self.renderer));
@@ -256,7 +318,7 @@ impl Game {
         }
         if self.timing == Timing::Live && !self.client.world.has_shown_edits() {
             // Now, so that the workers have the rest of the frame to be done in time for it.
-            let camera = camera(&self.client.player, aspect);
+            let camera = camera(&self.client.player);
             self.client.world.start_meshes(&camera);
         }
         let acted = Instant::now();
@@ -279,7 +341,7 @@ impl Game {
             }
         })?;
         let received = Instant::now();
-        let camera = camera(&self.client.player, aspect);
+        let camera = camera(&self.client.player);
         match self.timing {
             Timing::Live => self.client.mesh(&camera, terrain),
             Timing::Stepped => {
@@ -290,10 +352,11 @@ impl Game {
 
         terrain.set_eye_in_rock(self.client.world.eye_in_rock(&camera));
         let terrain = terrain.stats();
-        if self.aim {
-            let target = self.target();
-            outline(&mut self.renderer).show(target);
-        }
+        let aim = self.aim && !self.covered;
+        let target_box = aim.then(|| self.target()).flatten();
+        let outline = outline(&mut self.renderer);
+        outline.show(target_box);
+        outline.show_cross(aim);
         moving(&mut self.renderer).show(self.client.falling());
         let meshed = Instant::now();
         self.animation += dt;
@@ -306,7 +369,7 @@ impl Game {
         let time =
             (self.client.has_joined()).then(|| (self.client.day_fraction(), self.client.time()));
         show_time(&mut input, time);
-        if self.overlay.visible {
+        if self.overlay.visible && !self.covered {
             let text = (self.overlay).describe(&self.client, &terrain, self.host.stats(), dt);
             input.overlay = Some(OverlayInput { scale, text });
         }
@@ -395,14 +458,59 @@ impl Game {
     /// Shows what the player points at, and a cross in the middle of the picture.
     pub fn show_aim(&mut self, on: bool) {
         self.aim = on;
-        let outline = outline(&mut self.renderer);
-        outline.show(None);
-        outline.show_cross(on);
+    }
+
+    /// Makes room for a menu over the picture: nothing that belongs to playing is drawn then.
+    pub fn set_covered(&mut self, covered: bool) {
+        self.covered = covered;
+    }
+
+    /// Sees this far from now on.
+    pub fn set_view_distance(&mut self, view: ViewDistance) -> Result<()> {
+        self.client.set_view_distance(view)?;
+        self.fog = view.fog();
+        self.overlay.set_view(view);
+        Ok(())
+    }
+
+    /// The height of the view in degrees.
+    pub fn set_fov(&mut self, degrees: f32) {
+        self.fov = degrees;
+    }
+
+    /// Looks from above the player instead of through their eyes, or not.
+    pub fn set_vantage(&mut self, vantage: Option<Vantage>) {
+        self.vantage = vantage;
+    }
+
+    /// Lets the game draw an interface over its picture. Once.
+    pub fn add_ui(&mut self, art: &Art) {
+        let pass = UiPass::new(&self.renderer.setup(), art);
+        self.renderer.add(pass);
+    }
+
+    /// What is drawn over the picture from the next frame on.
+    pub fn show_ui(&mut self, list: &DrawList) {
+        if let Some(pass) = self.renderer.pass_mut::<UiPass>() {
+            pass.show(list);
+        }
+    }
+
+    pub fn audio_mut(&mut self) -> &mut AudioEngine {
+        &mut self.audio
     }
 
     /// Leaves the world. Waits for the server to save, and for jobs that are running, but not
     /// for those in the queue.
     pub fn close(self) -> Result<()> {
+        let (audio, leaving) = self.leave();
+        drop(audio);
+        leaving.close()
+    }
+
+    /// Lets go of the picture and the sound at once, which belong to this thread, and hands back
+    /// the rest to be closed.
+    pub fn leave(self) -> (AudioEngine, Leaving) {
         let Self {
             audio,
             client,
@@ -412,11 +520,7 @@ impl Game {
         } = self;
         // First: the world's sounds must not go on while it is saved and let go.
         audio.hush();
-        drop(audio);
-        client.leave();
-        let stopped = host.stop();
-        jobs.shutdown();
-        stopped
+        (audio, Leaving { client, host, jobs })
     }
 }
 
@@ -433,12 +537,16 @@ fn show_time(input: &mut FrameInput<'_>, time: Option<(f32, WorldTime)>) {
     }
 }
 
-fn camera(player: &Player, aspect: f32) -> Camera {
+fn camera(player: &Player, aspect: f32, fov: f32, vantage: Option<Vantage>) -> Camera {
+    let (position, yaw, pitch) = match vantage {
+        Some(Vantage { rise, yaw, pitch }) => (player.eye() + DVec3::Y * rise, yaw, pitch),
+        None => (player.eye(), player.yaw, player.pitch),
+    };
     Camera {
-        position: player.eye(),
-        yaw: player.yaw,
-        pitch: player.pitch,
-        fov_y: FOV_Y.to_radians(),
+        position,
+        yaw,
+        pitch,
+        fov_y: fov.to_radians(),
         aspect,
     }
 }
@@ -457,7 +565,6 @@ fn terrain(renderer: &mut Renderer) -> &mut Terrain {
 
 #[cfg(test)]
 mod tests {
-    use glam::DVec3;
     use outcrop_render::{Offscreen, testing};
     use outcrop_types::{BlockPos, BlockState, TICKS_PER_SECOND};
 
@@ -468,7 +575,7 @@ mod tests {
 
     #[test]
     fn the_screen_is_dark_until_the_time_is_known() {
-        let camera = camera(&Player::default(), 1.0);
+        let camera = camera(&Player::default(), 1.0, FOV_Y, None);
         let mut unknown = FrameInput::new(camera);
         show_time(&mut unknown, None);
         assert!(unknown.sky.is_none());

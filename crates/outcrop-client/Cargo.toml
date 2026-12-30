@@ -23,7 +23,10 @@ outcrop-types.workspace = true
 outcrop-world.workspace = true
 crossbeam-channel.workspace = true
 glam.workspace = true
+# For the settings file.
+ron.workspace = true
 rustc-hash.workspace = true
+serde.workspace = true
 tracing.workspace = true
 # Only for the names of keys and mouse buttons.
 winit.workspace = true
@@ -32,3 +35,4 @@ winit.workspace = true
 outcrop-sim.workspace = true
 outcrop-worldgen.workspace = true
 proptest.workspace = true
+tempfile.workspace = true

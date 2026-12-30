@@ -7,19 +7,31 @@ mod host;
 mod overlay;
 mod report;
 mod script;
+mod shell;
 mod window;
+mod worker;
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use anyhow::{Context as _, Result, ensure};
 use clap::{Parser, ValueEnum, builder::RangedI64ValueParser};
+use outcrop_audio::AudioEngine;
 use outcrop_client::{MAX_VIEW_DISTANCE, MIN_VIEW_DISTANCE, ViewDistance};
+use outcrop_content::Content;
 use outcrop_render::Gpu;
 use outcrop_sim::TransportKind;
 use tracing_subscriber::EnvFilter;
 
 use game::Setup;
 use script::{Pace, Player, Step};
+use shell::{Options, Start};
+use worker::Folders;
+
+/// How far a world that is named on the command line is seen, if nothing says otherwise.
+const VIEW_DISTANCE: u8 = 16;
 
 #[derive(Debug, Parser)]
 #[command(version, about)]
@@ -28,14 +40,14 @@ struct Args {
     /// is there already keeps its own; a new one gets 1.
     #[arg(long)]
     seed: Option<u64>,
-    /// The folder of the world to play, which is made if it is not there. Without this, the
-    /// window plays the world in the system's folder for such things, and runs that are headless
-    /// or end by themselves keep nothing.
+    /// The folder of the world to play, which is made if it is not there. With neither this nor
+    /// --seed, the window begins with the menu, and runs that are headless or end by themselves
+    /// keep nothing.
     #[arg(long, value_name = "DIR", conflicts_with = "bench")]
     world: Option<PathBuf>,
-    /// How far to see, in columns of 32 blocks.
-    #[arg(long, value_name = "COLUMNS", default_value_t = 16, value_parser = view_distances())]
-    view_distance: u8,
+    /// How far to see, in columns of 32 blocks. In a window this stands in for the setting.
+    #[arg(long, value_name = "COLUMNS", value_parser = view_distances())]
+    view_distance: Option<u8>,
     /// How the client and the server in this process talk.
     #[arg(long, value_enum, default_value_t = Transport::Local)]
     transport: Transport,
@@ -63,6 +75,14 @@ struct Args {
     /// Show the developer overlay in pictures too. It shows times, which differ between runs.
     #[arg(long)]
     overlay: bool,
+
+    /// A folder for worlds, settings and deleted worlds, in place of the system's.
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["headless", "bench"])]
+    data: Option<PathBuf>,
+    /// Begin with the menu even with --frames. Without --data, everything goes to a folder that
+    /// is gone afterwards.
+    #[arg(long, conflicts_with_all = ["headless", "world", "seed", "bench"])]
+    menu: bool,
 
     /// Close the window after this many frames. For smoke tests.
     #[arg(long, value_name = "N")]
@@ -104,23 +124,70 @@ fn main() -> Result<()> {
     if args.bench.bench.is_some() {
         return bench::run(&args.bench, assets::packs(args.assets.as_deref())?);
     }
-    let mut setup = Setup::new(
-        assets::packs(args.assets.as_deref())?,
-        args.seed.unwrap_or(1),
-        ViewDistance::new(args.view_distance),
-    )?;
-    if let Some(dir) = world_dir(&args, outcrop_save::default_world_dir)? {
-        setup.keep_in(&dir, args.seed)?;
-    }
-    setup.transport = match args.transport {
+    let packs = assets::packs(args.assets.as_deref())?;
+    let transport = match args.transport {
         Transport::Local => TransportKind::Local,
         Transport::Serialized => TransportKind::Serialized,
     };
     if args.headless {
-        headless(&args, setup)
-    } else {
-        window::run(setup, args.frames)
+        let mut setup = setup(&args, packs)?;
+        setup.transport = transport;
+        return headless(&args, setup);
     }
+
+    // Gone when this function returns.
+    let temporary;
+    let folders = match &args.data {
+        Some(data) => Some(Folders::below(data)),
+        // What only runs for a while leaves the player's own things alone.
+        None if args.frames.is_some() && args.menu => {
+            temporary = tempfile::tempdir().context("cannot make a temporary folder")?;
+            Some(Folders::below(temporary.path()))
+        }
+        None if args.frames.is_some() => None,
+        None if starts_at_title(&args) => Some(Folders::of_the_system()?),
+        // A world that was named can be played without them.
+        None => Folders::of_the_system().ok(),
+    };
+    let (content, start) = if starts_at_title(&args) {
+        (Content::load(&packs)?, Start::Title)
+    } else {
+        let mut setup = setup(&args, packs.clone())?;
+        setup.transport = transport;
+        (Arc::clone(&setup.content), Start::World(Box::new(setup)))
+    };
+    let options = Options {
+        packs,
+        content,
+        folders,
+        transport,
+        view: args.view_distance.map(ViewDistance::new),
+        audio: AudioEngine::silent(),
+    };
+    window::run(options, start, args.frames)
+}
+
+/// Whether the window begins with the menu: unless it was told which world to play, or only runs
+/// for a while.
+fn starts_at_title(args: &Args) -> bool {
+    args.menu || (args.world.is_none() && args.seed.is_none() && args.frames.is_none())
+}
+
+/// The world that the command line names.
+fn setup(args: &Args, packs: Vec<PathBuf>) -> Result<Setup> {
+    let mut setup = Setup::new(
+        packs,
+        args.seed.unwrap_or(1),
+        ViewDistance::new(args.view_distance.unwrap_or(VIEW_DISTANCE)),
+    )?;
+    let default = || match &args.data {
+        Some(data) => Some(Folders::below(data).worlds.join("world")),
+        None => outcrop_save::default_world_dir(),
+    };
+    if let Some(dir) = world_dir(args, default)? {
+        setup.keep_in(&dir, args.seed)?;
+    }
+    Ok(setup)
 }
 
 /// Where the world is kept, if anywhere.
@@ -205,6 +272,9 @@ mod tests {
             "--headless --script a.ron --screenshot out",
             "--headless --script a.ron --realtime",
             "--headless --script a.ron --world w --seed 3",
+            "--data d --menu",
+            "--menu --frames 5",
+            "--data d --world w",
             "--bench flythrough --out a.ron --half times",
         ] {
             assert!(parse(good).is_ok(), "{good}");
@@ -223,8 +293,24 @@ mod tests {
             "--bench tick --out a.ron --seed 2",
             "--bench tick --out a.ron --world w",
             "--out a.ron",
+            "--menu --world w",
+            "--menu --seed 3",
+            "--menu --headless --screenshot a.png",
+            "--data d --headless --screenshot a.png",
+            "--data d --bench tick --out a.ron",
         ] {
             assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_window_begins_with_the_menu_unless_told_what_to_do() {
+        let title = |line| starts_at_title(&parse(line).unwrap());
+        for line in ["", "--data d", "--view-distance 8", "--menu --frames 5"] {
+            assert!(title(line), "{line}");
+        }
+        for line in ["--world w", "--seed 3", "--frames 5"] {
+            assert!(!title(line), "{line}");
         }
     }
 

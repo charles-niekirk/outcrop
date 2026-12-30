@@ -14,6 +14,7 @@ mod fly;
 mod input;
 mod meshing;
 mod player;
+mod settings;
 mod sound;
 mod view;
 mod world;
@@ -21,9 +22,13 @@ mod world;
 pub use client::Client;
 pub use edit::Hand;
 pub use fly::{EYE_HEIGHT, Fly};
-pub use input::{Action, ActionState, Axis, Bindings, Button, Input, Notch};
+pub use input::{Action, ActionState, Axis, Bindings, Button, Input, MenuAction, Notch};
 pub use meshing::MeshSink;
 pub use player::Player;
+pub use settings::{
+    Audio, Controls, FIELD_OF_VIEW, SENSITIVITY, SETTINGS_FILE, Settings, SettingsFile, UI_SCALE,
+    VIEW_DISTANCE, VOLUME, Video,
+};
 pub use sound::Soundscape;
 pub use view::{MAX_VIEW_DISTANCE, MIN_VIEW_DISTANCE, ViewDistance};
 pub use world::{ClientWorld, WorldStats};

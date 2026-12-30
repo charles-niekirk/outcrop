@@ -8,7 +8,7 @@ use crossbeam_channel::{Receiver, RecvError};
 use glam::DVec3;
 use outcrop_jobs::JobPool;
 use outcrop_protocol::{ClientTransport, ColumnGenerator, WorldMeta};
-use outcrop_types::{BlockPos, BlockState, Error, GameMode, Result, SEA_LEVEL, WorldTime};
+use outcrop_types::{BlockPos, BlockState, Error, Result, SEA_LEVEL, WorldTime};
 
 use crate::chunks::{Chunks, generate_kind};
 use crate::clock::{TickStats, TickTimes};
@@ -47,6 +47,8 @@ impl Sim {
             jobs,
             transport,
             new_world_time,
+            new_world_name,
+            new_world_mode,
         } = config;
         let (storage, found) = Storage::open(store)?;
         let meta = match found.meta {
@@ -77,12 +79,11 @@ impl Sim {
                     return storage.close().map(|()| None);
                 };
                 let meta = WorldMeta {
-                    name: "New World".into(),
+                    name: new_world_name,
                     seed,
                     time: new_world_time,
                     spawn,
-                    // There is nothing to survive on before Phase 4.
-                    game_mode: GameMode::Creative,
+                    game_mode: new_world_mode,
                     generator_version: generator.version(),
                 };
                 storage.save_meta(&meta);
