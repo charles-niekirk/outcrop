@@ -108,7 +108,8 @@ of 0.80, and a frame p50 of 1.8 ms instead of 3.7. The budgets are judged with s
 **The long frames** came from the workers. With one per core less two, all as important to macOS
 as the main thread, a burst of jobs held the cores while a frame waited for the driver or for the
 GPU's answer. Since all workers but the first run a little behind (`outcrop-jobs/src/priority.rs`),
-that has all but gone. On the M4 Pro, two flights for the first and last line and three for the
+that has all but gone. Not on Windows, where the workers stay level: below normal they stalled
+loading in CI. On the M4 Pro, two flights for the first and last line and three for the
 others; "waits" are frames of 4,800 with more than 3 ms that neither the main thread nor the GPU
 accounts for:
 
@@ -118,6 +119,12 @@ accounts for:
 | `main` after | 4.14 to 4.18 ms | 5.7 ms | 6.4 to 6.6 ms | 2.46 ms | 0, 1, not counted | 0 to 1 frames, 2.6 to 6.1 ms |
 | with the caves of PR-302 before | 6.22 to 6.48 ms | 8.6 to 9.1 ms | 15.4 to 15.5 ms | 4.16 to 4.41 ms | 176 to 206 | 4 to 9 frames, 3.7 to 9.1 ms |
 | with the caves of PR-302 after | 6.63, 6.64 ms | 8.3, 8.4 ms | 9.0 ms | 4.63, 4.67 ms | 1, 2 | 3 and 8 frames, 3.3 and 3.5 ms |
+
+PR-302 as merged (`9f97d42`), three flights, with one of `main` before it between them: p50 6.5, 6.5 and
+6.9 ms (`main` 4.6), p99 9.6, 9.2 and 8.9 ms (7.6). The main thread took more than 3 ms in 15, 11 and
+8 frames (3), 7.0, 4.7 and 3.9 ms at most (13.5), of which at most 3.1, 3.3 and 3.4 ms were CPU time
+(2.5). So the 3 ms are missed by CPU time too since the caves, by up to 0.4 ms. The PR's own flights had
+single frames of 10 to 19 ms, waiting inside `render`; so did this one of `main`.
 
 What exactly the frame waited for was not traced. Spinning instead of sleeping between frames also
 made the long frames go away, when that was tried. The one long frame that is left in two of the
