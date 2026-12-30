@@ -443,7 +443,11 @@ fn quitting_stays_to_say_that_a_world_was_not_saved() {
     let mut setup = named();
     setup.store = Some(Box::new(Full));
     let mut game = Harness::start(&gpu, data.path(), SIZE, None, Start::World(setup));
-    game.playing();
+    // A world named like this counts as played at once. Before the server has opened it there
+    // is nothing to save.
+    game.until("the server", |shell| {
+        (shell.running.as_ref()).is_some_and(|r| r.game.client().has_joined())
+    });
     game.press(KeyCode::Escape);
     // "Save and quit".
     game.choose(3);
