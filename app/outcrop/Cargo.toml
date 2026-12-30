@@ -27,6 +27,7 @@ outcrop-render.workspace = true
 outcrop-save.workspace = true
 outcrop-sim.workspace = true
 outcrop-types.workspace = true
+outcrop-ui.workspace = true
 outcrop-world.workspace = true
 outcrop-worldgen.workspace = true
 anyhow.workspace = true

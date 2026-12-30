@@ -12,7 +12,7 @@ You need Rust 1.95 or newer.
 cargo run --release -p outcrop
 ```
 
-Click the window to look around with the mouse, and press Escape to let go of it. You start on foot: W, A, S and D or the arrow keys walk, Space jumps and swims up, left Ctrl sneaks and dives, and Shift sprints. F switches to flying, where Space or E rises, left Ctrl or Q sinks, and Shift is faster. O shows or hides the numbers.
+The game begins at its title screen, from which worlds are made, played and deleted and settings changed. In a world, Escape opens the game menu. You start on foot: W, A, S and D or the arrow keys walk, Space jumps and swims up, left Ctrl sneaks and dives, and Shift sprints. F switches to flying, where Space or E rises, left Ctrl or Q sinks, and Shift is faster. O shows or hides the numbers.
 
 Once the mouse is captured, the left button breaks the block under the cross and the right button places one against it; hold them to go on. The mouse wheel, or X and C, chooses which block you place, and the numbers in the corner say which it is. Your world is saved as you play.
 

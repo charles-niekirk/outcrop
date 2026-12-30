@@ -22,11 +22,13 @@
 //! Only columns that were changed are saved: the others are made again from the seed.
 
 mod format;
+mod list;
 mod names;
 mod paths;
 mod store;
 pub mod testing;
 
 pub use format::MAX_COLUMN_BYTES;
-pub use paths::{default_world_dir, worlds_dir};
+pub use list::{Problem, WorldEntry, create_world_folder, delete_world, list_worlds};
+pub use paths::{config_dir, data_dir, default_world_dir, worlds_dir};
 pub use store::{FILE_NAME, FORMAT, RedbStore};

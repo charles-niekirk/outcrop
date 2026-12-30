@@ -25,6 +25,8 @@ pub trait Screen {
 pub struct ScreenCtx {
     /// Seconds since the last frame.
     pub elapsed: f32,
+    /// What the menus show and ask for.
+    pub menu: crate::screens::menu::Menu,
 }
 
 /// What becomes of the screen after this frame.

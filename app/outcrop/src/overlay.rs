@@ -37,6 +37,11 @@ impl Overlay {
         }
     }
 
+    /// How far the player sees now.
+    pub fn set_view(&mut self, view: ViewDistance) {
+        self.columns = view.sent(ColumnPos::default()).count();
+    }
+
     pub fn describe(
         &mut self,
         client: &Client,
@@ -140,7 +145,7 @@ impl Overlay {
         write!(
             text,
             "\n{}\nleft: break  right: place  wheel, X, C: which block\n\
-             F: fly or walk  click: look  Esc: let go\nO: hide this  V: culling view  T: later",
+             F: fly or walk  click: look  Esc: menu\nO: hide this  V: culling view  T: later",
             if player.is_flying() {
                 "flying: WASD, Space/E up, Ctrl/Q down, Shift fast"
             } else {

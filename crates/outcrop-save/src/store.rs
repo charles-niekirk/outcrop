@@ -34,7 +34,7 @@ pub const FILE_NAME: &str = "world.redb";
 pub const FORMAT: u32 = 3;
 /// Locked as long as the world is open. redb locks its file too, but lets go of it while the
 /// store opens the file again after an error.
-const LOCK_NAME: &str = "world.lock";
+pub(crate) const LOCK_NAME: &str = "world.lock";
 
 /// redb would take up to a gigabyte, and a game reads a column once.
 const CACHE_BYTES: usize = 16 << 20;

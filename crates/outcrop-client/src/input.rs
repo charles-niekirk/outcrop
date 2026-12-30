@@ -14,7 +14,8 @@ pub enum Action {
     Sprint,
     /// Lets the mouse turn the view.
     CaptureMouse,
-    ReleaseMouse,
+    /// Opens the game menu, which lets go of the mouse.
+    Pause,
     ToggleOverlay,
     /// Goes through the ways of showing what cave culling leaves out, while the overlay is visible.
     CullingView,
@@ -45,7 +46,7 @@ impl Action {
         Self::Sink,
         Self::Sprint,
         Self::CaptureMouse,
-        Self::ReleaseMouse,
+        Self::Pause,
         Self::ToggleOverlay,
         Self::CullingView,
         Self::Jump,
@@ -57,7 +58,219 @@ impl Action {
         Self::NextBlock,
         Self::PreviousBlock,
     ];
+
+    /// Those that the player may give other buttons. The others are what the menus and the
+    /// window go by, so that no choice can lock the player out, or are for developers.
+    pub const REBINDABLE: [Self; 15] = [
+        Self::MoveForward,
+        Self::MoveBack,
+        Self::MoveLeft,
+        Self::MoveRight,
+        Self::Jump,
+        Self::Sneak,
+        Self::Sprint,
+        Self::ToggleFlying,
+        Self::Rise,
+        Self::Sink,
+        Self::Break,
+        Self::Place,
+        Self::NextBlock,
+        Self::PreviousBlock,
+        Self::ToggleOverlay,
+    ];
+
+    /// What it is called in the settings file, and in the key of its text.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::MoveForward => "move_forward",
+            Self::MoveBack => "move_back",
+            Self::MoveLeft => "move_left",
+            Self::MoveRight => "move_right",
+            Self::Rise => "rise",
+            Self::Sink => "sink",
+            Self::Sprint => "sprint",
+            Self::CaptureMouse => "capture_mouse",
+            Self::Pause => "pause",
+            Self::ToggleOverlay => "toggle_overlay",
+            Self::CullingView => "culling_view",
+            Self::Jump => "jump",
+            Self::Sneak => "sneak",
+            Self::ToggleFlying => "toggle_flying",
+            Self::NextTimeOfDay => "next_time_of_day",
+            Self::Break => "break",
+            Self::Place => "place",
+            Self::NextBlock => "next_block",
+            Self::PreviousBlock => "previous_block",
+        }
+    }
 }
+
+/// Something that the player does in a menu. The keys for these cannot be changed, so that the
+/// menus can always be used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuAction {
+    Up,
+    Down,
+    Left,
+    Right,
+    /// The next widget in reading order.
+    Next,
+    Previous,
+    Confirm,
+    /// Back.
+    Cancel,
+    Backspace,
+    Delete,
+    Home,
+    End,
+}
+
+impl MenuAction {
+    /// What a key does in a menu. While text is being typed, Space is a letter.
+    pub fn of(key: KeyCode, shift: bool, typing: bool) -> Option<Self> {
+        use KeyCode as K;
+        Some(match key {
+            K::ArrowUp => Self::Up,
+            K::ArrowDown => Self::Down,
+            K::ArrowLeft => Self::Left,
+            K::ArrowRight => Self::Right,
+            K::Tab if shift => Self::Previous,
+            K::Tab => Self::Next,
+            K::Enter | K::NumpadEnter => Self::Confirm,
+            K::Space if !typing => Self::Confirm,
+            K::Escape => Self::Cancel,
+            K::Backspace => Self::Backspace,
+            K::Delete => Self::Delete,
+            K::Home => Self::Home,
+            K::End => Self::End,
+            _ => return None,
+        })
+    }
+
+    /// Whether holding the key does it again and again. Holding Confirm or Cancel must not.
+    pub fn repeats(self) -> bool {
+        !matches!(self, Self::Confirm | Self::Cancel)
+    }
+}
+
+/// The keys that can be bound, by the name in the settings file and by what a player calls them.
+/// Winit's own numbering may change, so neither goes by it. Escape is not among them, as it
+/// opens the menu and leaves it.
+const KEYS: &[(KeyCode, &str, &str)] = &{
+    use KeyCode as K;
+    [
+        (K::KeyA, "KeyA", "A"),
+        (K::KeyB, "KeyB", "B"),
+        (K::KeyC, "KeyC", "C"),
+        (K::KeyD, "KeyD", "D"),
+        (K::KeyE, "KeyE", "E"),
+        (K::KeyF, "KeyF", "F"),
+        (K::KeyG, "KeyG", "G"),
+        (K::KeyH, "KeyH", "H"),
+        (K::KeyI, "KeyI", "I"),
+        (K::KeyJ, "KeyJ", "J"),
+        (K::KeyK, "KeyK", "K"),
+        (K::KeyL, "KeyL", "L"),
+        (K::KeyM, "KeyM", "M"),
+        (K::KeyN, "KeyN", "N"),
+        (K::KeyO, "KeyO", "O"),
+        (K::KeyP, "KeyP", "P"),
+        (K::KeyQ, "KeyQ", "Q"),
+        (K::KeyR, "KeyR", "R"),
+        (K::KeyS, "KeyS", "S"),
+        (K::KeyT, "KeyT", "T"),
+        (K::KeyU, "KeyU", "U"),
+        (K::KeyV, "KeyV", "V"),
+        (K::KeyW, "KeyW", "W"),
+        (K::KeyX, "KeyX", "X"),
+        (K::KeyY, "KeyY", "Y"),
+        (K::KeyZ, "KeyZ", "Z"),
+        (K::Digit0, "Digit0", "0"),
+        (K::Digit1, "Digit1", "1"),
+        (K::Digit2, "Digit2", "2"),
+        (K::Digit3, "Digit3", "3"),
+        (K::Digit4, "Digit4", "4"),
+        (K::Digit5, "Digit5", "5"),
+        (K::Digit6, "Digit6", "6"),
+        (K::Digit7, "Digit7", "7"),
+        (K::Digit8, "Digit8", "8"),
+        (K::Digit9, "Digit9", "9"),
+        (K::F1, "F1", "F1"),
+        (K::F2, "F2", "F2"),
+        (K::F3, "F3", "F3"),
+        (K::F4, "F4", "F4"),
+        (K::F5, "F5", "F5"),
+        (K::F6, "F6", "F6"),
+        (K::F7, "F7", "F7"),
+        (K::F8, "F8", "F8"),
+        (K::F9, "F9", "F9"),
+        (K::F10, "F10", "F10"),
+        (K::F11, "F11", "F11"),
+        (K::F12, "F12", "F12"),
+        (K::ArrowUp, "ArrowUp", "Up"),
+        (K::ArrowDown, "ArrowDown", "Down"),
+        (K::ArrowLeft, "ArrowLeft", "Left"),
+        (K::ArrowRight, "ArrowRight", "Right"),
+        (K::Space, "Space", "Space"),
+        (K::Enter, "Enter", "Enter"),
+        (K::Tab, "Tab", "Tab"),
+        (K::Backspace, "Backspace", "Backspace"),
+        (K::ShiftLeft, "ShiftLeft", "Left Shift"),
+        (K::ShiftRight, "ShiftRight", "Right Shift"),
+        (K::ControlLeft, "ControlLeft", "Left Ctrl"),
+        (K::ControlRight, "ControlRight", "Right Ctrl"),
+        (K::AltLeft, "AltLeft", "Left Alt"),
+        (K::AltRight, "AltRight", "Right Alt"),
+        (K::CapsLock, "CapsLock", "Caps Lock"),
+        (K::Minus, "Minus", "-"),
+        (K::Equal, "Equal", "="),
+        (K::BracketLeft, "BracketLeft", "["),
+        (K::BracketRight, "BracketRight", "]"),
+        (K::Backslash, "Backslash", "\\"),
+        (K::IntlBackslash, "IntlBackslash", "< >"),
+        (K::Semicolon, "Semicolon", ";"),
+        (K::Quote, "Quote", "'"),
+        (K::Backquote, "Backquote", "`"),
+        (K::Comma, "Comma", ","),
+        (K::Period, "Period", "."),
+        (K::Slash, "Slash", "/"),
+        (K::Insert, "Insert", "Insert"),
+        (K::Delete, "Delete", "Delete"),
+        (K::Home, "Home", "Home"),
+        (K::End, "End", "End"),
+        (K::PageUp, "PageUp", "Page Up"),
+        (K::PageDown, "PageDown", "Page Down"),
+        (K::Numpad0, "Numpad0", "Num 0"),
+        (K::Numpad1, "Numpad1", "Num 1"),
+        (K::Numpad2, "Numpad2", "Num 2"),
+        (K::Numpad3, "Numpad3", "Num 3"),
+        (K::Numpad4, "Numpad4", "Num 4"),
+        (K::Numpad5, "Numpad5", "Num 5"),
+        (K::Numpad6, "Numpad6", "Num 6"),
+        (K::Numpad7, "Numpad7", "Num 7"),
+        (K::Numpad8, "Numpad8", "Num 8"),
+        (K::Numpad9, "Numpad9", "Num 9"),
+        (K::NumpadAdd, "NumpadAdd", "Num +"),
+        (K::NumpadSubtract, "NumpadSubtract", "Num -"),
+        (K::NumpadMultiply, "NumpadMultiply", "Num *"),
+        (K::NumpadDivide, "NumpadDivide", "Num /"),
+        (K::NumpadDecimal, "NumpadDecimal", "Num ."),
+        (K::NumpadEnter, "NumpadEnter", "Num Enter"),
+    ]
+};
+
+const MOUSE: [(MouseButton, &str, &str); 5] = [
+    (MouseButton::Left, "MouseLeft", "Left mouse"),
+    (MouseButton::Right, "MouseRight", "Right mouse"),
+    (MouseButton::Middle, "MouseMiddle", "Middle mouse"),
+    (MouseButton::Back, "MouseBack", "Mouse back"),
+    (MouseButton::Forward, "MouseForward", "Mouse forward"),
+];
+
+const WHEEL: [(Notch, &str, &str); 2] = [
+    (Notch::Up, "WheelUp", "Wheel up"),
+    (Notch::Down, "WheelDown", "Wheel down"),
+];
 
 /// Something the player can do more or less of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -162,6 +375,43 @@ pub enum Notch {
     Down,
 }
 
+impl Button {
+    /// What the settings file calls it. `None` for what cannot be bound.
+    pub fn name(self) -> Option<String> {
+        let name = match self {
+            Self::Key(key) => KEYS.iter().find(|k| k.0 == key)?.1,
+            Self::Mouse(MouseButton::Other(number)) => return Some(format!("Mouse{number}")),
+            Self::Mouse(button) => MOUSE.iter().find(|m| m.0 == button)?.1,
+            Self::Wheel(notch) => WHEEL.iter().find(|w| w.0 == notch)?.1,
+        };
+        Some(name.to_owned())
+    }
+
+    /// The button of this [`name`](Self::name).
+    pub fn from_name(name: &str) -> Option<Self> {
+        let key = KEYS.iter().find(|k| k.1 == name).map(|k| Self::Key(k.0));
+        let mouse = || (MOUSE.iter().find(|m| m.1 == name)).map(|m| Self::Mouse(m.0));
+        let wheel = || (WHEEL.iter().find(|w| w.1 == name)).map(|w| Self::Wheel(w.0));
+        let other = || {
+            let number = name.strip_prefix("Mouse")?.parse().ok()?;
+            Some(Self::Mouse(MouseButton::Other(number)))
+        };
+        key.or_else(mouse).or_else(wheel).or_else(other)
+    }
+
+    /// What a player calls it. Keys are named by where they are on a US keyboard, as they are
+    /// bound by place.
+    pub fn label(self) -> String {
+        let label = match self {
+            Self::Key(key) => KEYS.iter().find(|k| k.0 == key).map(|k| k.2),
+            Self::Mouse(MouseButton::Other(number)) => return format!("Mouse {number}"),
+            Self::Mouse(button) => MOUSE.iter().find(|m| m.0 == button).map(|m| m.2),
+            Self::Wheel(notch) => WHEEL.iter().find(|w| w.0 == notch).map(|w| w.2),
+        };
+        label.unwrap_or("?").to_owned()
+    }
+}
+
 /// Which buttons do what. A button may have several actions, and an action several buttons.
 #[derive(Clone, Debug)]
 pub struct Bindings {
@@ -192,7 +442,7 @@ impl Default for Bindings {
             (K::KeyF, A::ToggleFlying),
             (K::ShiftLeft, A::Sprint),
             (K::ShiftRight, A::Sprint),
-            (K::Escape, A::ReleaseMouse),
+            (K::Escape, A::Pause),
             // macOS keeps F3 for itself on many keyboards.
             (K::F3, A::ToggleOverlay),
             (K::KeyO, A::ToggleOverlay),
@@ -237,6 +487,17 @@ impl Input {
 
     pub fn actions(&self) -> &ActionState {
         &self.actions
+    }
+
+    pub fn bindings(&self) -> &Bindings {
+        &self.bindings
+    }
+
+    /// Goes by these from now on, and lets go of everything, as what holds an action down may
+    /// not mean it any more.
+    pub fn set_bindings(&mut self, bindings: Bindings) {
+        self.bindings = bindings;
+        self.release_all();
     }
 
     pub fn button(&mut self, button: Button, is_down: bool) {
@@ -418,6 +679,49 @@ mod tests {
         assert_eq!(input.actions().axis(Axis::Tilt), -2.0);
         input.end_frame();
         assert_eq!(input.actions().axis(Axis::Turn), 0.0);
+    }
+
+    #[test]
+    fn every_button_that_can_be_bound_has_a_name_that_leads_back_to_it() {
+        let mouse = [
+            MouseButton::Other(7),
+            MouseButton::Left,
+            MouseButton::Forward,
+        ];
+        let buttons = (KEYS.iter().map(|k| key(k.0)))
+            .chain(mouse.map(Button::Mouse))
+            .chain([Notch::Up, Notch::Down].map(Button::Wheel));
+        let mut names = std::collections::HashSet::new();
+        for button in buttons {
+            let name = button.name().unwrap();
+            assert_eq!(Button::from_name(&name), Some(button), "{name}");
+            assert!(
+                !button.label().is_empty() && button.label() != "?",
+                "{name}"
+            );
+            assert!(names.insert(name));
+        }
+        for unknown in ["", "Escape", "Mouse", "Mousex", "KeyÆ"] {
+            assert_eq!(Button::from_name(unknown), None, "{unknown:?}");
+        }
+        assert_eq!(key(KeyCode::Escape).name(), None, "Escape stays the menu's");
+        // Everything that the game begins with can be written down, but for the menu's key.
+        for (button, action) in Bindings::default().buttons {
+            assert_eq!(button.name().is_some(), action != Action::Pause);
+        }
+    }
+
+    #[test]
+    fn menus_have_keys_of_their_own() {
+        use MenuAction as M;
+        let of = |key, shift, typing| M::of(key, shift, typing);
+        assert_eq!(of(KeyCode::Escape, false, true), Some(M::Cancel));
+        assert_eq!(of(KeyCode::Tab, false, false), Some(M::Next));
+        assert_eq!(of(KeyCode::Tab, true, false), Some(M::Previous));
+        assert_eq!(of(KeyCode::Space, false, false), Some(M::Confirm));
+        assert_eq!(of(KeyCode::Space, false, true), None, "a letter");
+        assert_eq!(of(KeyCode::KeyW, false, false), None);
+        assert!(M::Down.repeats() && !M::Confirm.repeats() && !M::Cancel.repeats());
     }
 
     #[test]
