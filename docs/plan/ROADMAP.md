@@ -46,7 +46,7 @@ Outcrop v0.1.0 in six phases after the bootstrap. Each PR has a brief in [`prs/`
 | [303](prs/PR-303.md) | Trees, plants and small structures | 302, 304 | **O** | |
 | [304](prs/PR-304.md) | Full block set and animated textures | 301 | **S** | merged |
 | [305](prs/PR-305.md) | Pixel UI toolkit | P2 | **O** | merged |
-| [306](prs/PR-306.md) | Menus and settings | 305, 307 | **S** | |
+| [306](prs/PR-306.md) | Menus and settings | 305, 307 | **S** | merged |
 | [307](prs/PR-307.md) | Sound effects and ambience | P2 | **S** | merged |
 
 **Order:** 301, 305 and 307 first, which share no files. Then 302, 304 and 306, and 303 last.
