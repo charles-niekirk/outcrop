@@ -77,7 +77,8 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - Caves rarely open on mountains: the thinning follows the density, which changes fast on rough ground, and the openings' noise is flat (`outcrop-worldgen/src/caves.rs`, PR-302).
 - Near coasts under very rough ground caves start deeper than they must, as the margin to water goes by `base - roughness` and not by where water is (`outcrop-worldgen/src/caves.rs`, PR-302).
 - `outcrop-worldgen`'s `map --slice` draws caves and ores in the same greys as other blocks, so cuts through the ground are hard to read (`examples/map.rs`, PR-302).
-- Caves are about seven times the terrain quads to mesh, upload and keep: 1.1 GB of the 1.5 GB budget in the flythrough before trees, and a frame p50 of 6.3 ms against 4.2 with more GPU time (`outcrop-render`, `outcrop-client`, PR-302).
+- Caves are about seven times the terrain quads to mesh, upload and keep: 1.1 GB of the 1.5 GB budget in the flythrough before trees, and about 2 ms of frame p50, mostly GPU time (`outcrop-render`, `outcrop-client`, PR-302).
 - Caves leave a few single blocks floating, mostly underground; one stands under open sky at (-167, 77, 67) in seed 1. `floating.rs` runs before the caves (`outcrop-worldgen/src/caves.rs`, PR-302).
 - Ore is often a fifth state of a section, which doubles the block data from 2 to 4 bits a block (`outcrop-world/src/section.rs`, PR-302).
 - The light of lava is 32 KB per section in the two lowest layers of the world (`outcrop-world`, PR-302).
+- PR-601: with caves, the longest main-thread frame of a flight was 10 to 19 ms in three runs, off the CPU inside `render`, and the most CPU time of a frame 3.3 to 3.5 ms; `docs/BUDGETS.md` has 3.3 and 3.5 ms for the longest. Not traced (PR-302).
