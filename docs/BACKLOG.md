@@ -93,3 +93,4 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - A world that could not be made leaves a folder with only `world.lock` in it (`worker::open`, review of PR-306).
 - A window that loses the focus while a world loads does not pause once it is there (`Shell::focus_lost`, review of PR-306).
 - The settings file is renamed into place without being synced first (`SettingsFile::save` in `outcrop-client/src/settings.rs`, review of PR-306).
+- A `Game` is built on the main thread at every entering and leaving of a world, a frame of 14 to 19 ms in release on an M4 Pro, and 105 ms the first time (`Shell::play` and `Shell::open_title`, PR-306).
