@@ -147,6 +147,8 @@ pub struct TerrainStats {
     pub quads: u64,
     /// Sections that still wait to go there.
     pub waiting: usize,
+    /// Those of them that go before the others, see [`Terrain::hurry`].
+    pub hurried: usize,
     /// Bytes that went there in this frame.
     pub uploaded: u64,
     /// Size of the buffers of quads.
@@ -591,6 +593,7 @@ impl Terrain {
             sections: sections.len(),
             quads: self.store.quads(),
             waiting: self.store.waiting(),
+            hurried: self.store.hurried(),
             visible_sections: self.order.len(),
             culled_sections,
             culling: self.view,

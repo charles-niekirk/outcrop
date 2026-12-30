@@ -2379,9 +2379,12 @@ name = "outcrop-jobs"
 version = "0.0.1"
 dependencies = [
  "criterion",
+ "libc",
  "proptest",
+ "rustix 1.1.7",
  "thiserror 2.0.21",
  "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

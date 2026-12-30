@@ -351,9 +351,10 @@ impl Game {
         })
     }
 
-    /// Whether everything that the player has changed was on the screen in the last frame.
+    /// Whether everything that the player has changed was on the screen in the last frame. Other
+    /// sections may still be on their way.
     pub fn has_shown_edits(&mut self) -> bool {
-        self.terrain_stats().waiting == 0 && self.client.world.has_shown_edits()
+        self.terrain_stats().hurried == 0 && self.client.world.has_shown_edits()
     }
 
     pub fn terrain_stats(&mut self) -> TerrainStats {
@@ -580,6 +581,72 @@ mod tests {
                 .unwrap();
         }
         game
+    }
+
+    /// Room on the GPU for a single section a frame, and a click that changes four in the middle of
+    /// a world that is still on its way: the game says that the edit is shown when those four are
+    /// there, not before and not when everything else is.
+    #[test]
+    fn an_edit_waits_for_its_own_sections_and_no_others() {
+        let Some(gpu) = testing::gpu() else { return };
+        let target = Offscreen::new(&gpu, SIZE.0, SIZE.1);
+        let still = ActionState::default();
+        for transport in [TransportKind::Local, TransportKind::Serialized] {
+            let mut game = loaded(&gpu, &target, transport);
+            // Far from all that is there, above a corner where four columns meet.
+            let mut at = DVec3::new(992.5, 200.0, 0.5);
+            let column = BlockPos::containing(at).column();
+            game.client_mut().player.set_flying(true);
+            game.client_mut().player.teleport(at);
+            // Straight down.
+            game.client_mut().player.look(0.0, -1.55);
+            terrain(&mut game.renderer).set_upload_budget(1);
+            let started = Instant::now();
+            while !game.client().world.is_surrounded(column) {
+                game.frame(target.view(), &still, TICK_SECONDS, 1.0)
+                    .unwrap();
+                assert!(started.elapsed() < Duration::from_secs(30));
+            }
+            let world = &game.client().world;
+            let is_solid = |pos: &BlockPos| {
+                let props = world
+                    .block(*pos)
+                    .map(|state| game.content.blocks.props(state));
+                props.is_some_and(outcrop_physics::is_target)
+            };
+            // Below the surface, so that there is something to draw in all four.
+            let top = BlockPos::containing(at);
+            let mut down = (0..200).map(|down| BlockPos::new(top.x, top.y - down, top.z));
+            let ground = down.find(is_solid).expect("there is ground");
+            at.y = f64::from(ground.y) + 2.0;
+            game.client_mut().player.teleport(at);
+
+            // No time passes from here on, so nothing more comes from the server.
+            let mut click = ActionState::default();
+            click.press(Action::Break);
+            click.release(Action::Break);
+            game.frame(target.view(), &click, 0.0, 1.0).unwrap();
+            assert_eq!(game.client().world.block(ground), Some(BlockState::AIR));
+            let mut frames = 1;
+            while !game.has_shown_edits() {
+                let before = game.terrain_stats();
+                game.frame(target.view(), &still, 0.0, 1.0).unwrap();
+                let after = game.terrain_stats();
+                assert_eq!(
+                    after.hurried + 1,
+                    before.hurried,
+                    "one a frame, these first"
+                );
+                frames += 1;
+            }
+            assert_eq!(
+                frames, 4,
+                "{transport:?}: a section for each of the columns"
+            );
+            let rest = game.terrain_stats().waiting;
+            assert!(rest > 10, "{transport:?}: only {rest} others were waiting");
+            game.close().unwrap();
+        }
     }
 
     /// The light of a new hole is only guessed until the server's comes a tick later. Nobody should
