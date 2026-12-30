@@ -11,7 +11,7 @@
 //!   of threads. On top of that each kind has a limit of jobs running at once, which keeps
 //!   workers free for kinds that have nothing to do right now.
 //! - **Priority.** All workers but the first run behind the main thread and the server, so that
-//!   a burst of jobs does not hold up a frame. The first stays level with them and is woken before
+//!   a burst of jobs does not hold up a frame, except on Windows (see `priority.rs`). The first stays level with them and is woken before
 //!   the others: on a machine that is busy with something else the rest may wait long for a core,
 //!   and an edit's mesh should not.
 //! - **Cancelling.** A job still in the queue is dropped at once and never runs. A running job is
