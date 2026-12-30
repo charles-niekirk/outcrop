@@ -1,4 +1,4 @@
-//! Ores: nuggets set into stone. The two differ in shape as well as colour.
+//! Ores: nuggets set into stone. They differ in shape as well as colour.
 
 use super::canvas::Canvas;
 use super::palette::{Rgb, hex, shade};
@@ -41,6 +41,74 @@ pub fn iron() -> Canvas {
             (1, 10, FLAKE),
             (13, 2, FLECK),
             (5, 14, FLECK),
+        ],
+    )
+}
+
+/// Round, rough knobs of an orange metal, with green where the air got at it.
+pub fn copper() -> Canvas {
+    const KNOB: Stamp = &[".ml.", "dmml", "ddmm", ".dd."];
+    const BUD: Stamp = &[".l.", "dml", ".d."];
+    const PIP: Stamp = &["ml", "dm"];
+    let mut canvas = set_into_stone(
+        [hex(0x8A_4230), hex(0xC4_6A3C), hex(0xF0_A46C)],
+        &[
+            (1, 1, KNOB),
+            (9, 2, BUD),
+            (13, 7, PIP),
+            (6, 7, KNOB),
+            (2, 12, BUD),
+            (11, 11, KNOB),
+        ],
+    );
+    // Green patina, where it sits on the knobs and next to them.
+    for (x, y) in [(2, 3), (3, 4), (10, 4), (7, 10), (8, 9), (12, 13), (3, 14)] {
+        canvas.put(x, y, hex(0x46_9C82));
+    }
+    for (x, y) in [(3, 3), (8, 10), (13, 13)] {
+        canvas.put(x, y, hex(0x7C_CCA8));
+    }
+    canvas
+}
+
+/// Small bright grains, strung out in two bands.
+pub fn gold() -> Canvas {
+    const GRAIN: Stamp = &["lm", "md"];
+    const DROP: Stamp = &[".l", "lm", "md"];
+    const SPECK: Stamp = &["l"];
+    const BEAD: Stamp = &[".l.", "lmm", ".d."];
+    set_into_stone(
+        [hex(0xA8_6A14), hex(0xEC_B424), hex(0xFF_EC80)],
+        &[
+            (2, 5, BEAD),
+            (6, 3, GRAIN),
+            (10, 1, DROP),
+            (13, 3, SPECK),
+            (1, 9, SPECK),
+            (4, 13, GRAIN),
+            (8, 11, BEAD),
+            (12, 9, DROP),
+            (14, 13, SPECK),
+            (9, 6, SPECK),
+        ],
+    )
+}
+
+/// Little four-pointed stars of a pale violet crystal.
+pub fn starstone() -> Canvas {
+    const STAR: Stamp = &["..m..", "..l..", "mllld", "..m..", "..d.."];
+    const TWINKLE: Stamp = &[".m.", "mld", ".d."];
+    const SPARK: Stamp = &["l"];
+    set_into_stone(
+        [hex(0x4C_3A9C), hex(0x8C_78E8), hex(0xEE_E6FF)],
+        &[
+            (1, 1, STAR),
+            (10, 4, STAR),
+            (4, 10, TWINKLE),
+            (9, 12, TWINKLE),
+            (8, 1, SPARK),
+            (1, 8, SPARK),
+            (14, 13, SPARK),
         ],
     )
 }

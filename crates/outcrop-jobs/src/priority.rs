@@ -56,20 +56,13 @@ mod system {
 
 #[cfg(windows)]
 mod system {
-    use windows_sys::Win32::System::Threading::{
-        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
-    };
-
     use super::io;
 
-    #[allow(unsafe_code)]
+    /// Nothing: the workers stay level with the other threads. Windows gives a core to whoever has
+    /// the highest priority, so a worker below normal can sit for seconds on a job that the game
+    /// waits for. With `THREAD_PRIORITY_BELOW_NORMAL`, caves and busy cores, CI's test that loads
+    /// four small worlds took over 60 s instead of 11.
     pub(super) fn lower() -> io::Result<()> {
-        // SAFETY: `GetCurrentThread` gives a constant that stands for the calling thread, which is
-        // valid as long as that runs and needs no closing. The other argument is a number.
-        let done = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
-        if done == 0 {
-            return Err(io::Error::last_os_error());
-        }
         Ok(())
     }
 }
@@ -126,8 +119,9 @@ mod tests {
         let lower = super::system::PLACE;
         #[cfg(target_os = "linux")]
         let lower = -super::system::NICE;
+        // Left level there, see `system`.
         #[cfg(windows)]
-        let lower = windows_sys::Win32::System::Threading::THREAD_PRIORITY_BELOW_NORMAL;
+        let lower = 0;
 
         let before = priority();
         let pool = JobPool::new(4).unwrap();

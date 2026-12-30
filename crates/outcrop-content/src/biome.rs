@@ -128,6 +128,8 @@ pub struct Ground {
     pub rock: BlockState,
     /// What fills the open up to the height of the sea.
     pub sea: BlockState,
+    /// What fills caves near the bottom of the world. Air if the pack names nothing.
+    pub deep: BlockState,
 }
 
 /// Lays a block on the ground where all its conditions hold.
@@ -181,6 +183,8 @@ struct GroundDef {
     floor: String,
     rock: String,
     sea: String,
+    #[serde(default)]
+    deep: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -219,7 +223,9 @@ impl Definition for BiomeDef {
             return Err(format!("surface: at most {MAX_RULES} rules"));
         }
         let ground = &self.ground;
-        let ground = [&ground.floor, &ground.rock, &ground.sea];
+        let ground = [&ground.floor, &ground.rock, &ground.sea]
+            .into_iter()
+            .chain(&ground.deep);
         let blocks = self.surface.iter().map(|rule| &rule.block).chain(ground);
         if blocks.into_iter().any(|name| name.len() > MAX_STATE_BYTES) {
             return Err(format!("a block state is at most {MAX_STATE_BYTES} bytes"));
@@ -285,6 +291,10 @@ impl BiomeRegistry {
                     floor: state(&def.ground.floor)?,
                     rock: state(&def.ground.rock)?,
                     sea: state(&def.ground.sea)?,
+                    deep: (def.ground.deep.as_deref())
+                        .map(state)
+                        .transpose()?
+                        .unwrap_or(BlockState::AIR),
                 },
                 surface: def.surface.iter().map(rule).collect::<Result<_>>()?,
             });

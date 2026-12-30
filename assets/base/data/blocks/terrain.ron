@@ -19,8 +19,6 @@
     "bedrock": (hardness: inf),
     "snow_block": (hardness: 0.4, material: Snow),
     "ice": (render: Translucent, light_filter: 2, hardness: 1.0, material: Glass),
-    "coal_ore": (hardness: 5.0),
-    "iron_ore": (hardness: 6.0),
     // Shown where a save holds a block that no pack defines any more.
     "unknown": (placeholder: true),
 }

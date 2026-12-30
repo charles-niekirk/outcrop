@@ -25,6 +25,10 @@ pub const LAYERS: usize = WORLD_HEIGHT as usize / CELL + 1;
 /// One layer of `N` by `N` lattice points, by `z` and `x`.
 pub type Plane<const N: usize> = [[f32; N]; N];
 
+/// Down to this density the lattice is computed. Below the computed layers all ground is at least
+/// this far from the open, whatever the column, so caves can ask how deep a point lies.
+pub const KNOWN_DEPTH: f32 = 24.0;
+
 /// Which blocks of one layer are solid, in `column_index` order.
 pub type SolidLayer = [bool; COLUMN_AREA];
 
@@ -83,7 +87,7 @@ impl Terrain {
         }
         // One layer more on both sides, for the case that a height lies exactly on a layer.
         let layer = |y: f32| ((y - MIN_Y as f32) / CELL as f32) as usize;
-        let first = layer(low).saturating_sub(1).min(LAYERS - 1);
+        let first = layer(low - KNOWN_DEPTH).saturating_sub(1).min(LAYERS - 1);
         let end = (layer(high) + 3).min(LAYERS);
 
         let height = |i: usize| MIN_Y as f32 + (i * CELL) as f32;
@@ -133,6 +137,16 @@ impl Density {
     /// Every block below this height is solid.
     pub fn solid_below(&self) -> i32 {
         MIN_Y + (self.first * CELL) as i32
+    }
+
+    /// The density at a lattice point: `layer` counts from the bottom of the world. Where nothing
+    /// was computed it is only as high or as low as [`KNOWN_DEPTH`] promises.
+    pub fn at_point(&self, layer: usize, x: usize, z: usize) -> f32 {
+        match layer.checked_sub(self.first) {
+            None => KNOWN_DEPTH,
+            Some(i) if i < self.count => self.layers[i][z][x],
+            Some(_) => GONE,
+        }
     }
 
     /// No block at or above this height is solid.

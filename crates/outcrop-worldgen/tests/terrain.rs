@@ -23,16 +23,17 @@ fn block_columns(column: &Column) -> impl Iterator<Item = (i32, i32)> + Clone + 
     (0..SECTION_SIZE).flat_map(move |z| (0..SECTION_SIZE).map(move |x| (o.x + x, o.z + z)))
 }
 
-/// Columns spread over a wide area.
+/// Columns spread over a wide area, before caves and ores: openings would pass for overhangs.
 fn spread(generator: &TerrainGenerator, edge: i32, step: i32) -> Vec<Column> {
     (0..edge * edge)
         .map(|i| ColumnPos::new((i % edge - edge / 2) * step, (i / edge - edge / 2) * step))
-        .map(|pos| generator.generate(pos))
+        .map(|pos| generator.surface_only(pos))
         .collect()
 }
 
 /// Every layer is one that some rule of the biome lays there, and all else is its ground.
-/// Which rule it has to be is tested in `surface`, against a slow reference.
+/// Which rule it has to be is tested in `surface`, against a slow reference. Caves and ores come
+/// after and are tested in `caves`.
 #[test]
 fn layers_follow_the_rules() {
     let content = content();
@@ -85,7 +86,7 @@ fn borders_do_not_show() {
     let generator = TerrainGenerator::new(1, content()).unwrap();
     // Around a mountain range with overhangs.
     let columns: Vec<_> = (0..EDGE * EDGE)
-        .map(|i| generator.generate(ColumnPos::new(i % EDGE + 32, i / EDGE + 28)))
+        .map(|i| generator.surface_only(ColumnPos::new(i % EDGE + 32, i / EDGE + 28)))
         .collect();
     let height = |x: i32, z: i32| {
         let column = &columns[(z / SECTION_SIZE * EDGE + x / SECTION_SIZE) as usize];

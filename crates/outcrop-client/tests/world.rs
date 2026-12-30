@@ -255,10 +255,11 @@ fn waiting_gives_the_meshes_in_the_order_they_were_asked_for() {
         world.wait_for_meshes(&mut screen);
         screen.uploads
     };
-    let first = run(4);
+    // Enough workers to take all at once, caves and all: each takes 16 jobs.
+    let first = run(6);
     assert!(first.len() > 8);
     for _ in 0..5 {
-        assert_eq!(run(6), first);
+        assert_eq!(run(9), first);
     }
 }
 

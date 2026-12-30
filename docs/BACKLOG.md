@@ -15,7 +15,7 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - A column that comes back after it was unloaded has its neighbours meshed again although their meshes are usually still right (`outcrop-client/src/world.rs`). Matters only for players who go back and forth at the edge.
 - The overlay's memory is the resident size, which on macOS leaves out GPU memory (82 of 456 MB). The physical footprint needs `proc_pid_rusage`, so `unsafe` or another dependency.
 - PR-601: in two flights of three, one main-thread frame still takes 3 to 6 ms, off the CPU inside `render`, since the workers run behind it (`docs/BUDGETS.md`). What it waits for was not traced. Sleeping between frames, the main thread also ran at about 1.0 GHz against 4.5 GHz spinning, with the same instructions but twice the cycles (measured by PR-110's reviewer, not repeated).
-- PR-602: how far the workers run behind the main thread on Windows (`THREAD_PRIORITY_BELOW_NORMAL`) and Linux (nice 5) was never measured, nor what it does for a real window on any system (`outcrop-jobs/src/priority.rs`).
+- PR-602: on Windows the workers run level with the game's other threads, as below normal they stalled loading. Whether frames wait behind them there was never measured, nor what Linux's nice 5 does, nor what any of it does for a real window (`outcrop-jobs/src/priority.rs`).
 - PR-601: frame p50 of the flythrough takes one of two values 10% apart between runs, which hides smaller changes (PR-110).
 - PR-602: `cargo xtask bench flythrough` has no memory number on Windows, so the memory budget fails there, and it has no CPU time of the main thread.
 - The camera uses the system's `sin_cos` (`outcrop-render/src/camera.rs`), so another libm could move a section across the edge of the view and change a counter of the small scene in CI (PR-110).
@@ -73,6 +73,15 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - `Next` goes through a `list` of text or disabled lines 24 pixels at a time, so it takes about 1,000 presses to leave one of 1,000 lines (`go_on` in `outcrop-ui/src/focus.rs`, PR-305).
 - In lists inside lists, a line of text can rarely be passed over without having been in view (`Memory::go` in `outcrop-ui/src/focus.rs`, review of PR-305).
 - The save tests in `outcrop-sim/src/persistence.rs` give up after 30 s, and some take about that on the Windows runner: four of them failed there once while passing everywhere else (seen in PR-304, which leaves them alone).
+- Caves rarely open on mountains: the thinning follows the density, which changes fast on rough ground, and the openings' noise is flat (`outcrop-worldgen/src/caves.rs`, PR-302).
+- Near coasts under very rough ground caves start deeper than they must, as the margin to water goes by `base - roughness` and not by where water is (`outcrop-worldgen/src/caves.rs`, PR-302).
+- `outcrop-worldgen`'s `map --slice` draws caves and ores in the same greys as other blocks, so cuts through the ground are hard to read (`examples/map.rs`, PR-302).
+- Caves are about seven times the terrain quads to mesh, upload and keep: 1.1 GB of the 1.5 GB budget in the flythrough before trees, and about 2 ms of frame p50, mostly GPU time (`outcrop-render`, `outcrop-client`, PR-302).
+- Caves leave a few single blocks floating, mostly underground; one stands under open sky at (-167, 77, 67) in seed 1. `floating.rs` runs before the caves (`outcrop-worldgen/src/caves.rs`, PR-302).
+- Ore is often a fifth state of a section, which doubles the block data from 2 to 4 bits a block (`outcrop-world/src/section.rs`, PR-302).
+- The light of lava is 32 KB per section in the two lowest layers of the world (`outcrop-world`, PR-302).
+- PR-601: with caves, the longest main-thread frame of a flight was 10 to 19 ms in three runs, off the CPU inside `render`, and the most CPU time of a frame 3.3 to 3.5 ms; `docs/BUDGETS.md` has 3.3 and 3.5 ms for the longest. Not traced (PR-302).
+- PR-602: the app's tests have failed twice on Windows CI with `wgpu error: Out of Memory`, once on a branch without caves (PR-204) and once with them (`an_edit_is_in_the_picture_when_the_game_says_so`); cause unknown. On a Mac their peak memory with four threads is about 1.05 GB with caves and 0.9 GB without (`app/outcrop`, PR-302).
 - The handle of a slider is drawn across the value that is written on it (`Ui::slider` in `outcrop-ui/src/widgets.rs`, seen in PR-306).
 - The developer overlay shows from the start in the window, also for who comes through the menu; O hides it (`Shell::play` in `app/outcrop/src/shell.rs`, PR-306).
 - The world goes on while the game menu is open: a single player's world could pause (`app/outcrop/src/shell.rs`, PR-306).

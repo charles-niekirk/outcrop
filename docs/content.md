@@ -1,6 +1,6 @@
 # Content packs
 
-Blocks, items, biomes and animations are data. `Content::load` reads them from packs; the game asks the
+Blocks, items, biomes, ores and animations are data. `Content::load` reads them from packs; the game asks the
 registries for properties and never names a block, item or biome. The shipped pack is `assets/base`.
 
 ## Layout
@@ -12,6 +12,7 @@ registries for properties and never names a block, item or biome. The shipped pa
     items/*.ron
     biomes/*.ron
     animations/*.ron
+    ores/*.ron
   lang/*.ron
   textures/**/*.png
   sounds/*.wav
@@ -208,7 +209,7 @@ all biomes, so that a border between two never makes a cliff.
             foliage: (0x6A, 0x84, 0x40),
             water: (0x50, 0x70, 0x90),
         ),
-        ground: (floor: "bedrock", rock: "stone", sea: "water"),
+        ground: (floor: "bedrock", rock: "stone", sea: "water", deep: "lava"),
         surface: [
             (block: "sand", depth: 4, height: (max: 66), shore: (max: 8)),
             (block: "stone", depth: 4, slope: (min: 2.2)),
@@ -224,7 +225,7 @@ all biomes, so that a border between two never makes a cliff.
 | `climate` | `(temperature, humidity, continentalness, erosion)`, each a span | everywhere | Where it lies. See below |
 | `relief` | `(hills, crags)`, each 0 to 1 | `1.0` | How much of the rolling ground and of the cliffs that the climate would give is left. Goes over from one biome to the next within 32 blocks |
 | `colours` | `(grass, foliage, water)`, each `(red, green, blue)`, 0 to 255 in sRGB | required | For blocks with that `tint` |
-| `ground` | `(floor, rock, sea)`, each a block state | required | The lowest layer of the world, all other ground, and what fills the open up to the height of the sea |
+| `ground` | `(floor, rock, sea, deep)`, each a block state | `deep`: air | The lowest layer of the world, all other ground, what fills the open up to the height of the sea, and what fills caves below y -96 |
 | `surface` | list of at most 64 rules | `[]` | What lies on the rock. See below |
 
 A **span** is `(min: 0.2, max: 0.5)`, both ends included. An end that is left out is open.
@@ -269,6 +270,33 @@ Quads name colours by a number of 8 bits in a palette that all content shares
 (`BiomeRegistry::tints`): first the colours where no biome is known, then those of all biomes,
 exactly, then as many as fit of those between any two. What is blended gets the nearest.
 
+## Ores
+
+Veins of ore lie in the rock. All fields are required:
+
+| Field | Value | Meaning |
+| --- | --- | --- |
+| `block` | a block state | What a vein is made of |
+| `host` | a block state | The only block a vein replaces, for example `"stone"` |
+| `height` | `(min, peak, max)`, world y | Where veins start: most near `peak`, none beyond `min` and `max`. Within -128 to 384, `min <= peak <= max` and `min < max` |
+| `size` | 1 to 32 | Blocks in one vein |
+| `veins` | 0 to 64 | Veins that start in a column of 32×32, on average |
+
+```ron
+{
+    "iron": (
+        block: "iron_ore", host: "stone",
+        height: (min: -64, peak: 16, max: 128), size: 8, veins: 18.0,
+    ),
+}
+```
+
+A vein is a clump of `size` blocks. It may reach into the columns next to the one it starts in, and
+loses what lies in air, lava or other blocks than its host. Where two meet, the ore whose name sorts
+first has the place. At most 64 ores, and all together at most 32,768 blocks in a column
+(`veins` × `size`, added up). The seed, the name of the ore and the position decide where veins lie,
+so another ore in a pack moves none of the others'.
+
 ## Text
 
 Every text on the screen has a key, and `lang/en.ron` says what it reads. It is one RON map:
@@ -304,7 +332,7 @@ its size and these places.
 ## Numbering
 
 `BlockState(0)` and `BlockId(0)` are air. The other blocks are numbered by sorted name and the
-states of one block are consecutive; items and biomes are numbered by sorted name. There are at
+states of one block are consecutive; items, biomes and ores are numbered by sorted name. There are at
 most 65,536 block states, air included, and 255 biomes; the number 255 is a place whose biome is not
 known. Loading the same packs
 gives the same numbers on every system, but adding content changes them, so they are never

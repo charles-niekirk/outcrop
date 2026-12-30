@@ -196,7 +196,6 @@ mod tests {
     use crate::density::tests::{Known, content, density_at};
     use crate::noise::lerp;
     use outcrop_content::{BiomeColours, ClimateTarget, MAX_SHORE, Relief, Span};
-    use outcrop_protocol::ColumnGenerator;
     use outcrop_types::{BlockPos, MAX_Y};
     use std::collections::HashMap;
 
@@ -221,6 +220,7 @@ mod tests {
                 floor: BlockState(1),
                 rock: BlockState(2),
                 sea: BlockState(3),
+                deep: BlockState::AIR,
             },
             surface,
         }
@@ -462,7 +462,8 @@ mod tests {
         for pos in corners.iter().flat_map(|&(x, z)| {
             [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dz)| ColumnPos::new(x + dx, z + dz))
         }) {
-            let column = generator.generate(pos);
+            // Before caves and ores, which have their own tests.
+            let column = generator.surface_only(pos);
             let origin = pos.section(0).origin();
             for i in 0..COLUMN_AREA as i32 {
                 let (x, z) = (origin.x + i % SECTION_SIZE, origin.z + i / SECTION_SIZE);
