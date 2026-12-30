@@ -48,6 +48,7 @@ pub mod gallery;
 mod geometry;
 mod input;
 mod screen;
+pub mod screens;
 mod text;
 mod ui;
 mod widgets;

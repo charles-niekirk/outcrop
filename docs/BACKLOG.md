@@ -28,8 +28,7 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - PR-406: a player whose flight is forbidden while inside a block stays stuck in it. The server has to put them somewhere free.
 - Saved worlds only grow: redb keeps freed pages for reuse, and nothing calls `Database::compact` (PR-207).
 - Dropping a `Sim` without `stop` saves nothing, so a panic in a tick loses up to 30 s of edits (PR-207).
-- While saves fail the player is told nothing, and an error on opening a world goes to stderr only, where someone who starts the game from an icon never sees it (PR-207, for PR-306).
-- `RedbStore::open` reads and checks the whole file on the main thread, before the window shows anything (PR-207, for PR-306).
+- While saves fail the player is told nothing until they leave the world, as the sim only logs it (PR-207, PR-306).
 - Heights are worked out again for a loaded column only if block numbers have moved. A block that changes whether it stops sky light under the same name keeps the old heights (PR-207).
 - PR-205: where a look into the sea leaves the loaded world before it reaches the bottom, the water there shows as a pale shape at the rim. It did before there was a sky; at dawn and dusk the shape is mauve instead of blue (PR-204, `demos/sky.ron`, `sunset`).
 - The glow around a low sun shows faint bands in an 8-bit target, seen from high up. Dithering in `sky_colour` would hide them, for the sky and the fog at once (PR-204).
@@ -49,7 +48,7 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - After a crash, columns that were dropped are on the disk while their neighbours that stayed loaded may be up to 30 s older, so a flow across their border can stand still until something touches it (`save_left` in `outcrop-sim/src/persistence.rs`, from PR-207's design; review of PR-206).
 - A fluid looks up to 4 blocks away for a place to go down, but only the blocks next to a change hear of it. When a way down closes further off, water that ran only there does not turn to its other sides until something next to it changes: 26 blocks of air in 21 of 1,500 random worlds (`ways_down` in `outcrop-sim/src/blocks/fluid.rs`, PR-206). The levels of what has flowed are always right.
 - While a disk refuses all writes, saved columns that are not in memory become holes, because redb has to write in order to open again. `RedbStore` could fall back to a read-only open for loads (`with_database` in `outcrop-save/src/store.rs`, PR-207, for PR-306).
-- A player whose saved data cannot be read gets no `Welcome`, and nothing on the screen says why (PR-207, for PR-306).
+- A player whose saved data cannot be read gets no `Welcome`. The loading screen says that it takes long and offers to go back, but not why (PR-207, PR-306).
 - The outline of the block under the cross is a dark line that all but disappears at night, on logs above all. It could get lighter with the dark (`outline.wgsl`, PR-203).
 - Windows CI crashed once in `outcrop-render --test terrain` with `STATUS_ACCESS_VIOLATION` (run 52030174391, review of PR-207). Not seen again, cause unknown.
 - One run in about 40 of `demos/sky.ron` has one pixel of `sunrise` off by 1 of 255, so something in the drawing depends on timing (review of PR-205). Too little to see.
@@ -84,3 +83,15 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - Leaves are drawn on all six sides also where they touch each other (`outcrop-mesh/src/mesher.rs`), and most quads of a crown are inside it. Leaving out faces between two blocks of the same leaves would make forests much cheaper, but less dense to look at (PR-303).
 - `cargo xtask bench flythrough` still notes "preliminary: no features" next to the number of columns (`app/outcrop/src/bench.rs`). Features are in since PR-303, which left `app` to PR-306.
 - Memory in the flythrough is 1.29 to 1.30 of 1.5 GB with trees, 0.18 GB more than before them. 67 MB of that is one more step of the quad buffer, which grew from 134 to 201 MB (`outcrop-render`, PR-303).
+- The handle of a slider is drawn across the value that is written on it (`Ui::slider` in `outcrop-ui/src/widgets.rs`, seen in PR-306).
+- The developer overlay shows from the start in the window, also for who comes through the menu; O hides it (`Shell::play` in `app/outcrop/src/shell.rs`, PR-306).
+- The world goes on while the game menu is open: a single player's world could pause (`app/outcrop/src/shell.rs`, PR-306).
+- Keys are named after the US layout, and the names are not translated (`outcrop-client/src/input.rs`, PR-306).
+- A world cannot be renamed, and a deleted one is only got back by moving its folder by hand (PR-306).
+- Deleted worlds go to `deleted-worlds` and not to the system's trash, as the `trash` crate is unmaintained and its successors are very new (PR-306).
+- A damaged world file may make redb's read-only open take very long, and the list of worlds and quitting wait for it (`outcrop-save/src/list.rs`, review of PR-306).
+- A new world that is closed before the server has saved what it is forgets its seed and mode (`worker::open` in `app/outcrop/src/worker.rs`, review of PR-306).
+- A world that could not be made leaves a folder with only `world.lock` in it (`worker::open`, review of PR-306).
+- A window that loses the focus while a world loads does not pause once it is there (`Shell::focus_lost`, review of PR-306).
+- The settings file is renamed into place without being synced first (`SettingsFile::save` in `outcrop-client/src/settings.rs`, review of PR-306).
+- A `Game` is built on the main thread at every entering and leaving of a world, a frame of 14 to 19 ms in release on an M4 Pro, and 105 ms the first time (`Shell::play` and `Shell::open_title`, PR-306).

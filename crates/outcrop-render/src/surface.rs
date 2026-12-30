@@ -55,6 +55,19 @@ impl WindowSurface {
         }
     }
 
+    /// Whether a frame waits for the display before it is shown.
+    pub fn set_vsync(&mut self, gpu: &Gpu, on: bool) {
+        let mode = if on {
+            wgpu::PresentMode::AutoVsync
+        } else {
+            wgpu::PresentMode::AutoNoVsync
+        };
+        if mode != self.config.present_mode {
+            self.config.present_mode = mode;
+            self.surface.configure(&gpu.device, &self.config);
+        }
+    }
+
     /// The next image to draw to, or `None` when this frame should be skipped, for example
     /// while the window is hidden. Present it with `gpu.queue.present`.
     pub fn acquire(&mut self, gpu: &Gpu) -> Option<wgpu::SurfaceTexture> {

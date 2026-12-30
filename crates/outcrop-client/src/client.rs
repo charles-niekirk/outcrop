@@ -33,6 +33,8 @@ pub struct Client {
     pub(crate) noises: Noises,
     content: Arc<Content>,
     view: ViewDistance,
+    /// Whether the server has yet to hear of the view distance.
+    view_unsent: bool,
     joined: bool,
     corrections: u32,
     farewell: Option<String>,
@@ -65,6 +67,7 @@ impl Client {
             noises: Noises::default(),
             content,
             view,
+            view_unsent: false,
             joined: false,
             corrections: 0,
             farewell: None,
@@ -79,6 +82,33 @@ impl Client {
 
     pub fn view(&self) -> ViewDistance {
         self.view
+    }
+
+    /// Sees this far from now on. The server sends and takes back columns as it goes.
+    ///
+    /// # Errors
+    /// If the message cannot be sent for another reason than that the server is busy or gone.
+    pub fn set_view_distance(&mut self, view: ViewDistance) -> Result<()> {
+        if view != self.view {
+            self.view = view;
+            self.view_unsent = true;
+            self.send_view_distance()?;
+        }
+        Ok(())
+    }
+
+    /// Kept until the server has room for it.
+    fn send_view_distance(&mut self) -> Result<()> {
+        if !self.view_unsent {
+            return Ok(());
+        }
+        let msg = ClientMsg::SetViewDistance(self.view.requested());
+        match self.transport.send(msg) {
+            Ok(()) => self.view_unsent = false,
+            Err(Error::Full | Error::Disconnected) => {}
+            Err(error) => return Err(error),
+        }
+        Ok(())
     }
 
     /// How often the server has put the player somewhere else.
@@ -289,6 +319,7 @@ impl Client {
 
     /// Tells the server where the player is, if that has changed. Call once per tick.
     pub fn send_move(&mut self) -> Result<()> {
+        self.send_view_distance()?;
         if !self.joined {
             return Ok(());
         }

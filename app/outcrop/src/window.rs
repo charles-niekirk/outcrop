@@ -7,18 +7,17 @@ use std::{
 
 use anyhow::{Context as _, Result, anyhow};
 use outcrop_audio::AudioEngine;
-use outcrop_client::{Action, ActionState, Button, Input};
 use outcrop_render::{Gpu, WindowSurface};
 use winit::{
     application::ApplicationHandler,
-    dpi::LogicalSize,
-    event::{DeviceEvent, DeviceId, ElementState, MouseScrollDelta, WindowEvent},
+    dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
+    event::{DeviceEvent, DeviceId, ElementState, Ime, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::PhysicalKey,
     window::{CursorGrabMode, Window, WindowId},
 };
 
-use crate::game::{Game, Setup};
+use crate::shell::{Options, Shell, Start};
 
 /// How long to wait before trying to draw again when a frame could not be drawn, for example
 /// because the window is hidden.
@@ -33,22 +32,9 @@ const LONGEST_STEP: Duration = Duration::from_millis(100);
 ///
 /// Only a window with focus may have it. macOS passes clicks to windows in the background too,
 /// and from there nobody could give the mouse back: Escape would go to another program.
-fn mouse_change(actions: &ActionState, has_focus: bool, captured: bool) -> Option<bool> {
-    let lets_go = !has_focus || actions.pressed(Action::ReleaseMouse);
-    if captured {
-        lets_go.then_some(false)
-    } else {
-        (!lets_go && actions.pressed(Action::CaptureMouse)).then_some(true)
-    }
-}
-
-/// Keeps clicks from breaking and placing blocks unless the mouse was captured `before` them. The
-/// click that captures it does neither, however long the button stays down.
-fn hold_fire(input: &mut Input, before: bool) {
-    if !before {
-        input.cancel(Action::Break);
-        input.cancel(Action::Place);
-    }
+fn mouse_change(wanted: bool, has_focus: bool, captured: bool) -> Option<bool> {
+    let wanted = wanted && has_focus;
+    (wanted != captured).then_some(wanted)
 }
 
 /// How far a touchpad scrolls for one notch of a wheel, in logical pixels.
@@ -71,18 +57,19 @@ fn step(since_last: Duration) -> f64 {
 
 struct View {
     // Goes before what it draws to.
-    game: Game,
+    shell: Option<Shell>,
     surface: WindowSurface,
     gpu: Gpu,
     window: Arc<Window>,
-    input: Input,
-    /// Whether the mouse turns the view. Only ever begins with a click into the window.
+    /// Whether the mouse turns the view.
     captured: bool,
+    /// Where text is being typed, as the input method was last told.
+    typing: Option<[u32; 4]>,
 }
 
 struct App {
     /// Taken when the window opens.
-    setup: Option<Setup>,
+    game: Option<(Options, Start)>,
     view: Option<View>,
     /// Counts only frames that were drawn.
     frames_left: Option<u32>,
@@ -93,10 +80,10 @@ struct App {
 }
 
 /// Opens the window and runs until it closes, or until `frames` frames were drawn.
-pub fn run(setup: Setup, frames: Option<u32>) -> Result<()> {
+pub fn run(options: Options, start: Start, frames: Option<u32>) -> Result<()> {
     let event_loop = EventLoop::new().context("no display")?;
     let mut app = App {
-        setup: Some(setup),
+        game: Some((options, start)),
         view: None,
         frames_left: frames,
         last_drawn: Instant::now(),
@@ -107,7 +94,7 @@ pub fn run(setup: Setup, frames: Option<u32>) -> Result<()> {
     app.error.map_or(Ok(()), Err)
 }
 
-fn open(event_loop: &ActiveEventLoop, setup: Setup) -> Result<View> {
+fn open(event_loop: &ActiveEventLoop, mut options: Options, start: Start) -> Result<View> {
     let attributes = Window::default_attributes()
         .with_title("Outcrop")
         .with_inner_size(LogicalSize::new(1280, 720));
@@ -119,20 +106,21 @@ fn open(event_loop: &ActiveEventLoop, setup: Setup) -> Result<View> {
         size.width,
         size.height,
     )?;
-    let packs = setup.packs.clone();
-    let mut game = Game::open(&gpu, surface.format(), surface.size(), setup)?;
-    game.set_audio(AudioEngine::open(&packs));
-    game.show_overlay(true);
-    game.show_aim(true);
-    // Whoever plays begins on foot. Scripts and benchmarks begin flying.
-    game.client_mut().player.set_flying(false);
+    options.audio = AudioEngine::open(&options.packs);
+    let shell = Shell::new(
+        gpu.clone(),
+        surface.format(),
+        surface.size(),
+        options,
+        start,
+    )?;
     Ok(View {
-        game,
+        shell: Some(shell),
         surface,
         gpu,
         window,
-        input: Input::default(),
         captured: false,
+        typing: None,
     })
 }
 
@@ -146,7 +134,12 @@ impl View {
                 self.window.set_cursor_visible(false);
                 self.captured = true;
             }
-            Err(error) => tracing::warn!("the mouse cannot be captured: {error}"),
+            Err(error) => {
+                tracing::warn!("the mouse cannot be captured: {error}");
+                if let Some(shell) = &mut self.shell {
+                    shell.mouse_refused();
+                }
+            }
         }
     }
 
@@ -163,28 +156,84 @@ impl View {
     /// Advances the game and shows a frame. Returns false if nothing could be drawn; then the
     /// game waits as well.
     fn frame(&mut self, since_last: Duration) -> Result<bool> {
-        let has_focus = self.window.has_focus();
-        let before = self.captured;
-        match mouse_change(self.input.actions(), has_focus, self.captured) {
+        let Some(shell) = &mut self.shell else {
+            return Ok(false);
+        };
+        let wanted = shell.wants_mouse();
+        let vsync = shell.vsync();
+        match mouse_change(wanted, self.window.has_focus(), self.captured) {
             Some(true) => self.capture_mouse(),
             Some(false) => self.release_mouse(),
             None => {}
         }
-        hold_fire(&mut self.input, before);
+        if let Some(shell) = &mut self.shell {
+            shell.set_captured(self.captured);
+        }
+        self.surface.set_vsync(&self.gpu, vsync);
         let Some(frame) = self.surface.acquire(&self.gpu) else {
             return Ok(false);
         };
         let target = frame.texture.create_view(&Default::default());
-        self.game.frame(
-            &target,
-            self.input.actions(),
-            step(since_last),
-            self.window.scale_factor() as f32,
-        )?;
-        self.input.end_frame();
+        let Some(shell) = &mut self.shell else {
+            return Ok(false);
+        };
+        shell.frame(&target, step(since_last), self.window.scale_factor() as f32)?;
+        let typing = shell.text_area();
+        self.type_at(typing);
         self.window.pre_present_notify();
         self.gpu.queue.present(frame);
         Ok(true)
+    }
+
+    /// Tells the input method where text is being typed, if it is.
+    fn type_at(&mut self, area: Option<[u32; 4]>) {
+        if area == self.typing {
+            return;
+        }
+        if area.is_some() != self.typing.is_some() {
+            self.window.set_ime_allowed(area.is_some());
+        }
+        if let Some([x, y, width, height]) = area {
+            self.window.set_ime_cursor_area(
+                PhysicalPosition::new(x, y),
+                PhysicalSize::new(width, height),
+            );
+        }
+        self.typing = area;
+    }
+
+    fn event(&mut self, event: WindowEvent) {
+        let Some(shell) = &mut self.shell else { return };
+        match event {
+            WindowEvent::Resized(size) => {
+                self.surface.resize(&self.gpu, size.width, size.height);
+                shell.resize(self.surface.size());
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if let PhysicalKey::Code(code) = event.physical_key {
+                    let is_down = event.state == ElementState::Pressed;
+                    shell.key(code, is_down, event.repeat, event.text.as_deref());
+                }
+            }
+            WindowEvent::Ime(Ime::Commit(text)) => shell.commit(&text),
+            WindowEvent::Ime(Ime::Preedit(text, _)) => shell.preedit(&text),
+            WindowEvent::CursorMoved { position, .. } => {
+                shell.pointer(Some((position.x as f32, position.y as f32)));
+            }
+            WindowEvent::CursorLeft { .. } => shell.pointer(None),
+            WindowEvent::MouseInput { state, button, .. } => {
+                shell.mouse_button(button, state == ElementState::Pressed);
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let scale = self.window.scale_factor();
+                shell.wheel(notches(delta, scale));
+            }
+            WindowEvent::Focused(false) => {
+                shell.focus_lost();
+                self.release_mouse();
+            }
+            _ => {}
+        }
     }
 }
 
@@ -206,6 +255,9 @@ impl App {
             Ok(true) => {}
             Err(error) => return self.fail(event_loop, error),
         }
+        if view.shell.as_ref().is_some_and(Shell::wants_exit) {
+            return event_loop.exit();
+        }
         view.window.request_redraw();
         // The frame began this long ago, and the next one covers the time from there.
         self.last_drawn += since_last;
@@ -220,10 +272,10 @@ impl App {
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let Some(setup) = self.setup.take() else {
+        let Some((options, start)) = self.game.take() else {
             return;
         };
-        match open(event_loop, setup) {
+        match open(event_loop, options, start) {
             Ok(view) => {
                 view.window.request_redraw();
                 self.view = Some(view);
@@ -234,34 +286,14 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        let Some(view) = &mut self.view else { return };
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Resized(size) => {
-                view.surface.resize(&view.gpu, size.width, size.height);
-                view.game.resize(view.surface.size());
-            }
-            WindowEvent::KeyboardInput { event, .. } => {
-                if let PhysicalKey::Code(code) = event.physical_key {
-                    let is_down = event.state == ElementState::Pressed;
-                    view.input.button(Button::Key(code), is_down);
+            WindowEvent::RedrawRequested => self.redraw(event_loop),
+            event => {
+                if let Some(view) = &mut self.view {
+                    view.event(event);
                 }
             }
-            WindowEvent::MouseInput { state, button, .. } => {
-                let is_down = state == ElementState::Pressed;
-                view.input.button(Button::Mouse(button), is_down);
-            }
-            WindowEvent::MouseWheel { delta, .. } => {
-                let scale = view.window.scale_factor();
-                view.input.wheel(notches(delta, scale));
-            }
-            // Nobody will say which keys are released from now on.
-            WindowEvent::Focused(false) => {
-                view.input.release_all();
-                view.release_mouse();
-            }
-            WindowEvent::RedrawRequested => self.redraw(event_loop),
-            _ => {}
         }
     }
 
@@ -270,8 +302,9 @@ impl ApplicationHandler for App {
         if let DeviceEvent::MouseMotion { delta: (x, y) } = event
             && let Some(view) = &mut self.view
             && view.captured
+            && let Some(shell) = &mut view.shell
         {
-            view.input.mouse_motion(x, y);
+            shell.mouse_motion(x, y);
         }
     }
 
@@ -297,8 +330,11 @@ impl ApplicationHandler for App {
             return;
         };
         view.release_mouse();
+        let Some(shell) = view.shell.take() else {
+            return;
+        };
         let started = Instant::now();
-        if let Err(error) = view.game.close() {
+        if let Err(error) = shell.close() {
             // If something went wrong before, this may be why.
             self.error = Some(match self.error.take() {
                 Some(first) => error.context(format!("{first:#}")),
@@ -314,54 +350,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_click_into_a_window_with_focus_captures_the_mouse() {
-        let pressed = |actions: &[Action]| {
-            let mut state = ActionState::default();
-            actions.iter().for_each(|action| state.press(*action));
-            state
-        };
-        let nothing = pressed(&[]);
-        let click = pressed(&[Action::CaptureMouse]);
-        let escape = pressed(&[Action::ReleaseMouse]);
-        let both = pressed(&[Action::CaptureMouse, Action::ReleaseMouse]);
-
-        assert_eq!(mouse_change(&click, true, false), Some(true));
-        assert_eq!(mouse_change(&click, false, false), None);
-        for actions in [&nothing, &escape, &both] {
-            assert_eq!(mouse_change(actions, true, false), None);
-        }
-
-        for actions in [&escape, &both] {
-            assert_eq!(mouse_change(actions, true, true), Some(false));
-        }
-        for actions in [&nothing, &click] {
-            assert_eq!(mouse_change(actions, true, true), None);
-            // Even if nothing has said that the focus is gone.
-            assert_eq!(mouse_change(actions, false, true), Some(false));
-        }
-    }
-
-    #[test]
-    fn the_click_that_captures_the_mouse_does_not_dig() {
-        let left = Button::Mouse(winit::event::MouseButton::Left);
-        let mut input = Input::default();
-        let digs = |input: &Input| {
-            input.actions().pressed(Action::Break) || input.actions().held(Action::Break)
-        };
-        input.button(left, true);
-        assert_eq!(mouse_change(input.actions(), true, false), Some(true));
-        hold_fire(&mut input, false);
-        assert!(!digs(&input));
-        // Captured from here on, with the button still down.
-        for _ in 0..3 {
-            input.end_frame();
-            hold_fire(&mut input, true);
-            assert!(!digs(&input));
-        }
-        input.button(left, false);
-        input.button(left, true);
-        hold_fire(&mut input, true);
-        assert!(digs(&input));
+    fn only_a_window_with_focus_captures_the_mouse() {
+        assert_eq!(mouse_change(true, true, false), Some(true));
+        assert_eq!(mouse_change(true, false, false), None);
+        assert_eq!(mouse_change(false, true, false), None);
+        assert_eq!(mouse_change(false, true, true), Some(false));
+        assert_eq!(mouse_change(true, true, true), None);
+        // Even if nothing has said that the focus is gone.
+        assert_eq!(mouse_change(true, false, true), Some(false));
     }
 
     #[test]
