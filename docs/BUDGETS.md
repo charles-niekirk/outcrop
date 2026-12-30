@@ -51,6 +51,21 @@ frames wait inside `render`, off the CPU; most of that has gone since, see
 memory from 0.51 to 0.66 GB. A tick in which nothing happens takes 24 µs instead of 0.3, which is
 the random ticks. The flood of PR-206 (`cargo bench -p outcrop-sim --bench tick -- flood`) has a p99 of 2.4 ms.
 
+The end of Phase 3 is in `phase-3`, `phase-3-second` (right after it) and `phase-3-tick`, from commit
+`d03427a` with a change to one line of the report. The first flight began while the load of the checks
+before it was still going down. Every budget that can be measured yet is met except main-thread time, now
+by CPU time too:
+
+| Flight | Longest main-thread frame, wall | the same, CPU time at most | Frames over 3 ms, of 4,800 | Frame p50 | Frame p99 |
+| --- | --- | --- | --- | --- | --- |
+| `phase-3` | 16.2 ms | 3.9 ms | 11 | 7.0 ms | 9.4 ms |
+| `phase-3-second` | 3.8 ms | 3.8 ms | 2 | 7.1 ms | 9.3 ms |
+
+Since Phase 2 the frame p50 grew from 4.4 to 7.0 ms, mostly on the GPU, and memory from 0.66 to 1.29 GB:
+caves and then trees took the quads on the GPU from 0.7 to 8.0 million. The p99 fell from 10.1 to 9.3 ms, as
+frames no longer wait behind the workers. The frames with the most CPU time are those that upload close
+to the 1 MB that a frame may.
+
 ## Commands
 
 ```bash

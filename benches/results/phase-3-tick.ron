@@ -1,0 +1,31 @@
+(
+    format: 1,
+    bench: "tick",
+    info: {
+        "commit": "d03427a35c1c, with changes that are not committed",
+        "compilers running": "none seen",
+        "cpu": "Apple M4 Pro",
+        "load before the build": "load 3.15 on 14 cores",
+        "system": "macos, 14 cores",
+    },
+    values: {
+        "tick_border_local_max_us": 1615.209,
+        "tick_border_local_p50_us": 176.91699999999997,
+        "tick_border_local_p99_us": 476.95799999999997,
+        "tick_border_serialized_max_us": 1787.8329999999999,
+        "tick_border_serialized_p50_us": 495.959,
+        "tick_border_serialized_p99_us": 1303.333,
+        "tick_idle_local_max_us": 97.833,
+        "tick_idle_local_p50_us": 24.041,
+        "tick_idle_local_p99_us": 34.542,
+        "tick_idle_serialized_max_us": 111.042,
+        "tick_idle_serialized_p50_us": 24.084,
+        "tick_idle_serialized_p99_us": 31.0,
+    },
+    counters: {
+        "columns_local": 1009,
+        "columns_serialized": 1009,
+        "mobs": 0,
+    },
+    notes: [],
+)

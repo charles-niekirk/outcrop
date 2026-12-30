@@ -779,7 +779,7 @@ fn time_columns(content: Arc<Content>, path: &[ColumnPos], record: &mut Record) 
     }
     record.info.insert(
         "columns".into(),
-        format!("{} along the flight; preliminary: no features", whole.len()),
+        format!("{} along the flight", whole.len()),
     );
     for (name, value) in [
         ("column_median_ms", percentile(&mut whole, 50)),
