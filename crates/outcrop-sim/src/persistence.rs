@@ -788,8 +788,12 @@ mod tests {
         Sim::new(config).unwrap()
     }
 
+    /// The real store, which does not wait for the disk. These tests are about what the server
+    /// gives the store and gets back, and open a world hundreds of times: waiting took most of
+    /// their time, and on some systems more than [`LONG`]. That a write is on the disk when the
+    /// call returns is for the tests of `outcrop-save`.
     fn open(dir: &Path) -> RedbStore {
-        RedbStore::open(dir, &content()).unwrap()
+        faulty(dir).0
     }
 
     struct Player {
@@ -1426,10 +1430,10 @@ mod tests {
         assert_eq!(loaded.get(HERE), state("ice"));
     }
 
-    /// The real store, on a disk that fails when told to.
+    /// [`open`], on a disk that fails when told to.
     fn faulty(dir: &Path) -> (RedbStore, Faults) {
         let faults = Faults::default();
-        let store = testing::open(dir, &content(), &faults).unwrap();
+        let store = testing::open_unflushed(dir, &content(), &faults).unwrap();
         (store, faults)
     }
 

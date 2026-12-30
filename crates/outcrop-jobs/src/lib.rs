@@ -10,6 +10,10 @@
 //!   fewest jobs running, so a thousand columns to generate cannot starve meshing, on any number
 //!   of threads. On top of that each kind has a limit of jobs running at once, which keeps
 //!   workers free for kinds that have nothing to do right now.
+//! - **Priority.** All workers but the first run behind the main thread and the server, so that
+//!   a burst of jobs does not hold up a frame. The first stays level with them and is woken before
+//!   the others: on a machine that is busy with something else the rest may wait long for a core,
+//!   and an edit's mesh should not.
 //! - **Cancelling.** A job still in the queue is dropped at once and never runs. A running job is
 //!   not interrupted: its [`CancelToken`] tells it, and long jobs should look at that now and
 //!   then. Either way a result may already be on its way, so receivers must recognise old ones.
@@ -23,6 +27,7 @@
 //! Jobs must not wait for other jobs, for locks held for long, or for channels to have room: all
 //! workers could end up waiting.
 
+mod priority;
 mod queue;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -80,6 +85,8 @@ struct Shared {
     state: Mutex<State>,
     /// Signalled when a job may have become runnable, and on shutdown.
     wake: Condvar,
+    /// The same for the first worker alone.
+    wake_first: Condvar,
 }
 
 #[derive(Default)]
@@ -87,6 +94,8 @@ struct State {
     queue: Queue,
     /// Workers waiting for `wake`.
     idle: usize,
+    /// Whether the first worker waits for `wake_first` and nobody has signalled it yet.
+    first_idle: bool,
     shut_down: bool,
 }
 
@@ -103,7 +112,13 @@ impl JobPool {
             let shared = Arc::clone(&pool.shared);
             let worker = std::thread::Builder::new()
                 .name(format!("job-{i}"))
-                .spawn(move || shared.work())?;
+                .spawn(move || {
+                    let first = i == 0;
+                    if !first {
+                        priority::lower();
+                    }
+                    shared.work(first);
+                })?;
             pool.workers().push(worker);
         }
         Ok(pool)
@@ -127,7 +142,7 @@ impl JobPool {
     pub fn kind(&self, name: &'static str, limit: usize) -> JobKind {
         let kind = self.shared.lock().queue.kind(name, limit);
         // The limit may have been raised.
-        self.shared.wake.notify_all();
+        self.shared.wake_all();
         kind
     }
 
@@ -144,6 +159,11 @@ impl JobPool {
         if state.shut_down {
             drop(state);
             self.cancel(id);
+        } else if state.first_idle {
+            // The next job must wake another one.
+            state.first_idle = false;
+            drop(state);
+            self.shared.wake_first.notify_one();
         } else if state.idle > 0 {
             drop(state);
             self.shared.wake.notify_one();
@@ -187,7 +207,7 @@ impl JobPool {
             state.shut_down = true;
             state.queue.clear()
         };
-        self.shared.wake.notify_all();
+        self.shared.wake_all();
         drop(dropped);
         let workers = std::mem::take(&mut *self.workers());
         for worker in workers {
@@ -236,16 +256,24 @@ impl Shared {
         self.lock()
     }
 
-    fn work(&self) {
+    fn wake_all(&self) {
+        self.wake_first.notify_all();
+        self.wake.notify_all();
+    }
+
+    fn work(&self, first: bool) {
         let mut state = self.lock();
         while !state.shut_down {
             let Some(started) = state.queue.take() else {
-                state.idle += 1;
-                state = self
-                    .wake
-                    .wait(state)
-                    .unwrap_or_else(PoisonError::into_inner);
-                state.idle -= 1;
+                if first {
+                    state.first_idle = true;
+                    state = wait(&self.wake_first, state);
+                    state.first_idle = false;
+                } else {
+                    state.idle += 1;
+                    state = wait(&self.wake, state);
+                    state.idle -= 1;
+                }
                 continue;
             };
             let name = state.queue.name(started.id.kind());
@@ -259,6 +287,10 @@ impl Shared {
             state.queue.finish(id);
         }
     }
+}
+
+fn wait<'a>(wake: &Condvar, state: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
+    wake.wait(state).unwrap_or_else(PoisonError::into_inner)
 }
 
 fn run(started: Started, name: &str) {

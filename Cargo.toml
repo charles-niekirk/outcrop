@@ -63,6 +63,10 @@ gilrs = "0.11"
 # CPU time of a thread, for benchmarks, without unsafe code of our own.
 rustix = { version = "1.1", features = ["time"] }
 
+# Priority of the workers. rustix does it on Linux; these two only declare what the systems have.
+libc = "0.2"
+windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
+
 # Errors, logging, CLI
 # On Linux the default reads and parses all of `smaps`, which takes too long for a frame.
 memory-stats = { version = "1.2", features = ["always_use_statm"] }

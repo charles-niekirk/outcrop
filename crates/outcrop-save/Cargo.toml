@@ -11,6 +11,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# `testing::open_unflushed`, a store that does not wait for the disk. Only for dev-dependencies.
+unflushed = []
+
 [dependencies]
 outcrop-content.workspace = true
 outcrop-protocol.workspace = true
