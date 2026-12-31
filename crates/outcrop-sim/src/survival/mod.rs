@@ -105,6 +105,8 @@ pub(crate) fn silence(
                 }
                 ClientMsg::BreakBlock { seq, pos } => {
                     editor.answer(seq, false);
+                    // The client has counted the wear of its tool.
+                    carrier.answer(seq);
                     if near(pos) {
                         editor.doubt(pos);
                     }
@@ -387,6 +389,7 @@ type Fate = (
     &'static mut Needs,
     &'static mut Carrier,
     &'static mut Viewing,
+    &'static mut Editor,
     Has<Dead>,
 );
 
@@ -399,12 +402,23 @@ pub(crate) fn fates(
     info: Res<WorldInfo>,
 ) {
     let creative = info.0.game_mode == GameMode::Creative;
-    for (entity, mut client, pose, health, mut needs, mut carrier, mut viewing, dead) in
-        &mut players
-    {
+    for player in &mut players {
+        let (
+            entity,
+            mut client,
+            pose,
+            health,
+            mut needs,
+            mut carrier,
+            mut viewing,
+            mut editor,
+            dead,
+        ) = player;
         if !health.is_alive() && !dead {
             commands.entity(entity).insert(Dead);
             viewing.close();
+            // What they were digging, others no longer see cracking.
+            editor.dig.stop();
             needs.put_out();
             drop_everything(&mut carrier, &mut chunks, pose);
         }

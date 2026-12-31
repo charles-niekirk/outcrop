@@ -19,27 +19,29 @@ use crate::edit::{Aim, Buttons, Edit, Edits, Tool, look_at};
 use crate::falling::Falling;
 use crate::inventory::{Carried, Take};
 use crate::items::Lying;
+use crate::mining::Mining;
 use crate::sound::Noises;
 use crate::vitals::Body;
 use crate::{Action, ActionState, ClientWorld, MeshSink, Player, ViewDistance};
 
 /// The player, the world around them, and the connection to the server that both come from.
 pub struct Client {
-    transport: Box<dyn ClientTransport>,
+    pub(crate) transport: Box<dyn ClientTransport>,
     pub world: ClientWorld,
     /// Where the player is. Means nothing before [`Self::has_joined`].
     pub player: Player,
     /// What the player has.
-    items: Carried,
+    pub(crate) items: Carried,
     buttons: Buttons,
     /// Those that the server has not answered.
-    edits: Edits,
+    pub(crate) edits: Edits,
+    pub(crate) mining: Mining,
     falling: Falling,
     lying: Lying,
     body: Body,
     /// Of the player's edits, for [`Soundscape`](crate::Soundscape).
     pub(crate) noises: Noises,
-    content: Arc<Content>,
+    pub(crate) content: Arc<Content>,
     view: ViewDistance,
     /// Whether the server has yet to hear of the view distance.
     view_unsent: bool,
@@ -76,6 +78,7 @@ impl Client {
             items: Carried::new(&content),
             buttons: Buttons::default(),
             edits: Edits::default(),
+            mining: Mining::default(),
             falling: Falling::default(),
             lying: Lying::default(),
             body: Body::default(),
@@ -279,7 +282,7 @@ impl Client {
     }
 
     /// Returns false if the server is busy or gone.
-    fn tell(&mut self, msg: ClientMsg) -> Result<bool> {
+    pub(crate) fn tell(&mut self, msg: ClientMsg) -> Result<bool> {
         match self.transport.send(msg) {
             Ok(()) => Ok(true),
             Err(Error::Full | Error::Disconnected) => Ok(false),
@@ -397,6 +400,7 @@ impl Client {
                 numbers(news.seen.iter().all(|item| item.position.is_finite()))?;
                 self.lying.hear(&news);
             }
+            ServerMsg::Cracks(cracks) => self.mining.hear(cracks),
             ServerMsg::Disconnect { reason } => {
                 tracing::error!(reason, "the server closed the connection");
                 self.farewell = Some(reason);
@@ -410,6 +414,9 @@ impl Client {
             } => {
                 numbers(position.is_finite() && yaw.is_finite() && pitch.is_finite())?;
                 self.player.put(position, yaw, pitch);
+                // What was being dug is somewhere else. The server ends it at a death, and hears
+                // of it here in any case.
+                self.stop_digging()?;
                 // A new beginning may be somewhere that is not there yet.
                 self.unseen = true;
             }
@@ -459,10 +466,11 @@ impl Client {
         }
         self.edits.settle(&mut self.world, dt);
         if self.is_dead() {
-            return Ok(());
+            return self.stop_digging();
         }
         self.choose(actions)?;
         self.eat(actions, dt)?;
+        self.dig(actions, dt)?;
         for tool in Tool::ALL {
             if !self.buttons.wants(tool, actions, dt) {
                 continue;
@@ -514,7 +522,9 @@ impl Client {
         let blocks = &self.content.blocks;
         let hit = self.target()?;
         match tool {
-            Tool::Break => Edit::breaking(&self.world, blocks, &hit),
+            // Outside creative mode it takes time, see `dig`.
+            Tool::Break if self.items.is_creative() => Edit::breaking(&self.world, blocks, &hit),
+            Tool::Break => None,
             Tool::Place => {
                 let item = self.content.items.get(self.items.held()?.item)?;
                 let body = self.player.bounds();

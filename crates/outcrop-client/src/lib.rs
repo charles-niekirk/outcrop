@@ -15,6 +15,7 @@ mod input;
 mod inventory;
 mod items;
 mod meshing;
+mod mining;
 mod player;
 mod settings;
 mod sound;

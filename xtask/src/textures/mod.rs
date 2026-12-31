@@ -18,6 +18,7 @@
 mod brick;
 mod canvas;
 mod cells;
+mod cracks;
 mod crystal;
 mod font;
 mod frozen;
@@ -57,7 +58,7 @@ use canvas::{Canvas, SIZE};
 pub type Painter = fn() -> Canvas;
 
 /// Every still block texture of the base pack, by name.
-/// Those of items are in [`items::PAINTERS`].
+/// Those of items are in [`items::PAINTERS`], and the cracks in [`cracks::PAINTERS`].
 /// Those of the interface have sizes of their own and are in [`ui::paint_all`].
 const PAINTERS: &[(&str, Painter)] = &[
     ("block/basalt_glass", crystal::basalt_glass),
@@ -194,13 +195,13 @@ fn paint_all() -> Vec<Texture> {
     all
 }
 
-/// The bytes of every file: blocks, items and interface.
+/// The bytes of every file: blocks, items, cracks and interface.
 fn encode_all() -> Result<Vec<(&'static str, Vec<u8>)>> {
     let mut files = Vec::new();
     for Texture { name, frames } in paint_all() {
         files.push((name, encode(&frames)?));
     }
-    for &(name, paint) in items::PAINTERS {
+    for &(name, paint) in items::PAINTERS.iter().chain(cracks::PAINTERS) {
         files.push((name, encode(&[paint()])?));
     }
     for (name, picture) in ui::paint_all() {

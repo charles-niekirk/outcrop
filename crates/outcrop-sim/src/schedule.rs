@@ -4,7 +4,8 @@ use bevy_ecs::prelude::*;
 use bevy_ecs::schedule::{ScheduleLabel, SingleThreadedExecutor};
 
 use crate::{
-    blocks, chunks, deeds, edit, inventory, light, persistence, session, survival, time, view,
+    blocks, chunks, deeds, edit, inventory, light, mining, persistence, session, survival, time,
+    view,
 };
 
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
@@ -42,6 +43,7 @@ pub(crate) fn build() -> Schedule {
     // Blocks before their light, and saving last, to see all of a tick.
     let send = (
         edit::send,
+        mining::send,
         blocks::send,
         light::send,
         inventory::send_dropped,

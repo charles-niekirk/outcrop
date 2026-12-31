@@ -21,7 +21,9 @@ use outcrop_types::{BlockPos, BlockState, ItemStack};
 
 use crate::chunks::Chunks;
 use crate::inventory::Carrier;
+use crate::mining::{self, Dig};
 use crate::session::{Client, Pose};
+use crate::survival::Needs;
 use crate::transport::CAPACITY;
 use crate::view::View;
 
@@ -52,6 +54,8 @@ pub(crate) struct Editor {
     doubtful: Vec<BlockPos>,
     /// Numbers of edits and whether they were accepted, oldest first.
     answers: VecDeque<(u32, bool)>,
+    /// What they are digging, outside creative mode.
+    pub dig: Dig,
 }
 
 impl Editor {
@@ -61,6 +65,7 @@ impl Editor {
             from: pose.position,
             doubtful: Vec::new(),
             answers: VecDeque::new(),
+            dig: Dig::default(),
         }
     }
 
@@ -73,6 +78,17 @@ impl Editor {
     pub fn moved(&mut self, before: DVec3, pose: &Pose) {
         // A flight is told as it is when they click, and may have come from anywhere.
         self.from = if pose.flying { pose.position } else { before };
+    }
+
+    /// All that the player said in this tick has been looked at, and they are at `pose`. Who
+    /// has gone out of reach of what they dig has let go of it.
+    pub fn settle(&mut self, pose: &Pose) {
+        let eye = DVec3::Y * EYE_HEIGHT;
+        let gone = |&pos: &BlockPos| !reaches(self.from + eye, pose.position + eye, pos);
+        if let Some(pos) = self.dig.pos().filter(gone) {
+            self.dig.over(pos);
+        }
+        self.dig.settle();
     }
 
     /// Whether the player may edit once more. Refused edits count too: refusing them is work.
@@ -140,6 +156,8 @@ pub(crate) struct Builder<'a> {
     pub editor: &'a mut Editor,
     pub carrier: &'a mut Carrier,
     pub pose: &'a Pose,
+    /// Mining is work.
+    pub needs: &'a mut Needs,
     /// Blocks are free: none are used up, and none are left behind.
     pub creative: bool,
 }
@@ -157,6 +175,7 @@ pub(crate) fn apply(
         editor,
         carrier,
         pose,
+        needs,
         creative,
     } = builder;
     let blocks = &content.blocks;
@@ -167,19 +186,43 @@ pub(crate) fn apply(
     match *msg {
         ClientMsg::BreakBlock { seq, pos } => {
             let near = near(editor, pos);
+            let (held, slot) = (carrier.inventory.held(), carrier.inventory.held_slot());
             let broken = (editor.take() && near && pos.in_world())
                 .then(|| get(chunks, pos))
                 .flatten()
                 .filter(|&there| is_breakable(blocks.props(there)))
+                // Outside creative mode it takes time.
+                .filter(|_| {
+                    *creative || (editor.dig).take(pos, &carrier.inventory, pose, chunks, content)
+                })
                 .filter(|_| set(chunks, blocks, pos, BlockState::AIR));
-            if let Some(broken) = broken.filter(|_| !*creative) {
-                chunks.drop_loot(content, pos, broken);
+            editor.dig.over(pos);
+            if !*creative {
+                if let Some(broken) = broken {
+                    chunks.drop_mined(content, pos, broken, content.tools.of(held));
+                    // What gives way at once is no work and wears nothing.
+                    if blocks.props(broken).hardness > 0.0 {
+                        needs.mined(content.food.hunger());
+                        if let Some(held) = held {
+                            let inventory = &mut carrier.inventory;
+                            mining::wear_tool(inventory, slot, held.item, &content.tools);
+                        }
+                    }
+                }
+                // The client has counted the wear already, and hears whether that was right.
+                carrier.answer(seq);
             }
             let accepted = broken.is_some();
             editor.answer(seq, accepted);
             if !accepted && near {
                 editor.doubt(pos);
             }
+        }
+        ClientMsg::Dig(pos) => {
+            // In creative mode nothing is dug, so nobody shows cracks there.
+            let pos = pos.filter(|_| !*creative);
+            let near = pos.is_some_and(|pos| near(editor, pos));
+            (editor.dig).start(pos, near, &carrier.inventory, pose, chunks, content);
         }
         ClientMsg::PlaceBlock {
             seq,

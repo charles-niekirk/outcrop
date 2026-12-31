@@ -13,7 +13,7 @@ pub use inventory::{
     ARMOUR_SLOTS, ContainerId, DroppedItem, DroppedItems, HOTBAR_SLOTS, InventoryAction,
     InventorySlots, MAIN_SLOTS, PlayerItems, Slot, SlotRule,
 };
-pub use messages::{ClientMsg, FallingBlock, MoveInput, PROTOCOL_VERSION, ServerMsg};
+pub use messages::{ClientMsg, Crack, FallingBlock, MoveInput, PROTOCOL_VERSION, ServerMsg};
 pub use traits::{
     ClientTransport, ColumnGenerator, PlayerData, ServerTransport, WorldMeta, WorldStore,
 };

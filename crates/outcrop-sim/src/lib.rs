@@ -15,6 +15,7 @@ mod deeds;
 mod edit;
 pub mod inventory;
 mod light;
+mod mining;
 mod persistence;
 mod player_move;
 mod rings;
@@ -28,6 +29,7 @@ mod transport;
 mod view;
 
 pub use clock::TickStats;
+pub use mining::wear_tool;
 pub use server::{Server, ServerConfig, ServerHandle};
 pub use sim::Sim;
 pub use survival::DamageSource;

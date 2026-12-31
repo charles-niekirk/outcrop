@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use glam::DVec3;
 use outcrop_protocol::{
-    ClientMsg, ContainerId, DroppedItem, DroppedItems, InventoryAction, InventorySlots, MoveInput,
-    PROTOCOL_VERSION, PlayerItems, ServerMsg, Slot, SlotRule, Vitals,
+    ClientMsg, ContainerId, Crack, DroppedItem, DroppedItems, InventoryAction, InventorySlots,
+    MoveInput, PROTOCOL_VERSION, PlayerItems, ServerMsg, Slot, SlotRule, Vitals,
 };
 use outcrop_types::{
     BlockPos, BlockState, ColumnPos, Direction, EntityId, GameMode, ItemId, ItemStack, PlayerId,
@@ -58,6 +58,8 @@ fn client_messages() {
     round_trip(ClientMsg::Goodbye);
     round_trip(ClientMsg::SetTime(WorldTime(18_000)));
     round_trip(ClientMsg::HeldSlot(8));
+    round_trip(ClientMsg::Dig(Some(BlockPos::new(1, -2, 3))));
+    round_trip(ClientMsg::Dig(None));
     round_trip(ClientMsg::Eat { seq: 3 });
     round_trip(ClientMsg::Respawn);
     round_trip(ClientMsg::Ready);
@@ -112,6 +114,8 @@ fn server_messages() {
     round_trip(ServerMsg::Time(WorldTime(42)));
     round_trip(ServerMsg::TimeSet(WorldTime(u64::MAX)));
     round_trip(ServerMsg::HeldSlot(4));
+    let pos = BlockPos::new(-7, 80, 7);
+    round_trip(ServerMsg::Cracks(vec![Crack { pos, stage: 9 }]));
     round_trip(ServerMsg::Vitals(Vitals {
         health: 7,
         food: 20,

@@ -20,8 +20,10 @@ use crate::block::BlockDef;
 use crate::feature::FeatureDef;
 use crate::food::FoodDef;
 use crate::item::ItemDef;
+use crate::loot::LootDef;
 use crate::ore::OreDef;
 use crate::texture::AnimationDef;
+use crate::tool::ToolDef;
 
 /// Limits that keep a damaged or hostile pack from using unbounded memory.
 const MAX_FILE_BYTES: u64 = 1 << 20;
@@ -30,14 +32,16 @@ const MAX_ENTRIES: usize = 1 << 16;
 const MAX_NAME_BYTES: usize = 64;
 
 /// The folders `data` may hold. Anything else is taken to be a typo.
-const FOLDERS: [&str; 7] = [
+const FOLDERS: [&str; 9] = [
     "animations",
     "biomes",
     "blocks",
     "features",
     "food",
     "items",
+    "loot",
     "ores",
+    "tools",
 ];
 
 /// What a pack defines.
@@ -65,6 +69,8 @@ pub(crate) struct PackSources {
     pub ores: Sources<OreDef>,
     pub features: Sources<FeatureDef>,
     pub animations: Sources<AnimationDef>,
+    pub tools: Sources<ToolDef>,
+    pub loot: Sources<LootDef>,
     pub food: Sources<FoodDef>,
 }
 
@@ -90,6 +96,8 @@ pub(crate) fn read(packs: &[PathBuf]) -> Result<PackSources> {
         ores: BTreeMap::new(),
         features: BTreeMap::new(),
         animations: BTreeMap::new(),
+        tools: BTreeMap::new(),
+        loot: BTreeMap::new(),
         food: BTreeMap::new(),
     };
     for pack in packs {
@@ -109,6 +117,8 @@ pub(crate) fn read(packs: &[PathBuf]) -> Result<PackSources> {
         read_folder(&data.join("features"), "feature", &mut sources.features)?;
         let animations = data.join("animations");
         read_folder(&animations, "animation", &mut sources.animations)?;
+        read_folder(&data.join("tools"), "tool", &mut sources.tools)?;
+        read_folder(&data.join("loot"), "loot table", &mut sources.loot)?;
         read_folder(&data.join("food"), "food", &mut sources.food)?;
     }
     Ok(sources)

@@ -14,6 +14,7 @@
 
 mod boxes;
 mod camera;
+mod crack;
 mod frame;
 mod gpu;
 mod image;
@@ -36,6 +37,7 @@ mod ui;
 
 pub use boxes::{DebugBox, DebugBoxes};
 pub use camera::{Camera, Frustum};
+pub use crack::{Crack, Cracks};
 pub use frame::{FluidView, Fog, FrameInput, FrameStats, OverlayInput, PassStats};
 pub use gpu::{Gpu, GpuError};
 pub use image::{Image, ImageError};

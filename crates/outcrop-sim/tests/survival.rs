@@ -15,7 +15,7 @@ use outcrop_protocol::{
 use outcrop_save::RedbStore;
 use outcrop_sim::inventory::Container as _;
 use outcrop_sim::{DamageSource, Sim, TransportKind};
-use outcrop_types::{BlockPos, ColumnPos, GameMode, ItemStack, MIN_Y, TICK_SECONDS};
+use outcrop_types::{BlockPos, ColumnPos, Direction, GameMode, ItemStack, MIN_Y, TICK_SECONDS};
 use outcrop_world::{Column, ColumnStage};
 
 /// The highest block of the floor.
@@ -488,6 +488,147 @@ fn whoever_stops_flying_inside_a_rock_is_put_on_top_of_it() {
     }
 }
 
+/// A server that was stopped for a moment reads what was said meanwhile in the first tick that it
+/// catches up with. A meal is not judged as if that time had not been.
+#[test]
+fn a_meal_said_while_the_server_was_behind_counts_the_time() {
+    for stall in 3..=5 {
+        let folder = tempfile::tempdir().unwrap();
+        let mut game = Game::hungry(folder.path());
+        game.give("berries", 20);
+        // Two that a held up connection delivers at once, which is all that are kept in reserve.
+        game.client.send(ClientMsg::Eat { seq: 1 });
+        game.client.send(ClientMsg::Eat { seq: 2 });
+        game.ticks(1);
+        assert_eq!(game.count(&["berries"])[0].0, 18);
+        // The third one is chewed for its whole 32 ticks, the last of which the server is late
+        // for.
+        game.ticks(31 - stall);
+        game.client.send(ClientMsg::Eat { seq: 3 });
+        game.sim.catch_up(u64::from(stall));
+        game.ticks(stall + 1);
+        assert_eq!(
+            game.count(&["berries"])[0].0,
+            17,
+            "a stall of {stall} ticks"
+        );
+    }
+}
+
+/// Digs the block at `pos` for so many ticks, and asks for it to be broken.
+fn dig(game: &mut Game, seq: u32, pos: BlockPos, ticks: u32) {
+    game.client.send(ClientMsg::Dig(Some(pos)));
+    game.ticks(ticks);
+    game.client.send(ClientMsg::BreakBlock { seq, pos });
+    game.ticks(1);
+}
+
+/// Beside the feet, on the floor's level.
+const GROUND: BlockPos = BlockPos::new(9, FLOOR, 8);
+
+#[test]
+fn mining_makes_hungry_once_for_each_block_that_is_broken() {
+    let work = content().food.hunger().mining;
+    for transport in BOTH {
+        let mut game = Game::new(transport, GameMode::Survival);
+        game.set(GROUND, "dirt");
+        // Too soon, and refused.
+        dig(&mut game, 1, GROUND, 2);
+        assert_eq!(game.answers().last(), Some(&(1, false)));
+        assert_eq!(game.vitals().exhaustion, 0.0);
+        dig(&mut game, 2, GROUND, 25);
+        assert_eq!(game.answers().last(), Some(&(2, true)));
+        assert_eq!(game.vitals().exhaustion, work);
+        // Asking again for what is gone is no more work.
+        game.client.send(ClientMsg::BreakBlock {
+            seq: 3,
+            pos: GROUND,
+        });
+        game.ticks(2);
+        assert_eq!(game.vitals().exhaustion, work);
+        game.set(GROUND, "dirt");
+        dig(&mut game, 4, GROUND, 25);
+        assert_eq!(game.vitals().exhaustion, work + work);
+        // What gives way at once is none.
+        let plant = GROUND.step(Direction::Up);
+        game.set(plant, "grass_tuft");
+        dig(&mut game, 5, plant, 1);
+        assert_eq!(game.answers().last(), Some(&(5, true)));
+        assert_eq!(game.vitals().exhaustion, work + work);
+
+        let mut game = Game::new(transport, GameMode::Creative);
+        game.client.send(ClientMsg::BreakBlock {
+            seq: 1,
+            pos: GROUND,
+        });
+        game.ticks(2);
+        assert_eq!(game.answers().last(), Some(&(1, true)));
+        assert_eq!(game.vitals().exhaustion, 0.0);
+    }
+}
+
+/// The cracks that this player was last told of.
+fn cracks(client: &mut TestClient) -> Vec<BlockPos> {
+    client.read();
+    let last = client.other.iter().rev().find_map(|msg| match msg {
+        ServerMsg::Cracks(cracks) => Some(cracks),
+        _ => None,
+    });
+    last.into_iter().flatten().map(|crack| crack.pos).collect()
+}
+
+#[test]
+fn a_dig_ends_with_the_digger() {
+    for transport in BOTH {
+        let mut game = Game::new(transport, GameMode::Survival);
+        let mut other = game.company();
+        game.set(GROUND, "dirt");
+        game.client.send(ClientMsg::Dig(Some(GROUND)));
+        game.ticks(5);
+        assert_eq!(cracks(&mut other), [GROUND]);
+        game.die();
+        game.ticks(1);
+        assert_eq!(cracks(&mut other), []);
+        // The dead begin nothing, not even in the tick in which they begin again.
+        game.client.send(ClientMsg::Dig(Some(GROUND)));
+        game.ticks(3);
+        assert_eq!(cracks(&mut other), []);
+        game.client.send(ClientMsg::Dig(Some(GROUND)));
+        game.client.send(ClientMsg::Respawn);
+        game.ticks(30);
+        assert_eq!(cracks(&mut other), []);
+        // And nothing of the dig from before counts.
+        game.client.send(ClientMsg::BreakBlock {
+            seq: 1,
+            pos: GROUND,
+        });
+        game.ticks(2);
+        assert_eq!(game.answers().last(), Some(&(1, false)));
+        dig(&mut game, 2, GROUND, 25);
+        assert_eq!(game.answers().last(), Some(&(2, true)));
+    }
+}
+
+/// Their client counts the wear of the tool with each block that it asks for.
+#[test]
+fn the_dead_hear_that_their_tool_is_as_it_was() {
+    for transport in BOTH {
+        let mut game = Game::new(transport, GameMode::Survival);
+        game.die();
+        game.client.items.clear();
+        game.client.send(ClientMsg::BreakBlock {
+            seq: 5,
+            pos: GROUND,
+        });
+        game.ticks(3);
+        let mut answered = game.client.items.iter().filter_map(|msg| match msg {
+            ServerMsg::InventorySlots(slots) => Some(slots.answered),
+            _ => None,
+        });
+        assert_eq!(answered.next_back(), Some(5));
+    }
+}
+
 #[test]
 fn sending_many_meals_at_once_eats_no_faster() {
     let mut game = Game::new(TransportKind::Local, GameMode::Survival);
@@ -512,6 +653,22 @@ fn sending_many_meals_at_once_eats_no_faster() {
 }
 
 impl Game {
+    /// A player in survival who has little food in them, in a world that `folder` keeps.
+    fn hungry(folder: &Path) -> Self {
+        let open = |name: Option<&str>| {
+            Self::open(TransportKind::Local, GameMode::Survival, Some(folder), name)
+        };
+        let name = open(None).leave();
+        let mut store = RedbStore::open(folder, &content()).unwrap();
+        let mut saved = store.load_player(&name).unwrap().unwrap();
+        (saved.vitals.food, saved.vitals.saturation) = (6, 0.0);
+        store.save_player(&name, &saved).unwrap();
+        drop(store);
+        let mut game = open(Some(&name));
+        game.ready();
+        game
+    }
+
     /// Another player, who has joined and sees the world.
     fn company(&mut self) -> TestClient {
         let mut other = TestClient::new(self.sim.connect());

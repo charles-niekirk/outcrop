@@ -392,6 +392,41 @@ fn the_dead_stand_still_until_they_begin_again_where_the_world_does() {
     });
 }
 
+/// Both ends drop a dig at a death, so that the next one is begun anew and is the server's too.
+#[test]
+fn a_dig_is_begun_anew_after_a_death() {
+    for transport in BOTH {
+        for delay in DELAYS {
+            let mut game = Game::new(Land::Rough, GameMode::Survival, transport, delay);
+            let ground = BlockPos::new(8, FLOOR, 8);
+            let mut held = ActionState::default();
+            held.press(Action::Break);
+            let dig = |game: &mut Game, steps: u32, held: &mut ActionState| {
+                for _ in 0..steps {
+                    game.client.player.pitch = -1.55;
+                    game.step_with(held);
+                    held.end_frame();
+                }
+            };
+            dig(&mut game, 40, &mut held);
+            assert_eq!(game.client.digging().map(|(pos, _)| pos), Some(ground));
+            assert!(game.sim.damage(NAME, 200, DamageSource::Drowning));
+            dig(&mut game, 5 + 2 * delay, &mut held);
+            assert!(game.client.is_dead());
+            assert_eq!(game.client.digging(), None);
+            assert_eq!(game.client.cracks().count(), 0);
+            assert!(game.client.respawn().unwrap());
+            game.until("a new beginning", |game| !game.client.is_dead());
+            game.rest();
+            // Stone by hand takes 200 ticks.
+            dig(&mut game, 260 + 2 * delay, &mut held);
+            game.rest();
+            let air = outcrop_types::BlockState::AIR;
+            assert_eq!(game.sim.set_block(ground, air), Some(air), "delay {delay}");
+        }
+    }
+}
+
 #[test]
 fn nothing_happens_to_a_player_behind_a_loading_screen() {
     for transport in BOTH {

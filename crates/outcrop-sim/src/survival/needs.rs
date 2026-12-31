@@ -113,10 +113,6 @@ impl Needs {
     }
 
     /// Mining a block is work.
-    #[expect(
-        dead_code,
-        reason = "called by whichever of this and mining is merged second"
-    )]
     pub fn mined(&mut self, rules: &Hunger) {
         self.tire(rules.mining, rules);
     }
@@ -131,6 +127,16 @@ impl Needs {
                 self.food = self.food.saturating_sub(1);
             }
         }
+    }
+
+    /// Time has passed in which they could have been chewing. Counted as soon as the server
+    /// sees it (see `mining::Elapsed`), or a meal that was said while it was behind would be
+    /// judged as if that time had not been.
+    pub fn digest(&mut self, ticks: u64, rules: &Hunger) {
+        // Past the most that is kept, more makes no difference.
+        let ticks = ticks.min(u64::from(u16::MAX)) as f32;
+        let meals = ticks * MEAL_SLACK / f32::from(rules.eat_ticks.max(1));
+        self.meals = (self.meals + meals).min(MOST_MEALS);
     }
 
     /// Eats one `food`, if they may.
@@ -154,9 +160,6 @@ impl Needs {
         rules: &Hunger,
         mut hurt: impl FnMut(u8, DamageSource),
     ) {
-        let meal = MEAL_SLACK / f32::from(rules.eat_ticks.max(1));
-        self.meals = (self.meals + meal).min(MOST_MEALS);
-
         // Blocks are few enough for an `f32`.
         let work = effort.sprinted as f32 * rules.sprint
             + effort.swum as f32 * rules.swim
@@ -454,15 +457,8 @@ mod tests {
         assert_eq!((needs.food, needs.saturation), (14, 2.4));
         // The reserve of meals is gone.
         assert!(!needs.may_eat());
-        let mut health = Health::new(20, 20);
         for tick in 1..=32 {
-            needs.live(
-                &Effort::default(),
-                Around::default(),
-                &mut health,
-                &rules(),
-                |_, _| {},
-            );
+            needs.digest(1, &rules());
             assert_eq!(needs.may_eat(), tick >= 30, "after {tick} ticks");
         }
         needs.eat(Food {
