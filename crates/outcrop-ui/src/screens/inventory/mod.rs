@@ -20,7 +20,7 @@ pub use catalog::{Catalog, Category};
 pub use grid::{Gestures, MOST_COLUMNS, PITCH};
 
 use crate::{
-    Align, Anchor, Rect, Screen, ScreenAction, ScreenCtx, TextStyle, Tone, Ui, art,
+    Align, Anchor, Arg, Rect, Screen, ScreenAction, ScreenCtx, TextStyle, Tone, Ui, art, key,
     screens::menu::DIM,
     ui::{GAP, LINE},
 };
@@ -48,6 +48,8 @@ pub struct Items {
     pub catalog: Catalog,
     /// The game wants the screen to close, as by the key that opened it.
     pub leave: bool,
+    /// What the key that throws is called, or nothing if there is none. For [`hint`].
+    pub throw_key: String,
     /// A screen with slots has set this in the frames that it was drawn in. The game clears it,
     /// and so learns that the screen has closed.
     pub shown: bool,
@@ -146,7 +148,7 @@ pub fn panel(ui: &mut Ui, width: i32, height: i32, contents: impl FnOnce(&mut Ui
 }
 
 /// How the screen is used without a pointer, along its lower edge, once that is how it is used.
-pub fn hint(ui: &mut Ui) {
+pub fn hint(ui: &mut Ui, items: &Items) {
     if ui.by_pointer() {
         return;
     }
@@ -157,9 +159,13 @@ pub fn hint(ui: &mut Ui) {
         ..TextStyle::default()
     };
     let width = ui.area().w;
-    ui.place(Anchor::Bottom, width, |ui| {
-        ui.label_with(style, "inventory.hint")
-    });
+    let throw = [Arg::Raw(&items.throw_key)];
+    let text = if items.throw_key.is_empty() {
+        key("inventory.hint.no_throw")
+    } else {
+        key("inventory.hint").with(&throw)
+    };
+    ui.place(Anchor::Bottom, width, |ui| ui.label_with(style, text));
 }
 
 /// The player's inventory, and in creative mode the palette beside it.
@@ -237,7 +243,7 @@ impl Screen for Inventory {
             })
         };
         self.gestures.end(ui, items, rect);
-        hint(ui);
+        hint(ui, items);
         ScreenAction::Stay
     }
 

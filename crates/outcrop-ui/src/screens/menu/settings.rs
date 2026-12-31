@@ -3,7 +3,7 @@
 
 use super::{DIM, KeyRow, Menu, Request, button, dim};
 use crate::{
-    Anchor, Arg, Screen, ScreenAction, ScreenCtx, TextStyle, Tone, Ui, Width, key, ui::LINE,
+    Anchor, Arg, Screen, ScreenAction, ScreenCtx, TextStyle, Tone, Ui, Width, key, raw, ui::LINE,
 };
 
 const PANEL: i32 = 260;
@@ -230,13 +230,26 @@ fn describe(ui: &mut Ui, row: &KeyRow) {
         w: rect.w - rect.w / 2,
         ..rect
     };
-    let tone = if row.shared { Tone::Warning } else { Tone::Dim };
+    let unbound = row.buttons.is_empty();
+    let tone = if row.shared || row.kept || unbound {
+        Tone::Warning
+    } else {
+        Tone::Dim
+    };
     let style = TextStyle {
         align: crate::Align::End,
         tone,
         ..TextStyle::default()
     };
-    ui.draw_line(&row.buttons, buttons, style);
+    let names = [Arg::Raw(&row.buttons)];
+    let text = if unbound {
+        key("menu.keys.none")
+    } else if row.kept {
+        key("menu.keys.kept").with(&names)
+    } else {
+        raw(&row.buttons)
+    };
+    ui.with_words(text, |ui, words| ui.draw_line(words, buttons, style));
 }
 
 /// Waits for the button to bind. The game takes the next key, wheel notch or mouse button other

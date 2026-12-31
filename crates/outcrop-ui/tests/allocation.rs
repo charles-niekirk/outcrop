@@ -159,6 +159,7 @@ fn the_inventory_and_the_name_over_the_hotbar_allocate_nothing() {
         ctx.items.catalog = Catalog::new(&content, ui.lang(), |_| true);
         ctx.items.catalog.set_icons(3, |_| Some(ICON));
         ctx.items.creative = creative;
+        ctx.items.throw_key = "Q".into();
         let stack = ItemStack::new(ItemId(0), 7);
         ctx.items.own.hotbar = [stack; 9];
         let (mut screens, mut hud) = (ScreenStack::new(), Hud::default());

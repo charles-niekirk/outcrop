@@ -12,7 +12,7 @@ use std::{
 use anyhow::{Context as _, Error, Result, ensure};
 use glam::{DVec3, Vec3};
 use outcrop_audio::AudioEngine;
-use outcrop_client::{Action, ActionState, Client, Player, Soundscape, ViewDistance};
+use outcrop_client::{Action, ActionState, Client, Controls, Player, Soundscape, ViewDistance};
 use outcrop_content::Content;
 use outcrop_jobs::JobPool;
 use outcrop_physics::{FULL, outline_of};
@@ -453,6 +453,18 @@ impl Game {
         self.host.sim()
     }
 
+    /// Lets the server of a stepped game wait, or go on.
+    #[cfg(test)]
+    pub fn stall(&mut self, stalled: bool) {
+        self.host.stall(stalled);
+    }
+
+    /// Trades servers with another game. Closing that one then stops this one's.
+    #[cfg(test)]
+    pub fn swap_server(&mut self, other: &mut Self) {
+        std::mem::swap(&mut self.host, &mut other.host);
+    }
+
     /// Asks for GPU times in [`FrameReport::render`]. Frames with the overlay have them anyway.
     pub fn time_gpu(&mut self, on: bool) {
         self.renderer.set_gpu_timing(on);
@@ -465,6 +477,11 @@ impl Game {
 
     pub fn show_overlay(&mut self, on: bool) {
         self.overlay.visible = on;
+    }
+
+    /// Says in the overlay which keys these are.
+    pub fn show_keys(&mut self, controls: &Controls) {
+        self.overlay.set_controls(controls);
     }
 
     /// Shows what the player points at, and a cross in the middle of the picture.

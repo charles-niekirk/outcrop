@@ -83,6 +83,8 @@
     "menu.controls.keys": "Key bindings",
     "menu.keys.title": "Key bindings",
     "menu.keys.reset": "Reset all",
+    "menu.keys.none": "Not bound",
+    "menu.keys.kept": "{0} (not in inventory)",
     "menu.capture.press": "Press a key for “{0}”",
     "menu.capture.note": "A key, a mouse button or the wheel will do. Escape keeps what there was.",
     "menu.capture.cancel": "Cancel",
@@ -142,7 +144,8 @@
     "inventory.category.shapes": "Slabs and stairs",
     "inventory.category.small": "Plants and lights",
     "inventory.category.things": "Materials and tools",
-    "inventory.hint": "Enter: take or put · R: half · F: mark · Q: throw · Shift: send across",
+    "inventory.hint": "Enter: take or put · R: half · F: mark · {0}: throw · Shift: send across",
+    "inventory.hint.no_throw": "Enter: take or put · R: half · F: mark · Shift: send across",
 
     // Items, by their names in the packs. One without a text here is shown by its name, as words.
     "item.basalt_glass": "Basalt glass",

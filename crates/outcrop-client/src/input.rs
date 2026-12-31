@@ -412,6 +412,12 @@ impl ActionState {
         *held = held.saturating_sub(1);
     }
 
+    /// Like [`Self::press`], but nothing begins: what the button does goes on.
+    pub fn hold(&mut self, action: Action) {
+        let held = &mut self.held[action as usize];
+        *held = held.saturating_add(1);
+    }
+
     /// Ends the action, whatever still holds it: it takes a new press to begin again.
     pub fn cancel(&mut self, action: Action) {
         self.held[action as usize] = 0;
@@ -589,6 +595,19 @@ impl Input {
     pub fn set_bindings(&mut self, bindings: Bindings) {
         self.bindings = bindings;
         self.release_all();
+    }
+
+    /// A button that is down already, as a key that repeats says of itself. If that is news here,
+    /// because everything was released since it went down, it holds what it is bound to but does
+    /// not press it: a key held a little long on a menu must not act again in the world.
+    pub fn hold(&mut self, button: Button) {
+        if self.down.contains(&button) {
+            return;
+        }
+        self.down.push(button);
+        for (_, action) in self.bindings.buttons.iter().filter(|(b, _)| *b == button) {
+            self.actions.hold(*action);
+        }
     }
 
     pub fn button(&mut self, button: Button, is_down: bool) {

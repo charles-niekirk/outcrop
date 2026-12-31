@@ -1,15 +1,52 @@
 //! The inventory in the game: opening its screen, showing it what the player has and doing what it
 //! asks for. What is done with a slot is up to the screen, and what comes of it to the client.
 
-use outcrop_client::{Action, Button};
+use outcrop_client::{Action, Button, Controls};
 use outcrop_protocol::InventoryAction;
 use outcrop_sim::inventory::Container;
 use outcrop_ui::{
     UiEvent,
     screens::inventory::{Catalog, Inventory},
 };
+use winit::{event::MouseButton, keyboard::KeyCode};
 
 use super::{Running, Shell, State};
+
+/// Whether the inventory needs this button for itself, whatever the player has bound to it.
+///
+/// While the inventory shows and nobody types, the buttons of [`Action::Inventory`] and
+/// [`Action::Drop`] close it and throw, ahead of what they do in menus. That leaves every gesture
+/// reachable, because whatever they lose has another way: Space and the key pad's Enter have Enter,
+/// Tab has the arrows. The buttons here are the only ones for what they do, and keep doing it: the
+/// arrows, Enter, Escape, `R` for the other button, `F` to mark, Shift to send across, the two
+/// buttons of the mouse and its wheel. The key menu says so of an action that was given one.
+pub(super) fn kept_by_inventory(button: Button) -> bool {
+    use KeyCode as K;
+    match button {
+        Button::Key(key) => matches!(
+            key,
+            K::ArrowUp
+                | K::ArrowDown
+                | K::ArrowLeft
+                | K::ArrowRight
+                | K::Enter
+                | K::Escape
+                | K::KeyR
+                | K::KeyF
+                | K::ShiftLeft
+                | K::ShiftRight
+        ),
+        Button::Mouse(button) => matches!(button, MouseButton::Left | MouseButton::Right),
+        Button::Wheel(_) => true,
+    }
+}
+
+/// What the key that throws in the inventory is called, or nothing if the player has none.
+pub(super) fn throw_key(controls: &Controls) -> String {
+    let buttons = controls.buttons(Action::Drop).into_iter();
+    let mut usable = buttons.filter(|&button| !kept_by_inventory(button));
+    usable.next().map(Button::label).unwrap_or_default()
+}
 
 impl Shell {
     /// Opens the inventory, if the key for it was pressed in the world.
@@ -68,6 +105,8 @@ impl Shell {
         if let Some(Running { game, title: false }) = &mut self.running {
             let client = game.client_mut();
             for action in self.ctx.items.take_requests() {
+                #[cfg(test)]
+                self.asked.push(action.clone());
                 // What cannot be done now changes nothing, and the screen goes on showing that.
                 if let Err(error) = client.act(action) {
                     tracing::warn!("the items cannot be used: {error}");
@@ -95,6 +134,12 @@ impl Shell {
         self.inventory = false;
     }
 
+    /// There is no server any more to be told anything.
+    pub(super) fn forget_inventory(&mut self) {
+        self.ctx.items.take_requests();
+        self.inventory = false;
+    }
+
     /// Reads the names of the items, once. The palette offers what places nothing, and of the
     /// rest what can be taken back.
     pub(super) fn name_items(&mut self) {
@@ -115,7 +160,8 @@ impl Shell {
     /// A button that, with the inventory open, does what it does in the world: it closes the
     /// inventory or throws. Whether it was one of these.
     pub(super) fn inventory_button(&mut self, button: Button, repeat: bool) -> bool {
-        if !self.inventory {
+        // Under another screen, such as an error message, the inventory hears nothing.
+        if !self.inventory || self.screens.len() != 1 || kept_by_inventory(button) {
             return false;
         }
         let controls = &self.settings.controls;
@@ -123,7 +169,10 @@ impl Shell {
             // A held key must not close what it has just opened.
             self.ctx.items.leave |= !repeat;
         } else if controls.buttons(Action::Drop).contains(&button) {
-            self.ui.push(UiEvent::Throw);
+            // Once for each press, as in the world.
+            if !repeat {
+                self.ui.push(UiEvent::Throw);
+            }
         } else {
             return false;
         }

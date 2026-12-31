@@ -43,10 +43,10 @@ fn palette(column: usize, row: usize) -> (f32, f32) {
 impl Harness {
     /// In a new world that is not kept, where server and client take turns.
     fn world(gpu: &Gpu, data: &Path, mode: GameMode, transport: TransportKind) -> Self {
-        let packs = assets::packs(None).unwrap();
-        let mut setup = Setup::new(packs, 1, ViewDistance::new(2)).unwrap();
-        setup.mode = mode;
-        setup.timing = Timing::Stepped;
+        Self::in_world(gpu, data, stepped(mode), transport)
+    }
+
+    fn in_world(gpu: &Gpu, data: &Path, setup: Setup, transport: TransportKind) -> Self {
         let view = Some(ViewDistance::new(2));
         let start = Start::World(Box::new(setup));
         let mut game = Self::over(gpu, data, SIZE, view, start, transport);
@@ -64,6 +64,12 @@ impl Harness {
     fn sim(&mut self) -> &mut outcrop_sim::Sim {
         let game = &mut self.shell.running.as_mut().unwrap().game;
         game.sim().unwrap()
+    }
+
+    /// Makes the server wait, or go on.
+    fn stall(&mut self, stalled: bool) {
+        let running = self.shell.running.as_mut().unwrap();
+        running.game.stall(stalled);
     }
 
     fn item(&self, name: &str) -> outcrop_types::ItemId {
@@ -205,6 +211,14 @@ impl Harness {
         all.sort();
         all
     }
+}
+
+fn stepped(mode: GameMode) -> Setup {
+    let packs = assets::packs(None).unwrap();
+    let mut setup = Setup::new(packs, 1, ViewDistance::new(2)).unwrap();
+    setup.mode = mode;
+    setup.timing = Timing::Stepped;
+    setup
 }
 
 /// Runs a script in survival over both transports, with planks, torches and dirt in the first
@@ -444,6 +458,315 @@ fn nothing_stays_on_the_pointer_when_the_screen_closes() {
 }
 
 #[test]
+fn a_click_swaps_unlike_stacks_and_merges_alike_ones() {
+    survival(|game| {
+        let dirt = (2, "dirt", 64);
+        game.open(KeyCode::KeyE);
+        game.left(at(0));
+        game.left(at(1));
+        game.has(&[(1, "planks", 40), dirt, (CURSOR, "torch", 10)]);
+        game.left(at(0));
+        game.has(&[(0, "torch", 10), (1, "planks", 40), dirt]);
+
+        game.right(at(1));
+        game.left(at(MAIN));
+        let torch = (0, "torch", 10);
+        game.has(&[torch, (1, "planks", 20), dirt, (MAIN, "planks", 20)]);
+        game.left(at(MAIN));
+        game.left(at(1));
+        game.has(&[torch, (1, "planks", 40), dirt]);
+    });
+}
+
+#[test]
+fn a_drag_ends_as_one_action_or_as_none() {
+    survival(|game| {
+        let cursor = Slot::CURSOR;
+        let main = |i: u8| Slot::own(9 + i);
+        let spread = |to: &[Slot]| InventoryAction::Spread {
+            from: cursor,
+            to: to.to_vec(),
+            one_each: false,
+        };
+        game.open(KeyCode::KeyE);
+        game.left(at(0));
+        game.settle();
+        game.shell.asked.clear();
+
+        game.drag(MouseButton::Left, &[at(MAIN), at(MAIN + 1), at(MAIN + 2)]);
+        game.settle();
+        let asked = std::mem::take(&mut game.shell.asked);
+        assert_eq!(asked, [spread(&[main(0), main(1), main(2)])]);
+
+        // Let go next to the panel, it deals out to where it has been and throws nothing.
+        game.drag(MouseButton::Left, &[at(MAIN + 3), at(MAIN + 4), OUTSIDE]);
+        game.settle();
+        let asked = std::mem::take(&mut game.shell.asked);
+        assert_eq!(asked, [spread(&[main(3), main(4)])]);
+        assert_eq!(game.dropped(), []);
+
+        game.left(at(MAIN));
+        game.settle();
+        game.shell.asked.clear();
+        let before = game.server();
+        // The pointer leaves the window, or the window loses the focus: the drag is over, and
+        // the release that may or may not still come does nothing.
+        for leave in [
+            (|game: &mut Harness| game.shell.pointer(None)) as fn(&mut Harness),
+            |game| game.shell.focus_lost(),
+        ] {
+            game.press_at(MouseButton::Left, at(MAIN + 5));
+            game.point(at(MAIN + 6));
+            leave(game);
+            game.frame();
+            game.frame();
+            game.shell.mouse_button(MouseButton::Left, false);
+            game.settle();
+            assert_eq!(game.shell.asked, []);
+            assert_eq!(game.server(), before);
+            assert_eq!(game.shell.screens.len(), 1);
+        }
+    });
+}
+
+#[test]
+fn a_late_server_comes_to_agree() {
+    survival(|game| {
+        let (torch, dirt) = ((1, "torch", 10), (2, "dirt", 64));
+        game.open(KeyCode::KeyE);
+        game.stall(true);
+        game.left(at(0));
+        game.left(at(MAIN));
+        game.right(at(MAIN));
+        game.drag(MouseButton::Right, &[at(MAIN + 1), at(MAIN + 2)]);
+        // The player sees it all at once, although nothing has been answered.
+        assert_eq!(game.game().client().items().unanswered(), 4);
+        let cursor = game.game().client().items().own().items().cursor;
+        assert_eq!(cursor.map(|stack| stack.count.get()), Some(18));
+        game.stall(false);
+        game.has(&[
+            torch,
+            dirt,
+            (MAIN, "planks", 20),
+            (MAIN + 1, "planks", 1),
+            (MAIN + 2, "planks", 1),
+            (CURSOR, "planks", 18),
+        ]);
+    });
+}
+
+#[test]
+fn what_the_server_refuses_is_taken_back() {
+    survival(|game| {
+        // With the hotbar full, what the server gives next goes into the first slot above it.
+        game.open(KeyCode::KeyE);
+        game.left(at(0));
+        game.left(at(MAIN + 1));
+        game.shut(KeyCode::KeyE);
+        for name in [
+            "emberbell",
+            "stone",
+            "sand",
+            "glass",
+            "log",
+            "bricks",
+            "cobble_slab",
+        ] {
+            game.give(name, 1);
+        }
+        game.open(KeyCode::KeyE);
+        game.left(at(MAIN + 1));
+        game.settle();
+
+        // Somebody else is faster: the client puts its stack down on what is taken by then.
+        game.stall(true);
+        game.left(at(MAIN));
+        let gravel = ItemStack::new(game.item("gravel"), 5).unwrap();
+        assert_eq!(game.sim().give("Player", gravel), None);
+        game.stall(false);
+        let has = game.server();
+        let of = |name| has.iter().find(|slot| slot.1 == name).copied_slot();
+        assert_eq!(of("gravel"), Some((MAIN, 5)), "{has:?}");
+        assert_eq!(of("planks"), Some((CURSOR, 40)), "{has:?}");
+    });
+}
+
+/// Where something is and how much of it, out of the server's account.
+trait Found {
+    fn copied_slot(self) -> Option<(usize, u8)>;
+}
+
+impl Found for Option<&(usize, String, u8)> {
+    fn copied_slot(self) -> Option<(usize, u8)> {
+        self.map(|(slot, _, count)| (*slot, *count))
+    }
+}
+
+#[test]
+fn quitting_with_the_screen_open_loses_nothing() {
+    let Some(gpu) = testing::gpu() else { return };
+    for transport in TRANSPORTS {
+        let data = tempfile::tempdir().unwrap();
+        let kept = || {
+            let mut setup = stepped(GameMode::Survival);
+            setup.keep_in(&data.path().join("world"), None).unwrap();
+            setup
+        };
+        let mut game = Harness::in_world(&gpu, data.path(), kept(), transport);
+        game.give("planks", 40);
+        game.open(KeyCode::KeyE);
+        game.left(at(0));
+        game.has(&[(CURSOR, "planks", 40)]);
+        game.close();
+
+        let mut game = Harness::in_world(&gpu, data.path(), kept(), transport);
+        game.has(&[(0, "planks", 40)]);
+        game.close();
+    }
+}
+
+#[test]
+fn losing_the_server_with_the_screen_open_forgets_the_screen() {
+    let Some(gpu) = testing::gpu() else { return };
+    for transport in TRANSPORTS {
+        let data = tempfile::tempdir().unwrap();
+        short_sighted(data.path());
+        let mut game = Harness::world(&gpu, data.path(), GameMode::Survival, transport);
+        game.give("planks", 40);
+        game.open(KeyCode::KeyE);
+        game.left(at(0));
+
+        let format = Offscreen::FORMAT;
+        let mut other = Game::open(&gpu, format, SIZE, stepped(GameMode::Survival)).unwrap();
+        let running = game.shell.running.as_mut().unwrap();
+        running.game.swap_server(&mut other);
+        other.close().unwrap();
+        game.until("the title screen", |shell| shell.state == State::Menu);
+        assert!(!game.shell.inventory);
+        game.frame();
+        game.close();
+    }
+}
+
+#[test]
+fn a_key_held_a_little_long_acts_once() {
+    survival(|game| {
+        let down = |game: &mut Harness, key| {
+            game.shell.key(key, true, false, None);
+            game.frame();
+        };
+        let repeat = |game: &mut Harness, key| {
+            for _ in 0..5 {
+                game.shell.key(key, true, true, None);
+                game.frame();
+            }
+        };
+        let up = |game: &mut Harness, key| {
+            game.shell.key(key, false, false, None);
+            game.frame();
+        };
+        // It opens, and held it does not close again.
+        down(game, KeyCode::KeyE);
+        repeat(game, KeyCode::KeyE);
+        assert_eq!(game.shell.screens.len(), 1);
+        up(game, KeyCode::KeyE);
+        // It closes, and held it does not open again.
+        down(game, KeyCode::KeyE);
+        repeat(game, KeyCode::KeyE);
+        assert!(game.shell.screens.is_empty());
+        up(game, KeyCode::KeyE);
+        // Nor when Escape closes while it is held.
+        down(game, KeyCode::KeyE);
+        game.press(KeyCode::Escape);
+        repeat(game, KeyCode::KeyE);
+        assert!(game.shell.screens.is_empty());
+        up(game, KeyCode::KeyE);
+
+        // One press throws once, in the world and in the inventory.
+        down(game, KeyCode::KeyQ);
+        repeat(game, KeyCode::KeyQ);
+        up(game, KeyCode::KeyQ);
+        game.has(&[(0, "planks", 39), (1, "torch", 10), (2, "dirt", 64)]);
+        game.open(KeyCode::KeyE);
+        game.go(0);
+        down(game, KeyCode::KeyQ);
+        repeat(game, KeyCode::KeyQ);
+        up(game, KeyCode::KeyQ);
+        game.has(&[(0, "planks", 38), (1, "torch", 10), (2, "dirt", 64)]);
+    });
+}
+
+#[test]
+fn the_players_own_keys_close_and_throw_and_lose_no_gesture() {
+    survival(|game| {
+        let bind = |game: &mut Harness, action, button| {
+            game.shell.settings.controls.bind(action, button);
+            game.shell.keys_changed();
+        };
+        let kept = |game: &Harness, action| {
+            let row = Action::REBINDABLE.iter().position(|a| *a == action);
+            game.shell.ctx.menu.keys[row.unwrap()].kept
+        };
+        let rest = [(1, "torch", 10), (2, "dirt", 64)];
+
+        // Keys that have a meaning in menus, which something else there has too.
+        bind(game, Action::Inventory, Button::Key(KeyCode::Tab));
+        bind(game, Action::Drop, Button::Key(KeyCode::Space));
+        assert!(!kept(game, Action::Inventory) && !kept(game, Action::Drop));
+        assert_eq!(game.shell.ctx.items.throw_key, "Space");
+        game.open(KeyCode::Tab);
+        game.go(0);
+        game.press(KeyCode::Space);
+        game.has(&[(0, "planks", 39), rest[0], rest[1]]);
+        game.shut(KeyCode::Tab);
+
+        // Those that are the only ones for what they do keep doing it, and the key menu says so.
+        bind(game, Action::Inventory, Button::Key(KeyCode::KeyR));
+        bind(game, Action::Drop, Button::Key(KeyCode::KeyF));
+        assert!(kept(game, Action::Inventory) && kept(game, Action::Drop));
+        assert!(!kept(game, Action::Jump));
+        assert_eq!(game.shell.ctx.items.throw_key, "");
+        game.open(KeyCode::KeyR);
+        game.go(0);
+        game.press(KeyCode::KeyR);
+        game.has(&[(0, "planks", 19), rest[0], rest[1], (CURSOR, "planks", 20)]);
+        game.go(MAIN);
+        game.press(KeyCode::KeyF);
+        game.press(KeyCode::Enter);
+        game.has(&[(0, "planks", 19), rest[0], rest[1], (MAIN, "planks", 20)]);
+        game.shut(KeyCode::Escape);
+
+        // A button of the mouse besides the two.
+        bind(game, Action::Drop, Button::Mouse(MouseButton::Middle));
+        game.open(KeyCode::KeyR);
+        game.point(at(0));
+        game.shell.mouse_button(MouseButton::Middle, true);
+        game.shell.mouse_button(MouseButton::Middle, false);
+        game.has(&[(0, "planks", 18), rest[0], rest[1], (MAIN, "planks", 20)]);
+    });
+}
+
+#[test]
+fn an_error_over_the_inventory_hears_the_keys_alone() {
+    survival(|game| {
+        game.open(KeyCode::KeyE);
+        game.shell
+            .complain("menu.error.lost", "for the test".into());
+        game.frame();
+        game.frame();
+        assert_eq!(game.shell.screens.len(), 2);
+        game.press(KeyCode::KeyE);
+        game.press(KeyCode::KeyQ);
+        assert_eq!(game.shell.screens.len(), 2);
+        assert!(!game.shell.ctx.items.leave);
+        game.press(KeyCode::Escape);
+        assert_eq!(game.shell.screens.len(), 1);
+        game.has(&[(0, "planks", 40), (1, "torch", 10), (2, "dirt", 64)]);
+        game.shut(KeyCode::KeyE);
+    });
+}
+
+#[test]
 fn in_the_world_keys_and_the_wheel_choose_and_throw() {
     survival(|game| {
         let held = |game: &Harness| game.game().client().items().own().held_slot();
@@ -641,6 +964,7 @@ fn inventory_picture(gpu: &Gpu, scene: Scene, size: (u32, u32)) -> outcrop_rende
     let items = &mut ctx.items;
     items.creative = scene == Scene::Creative;
     items.held = 1;
+    items.throw_key = "Q".into();
     items.catalog = Catalog::new(&content, ui.lang(), |_| true);
     items
         .catalog
@@ -718,16 +1042,22 @@ fn the_hotbar_and_the_inventory_look_as_they_did() {
     let Some(gpu) = testing::gpu() else { return };
     let shots = std::env::var_os("OUTCROP_SHOTS").map(PathBuf::from);
     let scenes = [Scene::Hotbar, Scene::Survival, Scene::Creative];
+    let mut differ = Vec::new();
     for size in [(1280, 800), (2560, 1440)] {
         for scene in scenes {
             let image = inventory_picture(&gpu, scene, size);
             let name = format!("{scene:?}").to_lowercase();
             let golden = format!("inventory_{name}_{}x{}", size.0, size.1);
-            testing::assert_golden(&golden, &image, testing::Tolerance::default());
             if let Some(folder) = &shots {
                 let file = format!("pr-402-{name}-{}x{}.png", size.0, size.1);
                 image.save_png(folder.join(file)).unwrap();
             }
+            // It says itself what is wrong, and writes the picture down for a look.
+            let compare = || testing::assert_golden(&golden, &image, testing::Tolerance::default());
+            if std::panic::catch_unwind(compare).is_err() {
+                differ.push(golden);
+            }
         }
     }
+    assert!(differ.is_empty(), "not as they were: {differ:?}");
 }

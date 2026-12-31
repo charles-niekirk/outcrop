@@ -153,6 +153,9 @@ pub struct Shell {
     capture: Option<usize>,
     /// Whether the inventory has been opened and the server not yet told that it is closed.
     inventory: bool,
+    /// What the inventory has asked of the client, for tests to count.
+    #[cfg(test)]
+    asked: Vec<outcrop_protocol::InventoryAction>,
     shift: bool,
     /// The command key, or the one with the system's logo. Not Control, which some keyboards
     /// report while AltGr types a character, and whose shortcuts give no characters anyway.
@@ -229,6 +232,8 @@ impl Shell {
             audio: Some(audio),
             capture: None,
             inventory: false,
+            #[cfg(test)]
+            asked: Vec::new(),
             shift: false,
             command: false,
             pointer: None,
@@ -306,8 +311,11 @@ impl Shell {
             return;
         }
         if !self.in_menu() {
-            // A held Escape must not open and close the menu over and over.
-            if !(repeat && key == KeyCode::Escape) {
+            // A key that repeats was pressed before. If a menu has closed since, it holds what it
+            // does but does not begin it again.
+            if repeat {
+                self.input.hold(Button::Key(key));
+            } else {
                 self.input.button(Button::Key(key), true);
             }
             return;
@@ -319,17 +327,11 @@ impl Shell {
             return;
         }
         let typing = self.ui.text_area().is_some();
-        let action = MenuAction::of(key, self.shift, typing);
-        // The keys of the menus come first, but for the two that only item slots know.
-        if matches!(
-            action,
-            None | Some(MenuAction::Alternate | MenuAction::Mark)
-        ) && !typing
-            && self.inventory_button(Button::Key(key), repeat)
-        {
+        // Before what the key does in menus: see `kept_by_inventory` for which of them do.
+        if !typing && self.inventory_button(Button::Key(key), repeat) {
             return;
         }
-        if let Some(action) = action {
+        if let Some(action) = MenuAction::of(key, self.shift, typing) {
             if repeat && !action.repeats() {
                 return;
             }
@@ -431,6 +433,8 @@ impl Shell {
         self.input.release_all();
         (self.shift, self.command) = (false, false);
         self.ui.push(UiEvent::Shift(false));
+        // A button of the mouse may come up where nobody hears of it, which ends a drag.
+        self.ui.push(UiEvent::PointerGone);
         if self.state == State::Playing && self.screens.is_empty() {
             self.open_pause();
         }
@@ -694,12 +698,16 @@ impl Shell {
     /// Says on the screen of the keys what is bound to what.
     fn describe_keys(&mut self) {
         self.ctx.menu.keys = key_rows(&self.settings.controls);
+        self.ctx.items.throw_key = inventory::throw_key(&self.settings.controls);
     }
 
     fn keys_changed(&mut self) {
         self.unsaved = true;
         self.input.set_bindings(self.settings.controls.bindings());
         self.describe_keys();
+        if let Some(running) = &mut self.running {
+            running.game.show_keys(&self.settings.controls);
+        }
     }
 
     /// Binds the action that waits to this button, if it is one that can be bound.
@@ -901,6 +909,7 @@ impl Shell {
         game.set_fov(self.settings.video.field_of_view as f32);
         game.show_overlay(true);
         game.show_aim(true);
+        game.show_keys(&self.settings.controls);
         // Whoever plays begins on foot. Scripts and benchmarks begin flying.
         game.client_mut().player.set_flying(false);
         if let Some(audio) = self.audio.take() {
@@ -955,7 +964,7 @@ impl Shell {
     /// Leaves the world that is being played. It is saved before anything else happens.
     fn leave(&mut self, quit: bool) {
         self.close_inventory();
-        self.inventory = false;
+        self.forget_inventory();
         let Some(running) = self.running.take() else {
             return;
         };
@@ -1009,6 +1018,7 @@ impl Shell {
             return;
         };
         let title = running.title;
+        self.forget_inventory();
         let (audio, leaving) = running.game.leave();
         if !title {
             self.audio = Some(audio);
@@ -1156,10 +1166,13 @@ fn key_rows(controls: &Controls) -> Vec<KeyRow> {
                 let meant = |b| usual[i].contains(b) && usual[j].contains(b);
                 i != j && other.iter().any(|b| buttons.contains(b) && !meant(b))
             });
+            let kept = matches!(action, Action::Inventory | Action::Drop)
+                && buttons.iter().copied().any(inventory::kept_by_inventory);
             KeyRow {
                 text: format!("action.{}", action.name()),
                 buttons: names.join(", "),
                 shared,
+                kept,
             }
         })
         .collect()

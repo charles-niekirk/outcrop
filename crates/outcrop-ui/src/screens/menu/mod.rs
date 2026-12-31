@@ -159,6 +159,8 @@ pub struct KeyRow {
     pub buttons: String,
     /// Another action has one of these buttons too.
     pub shared: bool,
+    /// The inventory needs one of these buttons for itself, so there it does not do this.
+    pub kept: bool,
 }
 
 /// What the screen that waits says.
