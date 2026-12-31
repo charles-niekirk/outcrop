@@ -55,7 +55,7 @@ impl ServerConfig {
             transport: TransportKind::default(),
             new_world_time: WorldTime::default(),
             new_world_name: "New World".into(),
-            // There is nothing to survive on before Phase 4.
+            // Whoever wants to survive says so, as the menu does. Tests build in peace.
             new_world_mode: GameMode::Creative,
         }
     }
@@ -203,6 +203,7 @@ fn run(mut sim: Sim, control: &Receiver<Control>, published: &Mutex<TickStats>) 
         let due = clock.due(Instant::now());
         dropped.add(due.dropped);
         sim.lose_ticks(due.dropped);
+        sim.catch_up(u64::from(due.run.saturating_sub(1)));
         for _ in 0..due.run {
             sim.tick();
             if until_stats == 0 {

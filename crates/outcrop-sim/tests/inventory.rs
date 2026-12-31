@@ -4,53 +4,20 @@ mod common;
 
 use std::collections::BTreeMap;
 
-use common::{BOTH, Gated, LONG, TestClient, config, content, settle};
+use common::{BOTH, FLOOR, Flat, Gated, LONG, TestClient, config, content, settle};
 use glam::{DVec3, Vec3};
-use outcrop_content::ItemRegistry;
+use outcrop_content::{Footing, ItemRegistry, ToolKind, break_seconds};
 use outcrop_protocol::{
-    ClientMsg, ColumnGenerator, ContainerId, HOTBAR_SLOTS, InventoryAction, InventorySlots,
-    MoveInput, PlayerItems, ServerMsg, Slot, SlotRule,
+    ClientMsg, ContainerId, HOTBAR_SLOTS, InventoryAction, InventorySlots, MoveInput, PlayerItems,
+    ServerMsg, Slot, SlotRule,
 };
 use outcrop_save::RedbStore;
 use outcrop_sim::inventory::{Container, Inventory, Reach, SLOTS, Slots, transact};
-use outcrop_sim::{Sim, TransportKind};
+use outcrop_sim::{DamageSource, Sim, TransportKind};
 use outcrop_types::{
     BlockPos, BlockState, ColumnPos, Direction, GameMode, ItemId, ItemStack, TICKS_PER_SECOND,
 };
-use outcrop_world::{Column, ColumnStage};
 use proptest::prelude::*;
-
-/// The highest block of the floor.
-const FLOOR: i32 = 63;
-
-/// Stone, two blocks thick.
-struct Flat;
-
-impl ColumnGenerator for Flat {
-    fn generate(&self, pos: ColumnPos) -> Column {
-        let stone = content().blocks.state("stone").unwrap();
-        let mut column = Column::empty(pos);
-        let origin = pos.section(0).origin();
-        for i in 0..32 * 32 {
-            for y in FLOOR - 1..=FLOOR {
-                column.set(
-                    BlockPos::new(origin.x + i % 32, y, origin.z + i / 32),
-                    stone,
-                );
-            }
-        }
-        column.stage = ColumnStage::Features;
-        column
-    }
-
-    fn spawn_point(&self) -> BlockPos {
-        BlockPos::new(8, FLOOR + 1, 8)
-    }
-
-    fn version(&self) -> u32 {
-        1
-    }
-}
 
 fn world(transport: TransportKind, mode: GameMode) -> Sim {
     let mut config = config(Flat, transport);
@@ -145,13 +112,19 @@ fn stacks(count: usize) -> impl Strategy<Value = Vec<Option<ItemStack>>> {
     let content = content();
     let one = prop_oneof![
         2 => Just(None),
-        3 => (0_usize..4, 1_u8..=64).prop_map(move |(kind, count)| {
-            let kind = ["stone", "planks", "coal", "iron_axe"][kind];
+        3 => (0_usize..5, 1_u8..=64).prop_map(move |(kind, count)| {
+            let kind = ["stone", "planks", "coal", "iron_axe", "stone_pickaxe"][kind];
             let item = content.items.id(kind).unwrap();
             let most = content.items.get(item).unwrap().max_stack.get();
             let mut stack = ItemStack::new(item, count.min(most)).unwrap();
             // Also where it means nothing yet: what differs never becomes one stack.
             stack.damage = u16::from(count % 3);
+            // A pickaxe that is nearly worn out.
+            if let Some(tool) = content.tools.get(item)
+                && kind == "stone_pickaxe"
+            {
+                stack.damage = tool.uses - 1 - u16::from(count % 3);
+            }
             Some(stack)
         }),
     ];
@@ -256,6 +229,10 @@ enum Event {
     Hold(usize, u8),
     /// One of the two chests.
     Open(usize, usize),
+    /// One of the two digs a block of one of the [`DUG`] kinds, and gives up after so many ticks.
+    Mine(usize, usize, u32),
+    Die(usize),
+    Respawn(usize),
     Tick,
 }
 
@@ -264,9 +241,52 @@ fn event() -> impl Strategy<Value = Event> {
     prop_oneof![
         16 => (who.clone(), action()).prop_map(|(who, action)| Event::Act(who, action)),
         1 => (who.clone(), any::<u8>()).prop_map(|(who, slot)| Event::Hold(who, slot)),
-        2 => (who, 0_usize..2).prop_map(|(who, chest)| Event::Open(who, chest)),
+        2 => (who.clone(), 0_usize..2).prop_map(|(who, chest)| Event::Open(who, chest)),
+        2 => (who.clone(), 0..DUG.len(), 0_u32..60).prop_map(|(who, kind, ticks)| {
+            Event::Mine(who, kind, ticks)
+        }),
+        1 => who.clone().prop_map(Event::Die),
+        2 => who.prop_map(Event::Respawn),
         8 => Just(Event::Tick),
     ]
+}
+
+/// What is dug in [`play`].
+const DUG: [&str; 5] = ["dirt", "stone", "planks", "grass_tuft", "copper_ore"];
+
+/// Changes `expected` by what digging this block with `held` in the hand gives and takes.
+/// `got` says how much of what comes in a number that varies.
+fn mined(expected: &mut Sum, got: &Sum, state: BlockState, held: Option<ItemStack>) {
+    let content = content();
+    let name = content.blocks.name(state);
+    let tool = content.tools.of(held);
+    let pickaxe = tool.filter(|tool| tool.kind == ToolKind::Pickaxe);
+    let mut add = |item: &str, count: u64| {
+        let item = content.items.id(item).unwrap();
+        *expected.entry((item.0, 0)).or_default() += count;
+    };
+    match name.as_str() {
+        "dirt" | "planks" => add(&name, 1),
+        "stone" if pickaxe.is_some() => add("stone", 1),
+        "copper_ore" if pickaxe.is_some_and(|tool| tool.tier >= 2) => {
+            let raw = content.items.id("raw_copper").unwrap();
+            let count = |sum: &Sum| sum.get(&(raw.0, 0)).copied().unwrap_or(0);
+            let came = count(got) - count(expected);
+            assert!((2..=3).contains(&came), "{came}");
+            *expected.entry((raw.0, 0)).or_default() += came;
+        }
+        _ => {}
+    }
+    if let Some((held, tool)) = held.zip(tool)
+        && content.blocks.props(state).hardness > 0.0
+    {
+        let worn = (held.item.0, held.damage);
+        *expected.get_mut(&worn).unwrap() -= 1;
+        if held.damage + 1 < tool.uses {
+            *expected.entry((worn.0, worn.1 + 1)).or_default() += 1;
+        }
+    }
+    expected.retain(|_, count| *count > 0);
 }
 
 /// Plays all of it with a real server and compares sums, and what clients believe at the end.
@@ -281,7 +301,10 @@ fn play(
     let mut clients = [(); 2].map(|()| TestClient::join(&mut sim, 1));
     for client in &mut clients {
         settle(&mut sim, client);
+        // Or nothing would kill them.
+        client.send(ClientMsg::Ready);
     }
+    sim.tick();
     let mut keys = chests
         .each_ref()
         .map(|there| sim.add_container(Box::new(filled(there))));
@@ -304,7 +327,7 @@ fn play(
     }
     expected.retain(|_, count| *count > 0);
     let mut seq = [0; 2];
-    let check = |sim: &mut Sim, clients: &[TestClient; 2], keys: &mut [_; 2]| {
+    let total = |sim: &mut Sim, clients: &[TestClient; 2], keys: &mut [_; 2]| {
         let mut sum = Sum::new();
         for client in clients {
             let inventory = sim.inventory(&client.name).unwrap();
@@ -318,7 +341,15 @@ fn play(
             *key = sim.add_container(there);
         }
         add_up(sim.dropped().into_iter().map(Some), &mut sum);
-        assert_eq!(sum, expected);
+        // A tool that has worn out is nowhere.
+        for &(item, damage) in sum.keys() {
+            let tool = content.tools.get(ItemId(item));
+            assert!(
+                tool.is_none_or(|tool| damage < tool.uses),
+                "{item} {damage}"
+            );
+        }
+        sum
     };
     for event in events {
         match event {
@@ -330,6 +361,57 @@ fn play(
             Event::Open(who, chest) => {
                 assert!(sim.open_container(&clients[*who].name, keys[*chest]));
             }
+            Event::Mine(who, kind, after) => {
+                // What was asked for before is done first.
+                sim.tick();
+                let client = &mut clients[*who];
+                let spot = BlockPos::new(11, FLOOR + 1, 6 + 2 * *who as i32);
+                let kind = content.blocks.state(DUG[*kind]).unwrap();
+                sim.set_block(spot, kind);
+                let name = client.name.clone();
+                let inventory = |sim: &mut Sim| sim.inventory(&name).unwrap();
+                let in_hand = |own: Inventory| (own.held_slot(), own.held());
+                let dead = sim.vitals(&client.name).unwrap().health == 0;
+                let (slot, first) = in_hand(inventory(&mut sim));
+                client.send(ClientMsg::Dig(Some(spot)));
+                ticks(&mut sim, *after);
+                let (now, held) = in_hand(inventory(&mut sim));
+                seq[*who] += 1;
+                let msg = ClientMsg::BreakBlock {
+                    seq: seq[*who],
+                    pos: spot,
+                };
+                client.send(msg);
+                sim.tick();
+                let is_broken = sim.set_block(spot, BlockState::AIR) == Some(BlockState::AIR);
+                // Where the hand did not change, the server's count decides.
+                let item = |held: Option<ItemStack>| held.map(|held| held.item);
+                if dead {
+                    assert!(!is_broken, "the dead dig nothing");
+                } else if (slot, item(first)) == (now, item(held)) {
+                    let props = content.blocks.props(kind);
+                    let seconds = break_seconds(
+                        props.hardness,
+                        content.blocks.digging(kind),
+                        content.tools.of(held),
+                        Footing::default(),
+                    );
+                    let needed = seconds.unwrap() * f64::from(TICKS_PER_SECOND);
+                    let is_due = f64::from(*after) + 2.0 >= needed - 1e-6;
+                    assert_eq!(is_broken, is_due, "{after} of {needed} ticks");
+                }
+                if is_broken {
+                    let got = total(&mut sim, &clients, &mut keys);
+                    mined(&mut expected, &got, kind, held);
+                }
+                assert_eq!(total(&mut sim, &clients, &mut keys), expected, "{event:?}");
+            }
+            Event::Die(who) => {
+                // Or one who has just begun again would take no harm.
+                clients[*who].send(ClientMsg::Ready);
+                sim.damage(&clients[*who].name, u8::MAX, DamageSource::Drowning);
+            }
+            Event::Respawn(who) => clients[*who].send(ClientMsg::Respawn),
             Event::Tick => sim.tick(),
         }
     }
@@ -343,10 +425,10 @@ fn play(
         assert_eq!(told.answered, seq);
         assert!(usize::from(inventory.held_slot()) < HOTBAR_SLOTS);
     }
-    check(&mut sim, &clients, &mut keys);
+    assert_eq!(total(&mut sim, &clients, &mut keys), expected);
     // Everything that lies about comes to rest or is picked up, and still nothing is gone.
     ticks(&mut sim, 60);
-    check(&mut sim, &clients, &mut keys);
+    assert_eq!(total(&mut sim, &clients, &mut keys), expected);
 }
 
 proptest! {
@@ -563,54 +645,67 @@ fn walk(sim: &mut Sim, client: &mut TestClient, seq: &mut u32, from: DVec3, to: 
     }
 }
 
+/// Digs for so many ticks, and then asks for the block to be broken.
+fn dig(sim: &mut Sim, client: &mut TestClient, seq: u32, pos: BlockPos, after: u32) {
+    client.send(ClientMsg::Dig(Some(pos)));
+    ticks(sim, after);
+    client.send(ClientMsg::BreakBlock { seq, pos });
+    sim.tick();
+}
+
 const START: DVec3 = DVec3::new(8.5, FLOOR as f64 + 1.0, 8.5);
 
 #[test]
 fn in_survival_blocks_are_used_up_and_come_back_as_items() {
     let content = content();
     let coal = content.items.id("coal").unwrap();
-    let stone = content.items.id("stone").unwrap();
+    let dirt = content.items.id("dirt").unwrap();
     for transport in BOTH {
         let mut sim = world(transport, GameMode::Survival);
         let mut client = TestClient::join(&mut sim, 1);
         settle(&mut sim, &mut client);
         let name = client.name.clone();
-        sim.give(&name, stack("stone", 2));
+        sim.give(&name, stack("dirt", 2));
         sim.give(&name, stack("coal", 1));
         let held = |sim: &mut Sim| sim.inventory(&name).unwrap().held();
         let spot = BlockPos::new(11, FLOOR, 8);
-        place(&mut client, 1, spot, "stone");
+        place(&mut client, 1, spot, "dirt");
         // In the player, on something that is not there, and what is not in the hand.
-        place(&mut client, 2, BlockPos::new(8, FLOOR, 8), "stone");
-        place(&mut client, 3, BlockPos::new(8, FLOOR + 9, 8), "stone");
+        place(&mut client, 2, BlockPos::new(8, FLOOR, 8), "dirt");
+        place(&mut client, 3, BlockPos::new(8, FLOOR + 9, 8), "dirt");
         place(&mut client, 4, spot, "planks");
         sim.tick();
-        assert_eq!(held(&mut sim), Some(stack("stone", 1)));
+        assert_eq!(held(&mut sim), Some(stack("dirt", 1)));
         client.read();
         assert_eq!(told(&client).answered, 4);
         // Coal is no block, and an empty hand has none.
         client.send(ClientMsg::HeldSlot(1));
-        place(&mut client, 5, BlockPos::new(11, FLOOR, 9), "stone");
+        place(&mut client, 5, BlockPos::new(11, FLOOR, 9), "dirt");
         client.send(ClientMsg::HeldSlot(2));
-        place(&mut client, 6, BlockPos::new(11, FLOOR, 9), "stone");
+        place(&mut client, 6, BlockPos::new(11, FLOOR, 9), "dirt");
         client.send(ClientMsg::HeldSlot(0));
-        place(&mut client, 7, BlockPos::new(11, FLOOR, 9), "stone");
-        place(&mut client, 8, BlockPos::new(11, FLOOR, 10), "stone");
+        place(&mut client, 7, BlockPos::new(11, FLOOR, 9), "dirt");
+        place(&mut client, 8, BlockPos::new(11, FLOOR, 10), "dirt");
         sim.tick();
         assert_eq!(held(&mut sim), None);
 
-        // And back: what is broken lies there for a moment, and then goes to the player.
+        // And back: what is broken lies there for a moment, and then goes to the player. By hand
+        // that takes a second each.
         for (seq, z) in [(9, 8), (10, 9)] {
-            let pos = BlockPos::new(11, FLOOR + 1, z);
-            client.send(ClientMsg::BreakBlock { seq, pos });
+            dig(
+                &mut sim,
+                &mut client,
+                seq,
+                BlockPos::new(11, FLOOR + 1, z),
+                20,
+            );
         }
-        sim.tick();
-        assert_eq!(sim.count_dropped(stone), 2);
+        assert_eq!(sim.count_dropped(dirt), 2);
         walk(&mut sim, &mut client, &mut 0, START, START + DVec3::X * 2.0);
         ticks(&mut sim, 40);
         assert_eq!(
-            (sim.count_dropped(stone), held(&mut sim)),
-            (0, Some(stack("stone", 2)))
+            (sim.count_dropped(dirt), held(&mut sim)),
+            (0, Some(stack("dirt", 2)))
         );
         assert_eq!(sim.count_dropped(coal), 0);
     }
@@ -955,19 +1050,19 @@ fn a_plant_is_not_used_up_on_itself_and_not_lost_under_a_block() {
         let mut client = TestClient::join(&mut sim, 1);
         settle(&mut sim, &mut client);
         let name = client.name.clone();
-        let fern = stack("fern", 1).item;
-        sim.give(&name, stack("fern", 5));
+        let dead_bush = stack("dead_bush", 1).item;
+        sim.give(&name, stack("dead_bush", 5));
         sim.give(&name, stack("stone", 1));
         let spot = BlockPos::new(11, FLOOR, 8);
         let above = spot.step(Direction::Up);
-        place(&mut client, 1, spot, "fern");
+        place(&mut client, 1, spot, "dead_bush");
         for seq in 2..8 {
-            place(&mut client, seq, above, "fern");
+            place(&mut client, seq, above, "dead_bush");
         }
         sim.tick();
         client.read();
         let own = sim.inventory(&name).unwrap();
-        assert_eq!(own.get(0), Some(stack("fern", 4)));
+        assert_eq!(own.get(0), Some(stack("dead_bush", 4)));
         assert_eq!(told(&client).answered, 7);
         client.send(ClientMsg::HeldSlot(1));
         place(&mut client, 8, above, "stone");
@@ -978,7 +1073,7 @@ fn a_plant_is_not_used_up_on_itself_and_not_lost_under_a_block() {
             content.blocks.state("stone").unwrap()
         );
         assert_eq!(sim.inventory(&name).unwrap().get(1), None);
-        assert_eq!(sim.count_dropped(fern), 1);
+        assert_eq!(sim.count_dropped(dead_bush), 1);
     }
 }
 
@@ -1118,10 +1213,12 @@ fn in_a_full_column_nothing_is_lost_that_a_player_has_and_blocks_still_drop() {
     act(&mut client, 501, InventoryAction::Close);
     sim.tick();
     assert_eq!(sim.inventory(&name).unwrap().cursor(), Some(coal));
-    let pos = BlockPos::new(8, FLOOR, 10);
-    client.send(ClientMsg::BreakBlock { seq: 502, pos });
-    sim.tick();
-    assert_eq!(sim.count_dropped(stack("stone", 1).item), 1);
+    // What comes off at once, so that nothing is picked up again meanwhile.
+    let pos = BlockPos::new(8, FLOOR + 1, 10);
+    let bush = content().blocks.state("dead_bush").unwrap();
+    sim.set_block(pos, bush);
+    dig(&mut sim, &mut client, 502, pos, 0);
+    assert_eq!(sim.count_dropped(stack("dead_bush", 1).item), 1);
     assert_eq!(sim.dropped().len(), MOST_IN_COLUMN);
 }
 

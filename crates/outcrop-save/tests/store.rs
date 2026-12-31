@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use glam::DVec3;
 use outcrop_content::Content;
-use outcrop_protocol::{PlayerData, PlayerItems, WorldMeta, WorldStore};
+use outcrop_protocol::{MAX_HEALTH, PlayerData, PlayerItems, PlayerVitals, WorldMeta, WorldStore};
 use outcrop_save::{FILE_NAME, FORMAT, MAX_COLUMN_BYTES, RedbStore};
 use outcrop_types::{
     BiomeId, BlockPos, BlockState, ColumnPos, Error, GameMode, ItemId, ItemStack, MAX_Y, MIN_Y,
@@ -370,7 +370,7 @@ fn newer_formats_are_refused_by_name() {
     // A value of a newer version, in a file of this one.
     tamper(dir.path(), COLUMNS, (1, -1), &[5, 0, 0]);
     tamper(dir.path(), META, "world", &[2]);
-    tamper(dir.path(), PLAYERS, "Player", &[3]);
+    tamper(dir.path(), PLAYERS, "Player", &[4]);
     let mut store = open(dir.path());
     assert!(too_new(store.load_player("Player")));
     assert!(too_new(store.load_column(pos)));
@@ -937,6 +937,83 @@ fn players_of_the_third_format_carry_nothing() {
     // And can carry something from then on.
     expected.items = carried();
     store.save_player("Player", &expected).unwrap();
+    assert_eq!(store.load_player("Player").unwrap(), Some(expected));
+}
+
+/// A world of the format before players had health, with one who carries something.
+#[test]
+fn players_of_the_fourth_format_are_unhurt() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(open(dir.path()));
+    // As version 2 wrote it, with empty pockets and the fourth slot held.
+    let mut value = vec![2];
+    value.extend([-3.25, 70.0, 12.0].into_iter().flat_map(f64::to_le_bytes));
+    value.extend([1.5, -0.25].into_iter().flat_map(f32::to_le_bytes));
+    value.push(0);
+    // Hotbar, main, armour and the pointer, each slot empty.
+    value.extend([0; 9 + 27 + 4 + 1]);
+    value.push(3);
+    tamper(dir.path(), PLAYERS, "Player", &value);
+    tamper(dir.path(), META, "format", &4_u32.to_le_bytes());
+
+    let mut expected = PlayerData::new(DVec3::new(-3.25, 70.0, 12.0), 1.5, -0.25);
+    expected.held = 3;
+    assert_eq!(expected.vitals.health, MAX_HEALTH);
+    let mut store = open(dir.path());
+    assert_eq!(store.load_player("Player").unwrap(), Some(expected));
+    // And keeps how they are from then on.
+    expected.vitals = PlayerVitals {
+        health: 7,
+        food: 3,
+        saturation: 0.5,
+        exhaustion: 3.25,
+        air: 120,
+        burning: 40,
+        fallen: 2.5,
+    };
+    store.save_player("Player", &expected).unwrap();
+    drop(store);
+    assert_eq!(
+        open(dir.path()).load_player("Player").unwrap(),
+        Some(expected)
+    );
+}
+
+#[test]
+fn players_of_the_fourth_format_keep_what_they_carried() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(open(dir.path()));
+    {
+        let db = Database::open(dir.path().join(FILE_NAME)).unwrap();
+        let transaction = db.begin_write().unwrap();
+        transaction.delete_table(ITEMS).unwrap();
+        let mut table = transaction.open_table(ITEMS).unwrap();
+        table.insert(0, "sand").unwrap();
+        table.insert(1, "iron_axe").unwrap();
+        drop(table);
+        transaction.commit().unwrap();
+    }
+    // As version 2 wrote it: each slot is empty, or has a number, a count and damage.
+    let mut value = vec![2];
+    value.extend([-3.25, 70.0, 12.0].into_iter().flat_map(f64::to_le_bytes));
+    value.extend([1.5, -0.25].into_iter().flat_map(f32::to_le_bytes));
+    value.push(0);
+    value.extend([1, 0, 12, 0]);
+    value.extend([0; 8]);
+    value.extend([0; 5]);
+    value.extend([1, 1, 1, 77]);
+    value.extend([0; 21]);
+    // Armour, the pointer and the held slot.
+    value.extend([0; 4 + 1]);
+    value.push(5);
+    tamper(dir.path(), PLAYERS, "Player", &value);
+    tamper(dir.path(), META, "format", &4_u32.to_le_bytes());
+
+    let mut expected = PlayerData::new(DVec3::new(-3.25, 70.0, 12.0), 1.5, -0.25);
+    expected.items.hotbar[0] = Some(stack("sand", 12, 0));
+    expected.items.main[5] = Some(stack("iron_axe", 1, 77));
+    expected.held = 5;
+    let mut store = open(dir.path());
     assert_eq!(store.load_player("Player").unwrap(), Some(expected));
 }
 

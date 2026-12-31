@@ -8,6 +8,7 @@ use outcrop_world::{Column, LightSection};
 use serde::{Deserialize, Serialize};
 
 use crate::inventory::{ContainerId, DroppedItems, InventoryAction, InventorySlots, SlotRule};
+use crate::vitals::Vitals;
 
 /// Raised by any change that an older peer would misread.
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -71,6 +72,23 @@ pub enum ClientMsg {
     /// The player holds what is in this slot of the hotbar from now on. That is theirs to say, so
     /// there is no answer. What they place after this comes out of it.
     HeldSlot(u8),
+    /// The player starts to dig at this block, or stops. Outside creative mode, a
+    /// [`BreakBlock`](Self::BreakBlock) there is taken only once enough ticks have passed since,
+    /// with the same slot, item and block, and refused before. Digging another block, or with
+    /// something else in the hand, begins again. There is no answer.
+    Dig(Option<BlockPos>),
+    /// The player has eaten one of what they hold, which takes a while that the client counts.
+    /// The client already shows one less. Answered with [`ServerMsg::InventorySlots`].
+    Eat {
+        /// Counted together with the numbers of edits, as both use up items.
+        seq: u32,
+    },
+    /// A dead player wants to begin again. Answered with [`ServerMsg::Teleported`] and
+    /// [`ServerMsg::Vitals`].
+    Respawn,
+    /// The world around the player can be seen, after they joined or began again. Until then
+    /// nothing hurts them, unless it takes very long.
+    Ready,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -142,6 +160,29 @@ pub enum ServerMsg {
     /// Items on the ground that came into sight, moved, changed or went away. Shared, so that the
     /// server can use the lists again once the client is done with them.
     DroppedItems(Arc<DroppedItems>),
+    /// All blocks that others are digging at where the client can see them, each time that
+    /// changes. Takes the place of the last message of this kind.
+    Cracks(Vec<Crack>),
+    /// How the player is. Sent when it changes, and at the start.
+    Vitals(Vitals),
+    /// The server has put the player somewhere else: not a disagreement about a move, so
+    /// nothing is replayed. What the client did before this is old news.
+    Teleported {
+        /// Centre of the feet.
+        position: DVec3,
+        yaw: f32,
+        pitch: f32,
+    },
+    /// Something has struck the player and throws them this way, in blocks per second.
+    Knockback(Vec3),
+}
+
+/// How far somebody has come at digging a block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Crack {
+    pub pos: BlockPos,
+    /// 0 when they begin, up to 9 when it is about to give way.
+    pub stage: u8,
 }
 
 /// A block on its way down.

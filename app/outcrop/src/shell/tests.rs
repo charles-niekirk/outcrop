@@ -17,6 +17,7 @@ use super::*;
 use crate::assets;
 
 mod inventory;
+mod survival;
 
 /// Small, so that a world is soon there. The smallest picture that the menus have to fit.
 const SIZE: (u32, u32) = (400, 240);

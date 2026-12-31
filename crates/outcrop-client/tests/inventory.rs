@@ -75,12 +75,15 @@ struct Player {
     /// The next thing they do with items reaches the server as something that it refuses, so that
     /// what they see is wrong for sure.
     garbles: bool,
+    /// How long their next frame has been, if not a tick.
+    slow: Option<f64>,
 }
 
 impl Player {
     fn step(&mut self, actions: &ActionState) {
         self.client.steer(actions, TICK_SECONDS);
-        self.client.interact(actions, TICK_SECONDS).unwrap();
+        let frame = self.slow.take().unwrap_or(TICK_SECONDS);
+        self.client.interact(actions, frame).unwrap();
         self.client.send_move().unwrap();
         self.client.advance_time(TICK_SECONDS);
         let mut wire = self.wire.lock().unwrap();
@@ -96,6 +99,10 @@ impl Player {
                 }
                 ClientMsg::PlaceBlock { against, .. } if self.garbles => {
                     against.y += 100;
+                    self.garbles = false;
+                }
+                ClientMsg::BreakBlock { pos, .. } if self.garbles => {
+                    pos.y += 100;
                     self.garbles = false;
                 }
                 _ => {}
@@ -143,6 +150,7 @@ impl Game {
                 wire,
                 screen: Screen::default(),
                 garbles: false,
+                slow: None,
             }
         });
         let mut game = Self { sim, players };
@@ -178,6 +186,19 @@ impl Game {
         self.players.iter_mut().for_each(Player::receive);
     }
 
+    /// The server is held up for `ticks` while the clients go on, and then catches up.
+    fn held_up(&mut self, actions: &mut ActionState, ticks: u32) {
+        for _ in 0..ticks {
+            self.players[0].step(actions);
+            self.players[1].step(&ActionState::default());
+            self.players.iter_mut().for_each(Player::receive);
+            actions.end_frame();
+        }
+        self.sim.catch_up(u64::from(ticks - 1));
+        (0..ticks).for_each(|_| self.sim.tick());
+        self.players.iter_mut().for_each(Player::receive);
+    }
+
     /// Until all has been answered and heard of.
     fn rest(&mut self, delay: u32) {
         (0..4 + 2 * delay).for_each(|_| self.step());
@@ -193,6 +214,47 @@ impl Game {
         } else {
             [&idle, &actions]
         });
+    }
+
+    /// Holds the button for so many steps, and lets go.
+    fn hold_break(&mut self, who: usize, steps: u32) {
+        let mut actions = ActionState::default();
+        actions.press(Action::Break);
+        let idle = ActionState::default();
+        for _ in 0..steps {
+            self.step_with(if who == 0 {
+                [&actions, &idle]
+            } else {
+                [&idle, &actions]
+            });
+            actions.end_frame();
+        }
+        self.step();
+    }
+
+    /// Holds the button until they have dug the block at `pos`.
+    fn mine(&mut self, who: usize, pos: BlockPos) {
+        let mut was_digging = false;
+        let mut actions = ActionState::default();
+        actions.press(Action::Break);
+        let idle = ActionState::default();
+        for _ in 0..30 * TICKS_PER_SECOND {
+            self.step_with(if who == 0 {
+                [&actions, &idle]
+            } else {
+                [&idle, &actions]
+            });
+            actions.end_frame();
+            let client = &self.players[who].client;
+            let is_digging = client.digging().is_some();
+            // A refusal may be back before the step is over, and the block with it.
+            if client.world.block(pos).unwrap().is_air() || (was_digging && !is_digging) {
+                self.step();
+                return;
+            }
+            was_digging = is_digging;
+        }
+        panic!("still there");
     }
 
     fn act(&mut self, who: usize, action: InventoryAction) -> bool {
@@ -260,7 +322,7 @@ impl Game {
 }
 
 /// One of them gives way to the others.
-const KINDS: [&str; 5] = ["stone", "planks", "coal", "iron_axe", "fern"];
+const KINDS: [&str; 5] = ["stone", "planks", "coal", "iron_axe", "dead_bush"];
 
 fn stack(name: &str, count: u8) -> ItemStack {
     ItemStack::new(content().items.id(name).unwrap(), count).unwrap()
@@ -339,7 +401,7 @@ fn a_block_that_the_server_refuses_is_back_in_the_hand() {
         assert_eq!(game.players[0].client.refused_edits(), 1);
         // And broken again it lies there until somebody comes, which both can see.
         look_on(&mut game.players[0].client, above);
-        game.click(0, Action::Break);
+        game.mine(0, above);
         game.rest(delay);
         assert!(
             game.players
@@ -378,6 +440,128 @@ fn a_button_held_down_on_a_plant_uses_up_one() {
         game.rest(delay);
         game.check();
         assert_eq!(game.players[0].client.refused_edits(), 0);
+    });
+}
+
+#[test]
+fn digging_is_seen_at_once_and_a_refused_one_is_taken_back() {
+    each(GameMode::Survival, |mut game, delay| {
+        let above = SPOT.step(Direction::Up);
+        let planks = content().blocks.state("planks").unwrap();
+        let axe = stack("iron_axe", 1);
+        assert_eq!(game.give(0, axe), None);
+        game.sim.set_block(above, planks);
+        game.rest(delay);
+        look_on(&mut game.players[0].client, above);
+        let worn = |game: &Game| {
+            let items = game.players[0].client.items();
+            items.held().map(|held| held.damage)
+        };
+
+        game.mine(0, above);
+        assert_eq!(worn(&game), Some(1));
+        game.rest(delay);
+        game.check();
+        let client = &game.players[0].client;
+        assert_eq!(client.refused_edits(), 0);
+        assert!(client.world.block(above).unwrap().is_air());
+
+        // What never arrives as it was sent is there again, and has worn nothing.
+        game.sim.set_block(above, planks);
+        game.rest(delay);
+        game.players[0].garbles = true;
+        game.mine(0, above);
+        game.rest(delay);
+        game.check();
+        assert_eq!(worn(&game), Some(1));
+        let client = &game.players[0].client;
+        assert_eq!(client.refused_edits(), 1);
+        assert_eq!(client.world.block(above), Some(planks));
+        // And the other one has seen it all, but never the cracks of their own.
+        assert_eq!(game.players[1].client.world.block(above), Some(planks));
+    });
+}
+
+#[test]
+fn others_see_the_cracks_of_who_digs() {
+    each(GameMode::Survival, |mut game, delay| {
+        let above = SPOT.step(Direction::Up);
+        let planks = content().blocks.state("planks").unwrap();
+        game.sim.set_block(above, planks);
+        game.rest(delay);
+        look_on(&mut game.players[0].client, above);
+        let mut actions = ActionState::default();
+        actions.press(Action::Break);
+        for _ in 0..25 {
+            game.step_with([&actions, &ActionState::default()]);
+            actions.end_frame();
+        }
+        for player in &game.players {
+            let cracks: Vec<_> = player.client.cracks().collect();
+            let [crack] = &cracks[..] else {
+                panic!("{cracks:?}");
+            };
+            assert_eq!((crack.pos, crack.state), (above, planks));
+            assert!((1..9).contains(&crack.stage), "{}", crack.stage);
+        }
+        game.rest(delay);
+        game.rest(delay);
+        for player in &game.players {
+            assert_eq!(player.client.cracks().count(), 0);
+        }
+    });
+}
+
+#[test]
+fn a_server_that_is_held_up_takes_nothing_back_from_who_dug_meanwhile() {
+    each(GameMode::Survival, |mut game, delay| {
+        let above = SPOT.step(Direction::Up);
+        let dirt = content().blocks.state("dirt").unwrap();
+        // From 150 to 250 ms, before, during and at the end of a dig of a second.
+        for held_up in 3..=5 {
+            for start in [0, 10, 17, 20] {
+                game.sim.set_block(above, dirt);
+                game.rest(delay);
+                look_on(&mut game.players[0].client, above);
+                let mut actions = ActionState::default();
+                actions.press(Action::Break);
+                for step in 0..24 {
+                    if step == start {
+                        game.held_up(&mut actions, held_up);
+                    }
+                    if game.players[0].client.world.block(above) == Some(dirt) {
+                        game.step_with([&actions, &ActionState::default()]);
+                        actions.end_frame();
+                    }
+                }
+                game.step();
+                game.rest(delay);
+                let client = &game.players[0].client;
+                assert_eq!(client.refused_edits(), 0, "{held_up} from {start}");
+                assert!(
+                    client.world.block(above).unwrap().is_air(),
+                    "{held_up} {start}"
+                );
+            }
+        }
+    });
+}
+
+#[test]
+fn a_slow_frame_in_which_a_dig_begins_does_not_count_for_it() {
+    each(GameMode::Survival, |mut game, delay| {
+        let above = SPOT.step(Direction::Up);
+        game.sim
+            .set_block(above, content().blocks.state("dirt").unwrap());
+        game.rest(delay);
+        look_on(&mut game.players[0].client, above);
+        game.players[0].slow = Some(0.5);
+        game.mine(0, above);
+        game.rest(delay);
+        game.check();
+        let client = &game.players[0].client;
+        assert_eq!(client.refused_edits(), 0);
+        assert!(client.world.block(above).unwrap().is_air());
     });
 }
 
@@ -529,7 +713,9 @@ enum Event {
     Act(usize, InventoryAction),
     Hold(usize, u8),
     /// At one of four places.
-    Click(usize, Action, i32),
+    Click(usize, i32),
+    /// The button held at one of them for so many steps.
+    Mine(usize, i32, u32),
     /// The next thing they do with items goes wrong.
     Garble(usize),
     /// Out of nowhere, so that both are surprised.
@@ -571,16 +757,22 @@ fn event() -> impl Strategy<Value = Event> {
     let who = 0_usize..2;
     let thrown = (slot(), 1_u8..9);
     let thrown = thrown.prop_map(|(from, count)| InventoryAction::Drop { from, count });
-    let button = prop_oneof![Just(Action::Place), Just(Action::Break)];
     prop_oneof![
         12 => (who.clone(), action()).prop_map(|(who, action)| Event::Act(who, action)),
         1 => (who.clone(), thrown).prop_map(|(who, action)| Event::Act(who, action)),
         2 => (who.clone(), 0_u8..9).prop_map(|(who, slot)| Event::Hold(who, slot)),
-        4 => (who.clone(), button, 0..4).prop_map(|(who, button, at)| Event::Click(who, button, at)),
+        2 => (who.clone(), 0..4).prop_map(|(who, at)| Event::Click(who, at)),
+        // Never long enough for stone by hand, which gives nothing.
+        2 => (who.clone(), 0..4, 1_u32..90).prop_map(|(who, at, steps)| Event::Mine(who, at, steps)),
         3 => who.clone().prop_map(Event::Garble),
         1 => (who, some()).prop_map(|(who, stack)| Event::Give(who, stack)),
         8 => Just(Event::Step),
     ]
+}
+
+fn place_of(at: i32) -> BlockPos {
+    let pos = SPOT.step(Direction::East);
+    BlockPos::new(pos.x - at % 2, pos.y, pos.z + at / 2)
 }
 
 proptest! {
@@ -612,11 +804,13 @@ proptest! {
                     Event::Hold(who, slot) => {
                         assert!(game.players[*who].client.hold(*slot).unwrap());
                     }
-                    Event::Click(who, button, at) => {
-                        let pos = SPOT.step(Direction::East);
-                        let pos = BlockPos::new(pos.x - at % 2, pos.y, pos.z + at / 2);
-                        look_on(&mut game.players[*who].client, pos);
-                        game.click(*who, *button);
+                    Event::Click(who, at) => {
+                        look_on(&mut game.players[*who].client, place_of(*at));
+                        game.click(*who, Action::Place);
+                    }
+                    Event::Mine(who, at, steps) => {
+                        look_on(&mut game.players[*who].client, place_of(*at));
+                        game.hold_break(*who, *steps);
                     }
                     Event::Garble(who) => game.players[*who].garbles = true,
                     Event::Give(who, stack) => {

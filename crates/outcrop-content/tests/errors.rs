@@ -192,6 +192,65 @@ fn bad_values() {
 }
 
 #[test]
+fn food_and_what_hurts_are_checked() {
+    let message = refuse_block(r#"{ "thorn": (hurts: (damage: 0)) }"#);
+    assert_mentions(&message, &["block `thorn`", "damage"]);
+    let items = ("items/a.ron", r#"{ "bun": (texture: "item/bun") }"#);
+    let hunger = |point: &str, sprint: &str, eat: &str| {
+        format!(
+            "Hunger(sprint: {sprint}, swim: 0.0, jump: 0.0, sprint_jump: 0.0, mining: 0.0, \
+             healing: 0.0, point: {point}, heals_from: 18, heal_ticks: 1, starve_ticks: 1, \
+             eat_ticks: {eat})"
+        )
+    };
+    let twice = format!(
+        r#"{{ "a": {}, "b": {} }}"#,
+        hunger("4.0", "0.0", "1"),
+        hunger("4.0", "0.0", "1")
+    );
+    let cases = [
+        (
+            r#"{ "bun": Food(points: 0, saturation: 1.0) }"#.into(),
+            "points",
+        ),
+        (
+            r#"{ "bun": Food(points: 21, saturation: 1.0) }"#.into(),
+            "points",
+        ),
+        (
+            r#"{ "bun": Food(points: 1, saturation: -1.0) }"#.into(),
+            "saturation",
+        ),
+        (
+            r#"{ "bun": Food(points: 1, saturation: NaN) }"#.into(),
+            "saturation",
+        ),
+        (
+            r#"{ "pie": Food(points: 1, saturation: 1.0) }"#.into(),
+            "no such item",
+        ),
+        (
+            format!(r#"{{ "a": {} }}"#, hunger("0.0", "0.0", "1")),
+            "point",
+        ),
+        (
+            format!(r#"{{ "a": {} }}"#, hunger("4.0", "-1.0", "1")),
+            "work",
+        ),
+        (
+            format!(r#"{{ "a": {} }}"#, hunger("4.0", "0.0", "0")),
+            "eat_ticks",
+        ),
+        (twice, "rules already"),
+    ];
+    for (entry, part) in cases {
+        let entry: String = entry;
+        let message = refuse(&[items, ("food/a.ron", &entry)], "food/a.ron");
+        assert_mentions(&message, &[part]);
+    }
+}
+
+#[test]
 fn bad_names() {
     for name in ["", "Stone", "a b", "log[axis=x]", &"a".repeat(65)] {
         let message = refuse_block(&format!(r#"{{ {name:?}: () }}"#));
@@ -812,4 +871,84 @@ fn bad_biomes() {
     ];
     let message = refuse(&twice, "biomes/b.ron");
     assert_mentions(&message, &["biome `moor`", "already defined", "a.ron"]);
+}
+
+/// A block, a tool that can be one and an item that stacks, with `file` on top.
+#[track_caller]
+fn refuse_with(file: &str, text: &str) -> String {
+    let blocks = r#"{ "stone": (), "log": (properties: [Axis]) }"#;
+    let items = r#"{
+        "pick": (texture: "item/pick", max_stack: 1),
+        "pebble": (texture: "item/pebble"),
+    }"#;
+    refuse(
+        &[
+            ("blocks/a.ron", blocks),
+            ("items/a.ron", items),
+            (file, text),
+        ],
+        file,
+    )
+}
+
+#[test]
+fn bad_tools() {
+    let tool = |name: &str, fields: &str| {
+        refuse_with("tools/a.ron", &format!(r#"{{ "{name}": ({fields}) }}"#))
+    };
+    let good = "kind: Pickaxe, tier: 1, speed: 2.0, uses: 10";
+    assert_mentions(&tool("spoon", good), &["tool `spoon`", "no item"]);
+    // Wear is that of a whole stack.
+    assert_mentions(&tool("pebble", good), &["tool `pebble`", "max_stack"]);
+    for (field, bad) in [
+        ("tier: 1", "tier: 0"),
+        ("speed: 2.0", "speed: 0.5"),
+        ("speed: 2.0", "speed: NaN"),
+        ("speed: 2.0", "speed: inf"),
+        ("uses: 10", "uses: 0"),
+        ("kind: Pickaxe", "kind: Spoon"),
+        ("uses: 10", "uses: 10, edge: 3"),
+    ] {
+        assert_mentions(&tool("pick", &good.replace(field, bad)), &["tool `pick`"]);
+    }
+}
+
+#[test]
+fn bad_loot_tables() {
+    let table = |name: &str, entries: &str| {
+        refuse_with("loot/a.ron", &format!(r#"{{ "{name}": [{entries}] }}"#))
+    };
+    let pebble = r#"(item: "pebble")"#;
+    assert_mentions(&table("gravel", pebble), &["`gravel`", "no block"]);
+    // A table is for the whole block, so it cannot name one of its states.
+    assert_mentions(&table("log[axis=x]", pebble), &["log[axis=x]", "a name is"]);
+    let many = [pebble; 17].join(", ");
+    assert_mentions(&table("stone", &many), &["at most 16"]);
+    for (entry, part) in [
+        (r#"(item: "nothing")"#, "unknown item"),
+        (r#"(item: "pebble", chance: 0.0)"#, "chance"),
+        (r#"(item: "pebble", chance: 1.5)"#, "chance"),
+        (r#"(item: "pebble", chance: NaN)"#, "chance"),
+        (r#"(item: "pebble", count: (min: 0, max: 1))"#, "count"),
+        (r#"(item: "pebble", count: (min: 3, max: 2))"#, "count"),
+        (r#"(item: "pebble", count: (min: 1, max: 65))"#, "holds 64"),
+        (r#"(item: "pick", count: (min: 1, max: 2))"#, "holds 1"),
+        (r#"(item: "pebble", with: (tool: Spoon))"#, "Spoon"),
+        (r#"(item: "pebble", luck: 1)"#, "luck"),
+    ] {
+        assert_mentions(&table("stone", entry), &["`stone`", part]);
+    }
+}
+
+#[test]
+fn bad_digging() {
+    for (dig, part) in [
+        ("(tier: 1)", "a tier needs a tool"),
+        ("(tool: Spoon)", "Spoon"),
+        ("(tool: Pickaxe, tier: -1)", "stone"),
+        ("(speed: 2.0)", "speed"),
+    ] {
+        let message = refuse_block(&format!(r#"{{ "stone": (dig: {dig}) }}"#));
+        assert_mentions(&message, &["block `stone`", part]);
+    }
 }

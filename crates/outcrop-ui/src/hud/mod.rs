@@ -2,6 +2,9 @@
 //! focus or hears what the player does.
 
 mod hotbar;
+mod vitals;
+
+use outcrop_protocol::Vitals;
 
 pub use hotbar::{HOTBAR, HeldName};
 
@@ -15,6 +18,10 @@ pub struct Hud {
     pub hotbar: [Slot; HOTBAR],
     /// What to call what the player holds.
     pub held_name: HeldName,
+    /// How the player is, if that is something to show.
+    pub vitals: Option<Vitals>,
+    /// How far they are with what they eat, from 0 to 1.
+    pub eating: Option<f32>,
     memory: Memory,
 }
 
@@ -25,6 +32,9 @@ impl Hud {
         // The first widget of a screen begins with the focus, and a slot with that glows.
         self.memory.focus = None;
         ui.begin(&mut self.memory, false);
+        if let Some(shown) = self.vitals {
+            vitals::draw(ui, shown, self.eating);
+        }
         hotbar::draw(ui, &self.hotbar);
         self.held_name.draw(ui);
         ui.end(&mut self.memory);

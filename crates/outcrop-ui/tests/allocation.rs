@@ -7,6 +7,7 @@ use std::cell::Cell;
 
 use common::{DOWN, Full, ICON, RIGHT, UP, packs, run, ui};
 use outcrop_content::Content;
+use outcrop_protocol::Vitals;
 use outcrop_types::{ItemId, ItemStack};
 use outcrop_ui::{
     Hud, PointerButton, ScreenCtx, ScreenStack, Slot, Ui, UiEvent,
@@ -94,6 +95,14 @@ fn a_warm_screen_allocates_nothing() {
 fn the_view_of_the_world_shows_nine_slots_and_allocates_nothing() {
     let mut ui = ui((1280, 720));
     let (mut stack, mut hud) = (ScreenStack::new(), Hud::default());
+    // With every bar, and a meal under way.
+    hud.vitals = Some(Vitals {
+        health: 7,
+        food: 13,
+        air: 9,
+        burning: true,
+    });
+    hud.eating = Some(0.5);
     let mut frame = |held: usize| {
         for (i, slot) in hud.hotbar.iter_mut().enumerate() {
             *slot = Slot {

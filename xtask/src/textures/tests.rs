@@ -58,7 +58,13 @@ fn painted_textures_are_exactly_those_the_content_names() {
         .collect();
     let painters: BTreeSet<&str> = items::PAINTERS.iter().map(|(name, _)| *name).collect();
     assert_eq!(painters, items);
-    let all = named.iter().copied().chain(items).chain(interface);
+    let cracks = cracks::PAINTERS.iter().map(|(name, _)| *name);
+    let all = named
+        .iter()
+        .copied()
+        .chain(items)
+        .chain(interface)
+        .chain(cracks);
     let wanted: BTreeSet<PathBuf> = all.map(|name| file(&folder, name)).collect();
     assert_eq!(on_disk, wanted);
 }
@@ -230,8 +236,11 @@ fn noise_has_no_seam_across_the_edges() {
 #[test]
 fn check_names_changed_missing_and_stray_files() {
     let folder = tempfile::tempdir().unwrap();
-    let count =
-        PAINTERS.len() + ANIMATED.len() + items::PAINTERS.len() + outcrop_ui::art::FILES.len();
+    let count = PAINTERS.len()
+        + ANIMATED.len()
+        + items::PAINTERS.len()
+        + cracks::PAINTERS.len()
+        + outcrop_ui::art::FILES.len();
     assert_eq!(write(folder.path()).unwrap(), count);
     assert_eq!(write(folder.path()).unwrap(), 0, "nothing left to write");
     check(folder.path()).unwrap();

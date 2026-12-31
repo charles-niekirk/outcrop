@@ -21,6 +21,7 @@ use outcrop_render::{Camera, Fog, FrameInput, Gpu, Renderer, UiPass, wgpu};
 use outcrop_save::{Problem, WorldEntry};
 use outcrop_sim::TransportKind;
 use outcrop_types::{BlockPos, DAY_TICKS, GameMode, WorldTime};
+use outcrop_ui::screens::death::Death;
 use outcrop_ui::screens::menu::{
     KeyRow, Limits, Message, Pause, Request, RowProblem, Title, Values, Wait, WaitFor, Waiting,
     WorldRow, Worlds,
@@ -135,6 +136,8 @@ pub struct Shell {
     /// `None` keeps nothing.
     worker: Option<Worker>,
     state: State,
+    /// Whether the player has been shown that they died.
+    died: bool,
     busy: Option<Busy>,
     /// Seconds since [`Self::state`] or [`Self::busy`] last changed.
     since: f64,
@@ -221,6 +224,7 @@ impl Shell {
             running: None,
             worker,
             state: State::Menu,
+            died: false,
             busy: None,
             since: 0.0,
             listed: Vec::new(),
@@ -461,6 +465,7 @@ impl Shell {
             self.load(near, dt);
         }
         self.show_held();
+        self.watch_health();
         if self.state == State::Playing
             && self.screens.is_empty()
             && in_world(&mut self.input, &mut self.wants_mouse, self.captured)
@@ -515,7 +520,9 @@ impl Shell {
             return;
         }
         let icons = game.icons(self.ui.draw_list().scale());
-        let own = game.client().items().own();
+        let carried = game.client().items();
+        let creative = carried.is_creative();
+        let own = carried.own();
         let slots = self.hud.hotbar.iter_mut().zip(&own.items().hotbar);
         for ((slot, stack), i) in slots.zip(0..) {
             *slot = Slot {
@@ -527,7 +534,36 @@ impl Shell {
         let item = own.held().map(|held| held.item);
         let name = item.map_or("", |item| self.ctx.items.catalog.name(item));
         (self.hud.held_name).update(own.held_slot(), item, name, self.ctx.elapsed);
+        let client = game.client();
+        self.hud.vitals = client.vitals().filter(|_| !creative);
+        self.hud.eating = client.eating();
         self.hud.draw(&mut self.ui);
+    }
+
+    /// Puts the death screen up when the player dies, and waits for the world about them when
+    /// they begin again.
+    fn watch_health(&mut self) {
+        let Some(Running { game, title: false }) = &self.running else {
+            self.died = false;
+            return;
+        };
+        let dead = game.client().is_dead();
+        if self.state != State::Playing || dead == self.died {
+            return;
+        }
+        self.died = dead;
+        self.screens.clear(&mut self.ui);
+        self.input.release_all();
+        self.wants_mouse = false;
+        if dead {
+            self.screens.push(Death);
+            self.point();
+        } else {
+            self.state = State::Loading { near: None };
+            self.since = 0.0;
+            self.describe_wait();
+            self.screens.push(Wait);
+        }
     }
 
     fn draw(&mut self, target: &wgpu::TextureView, dt: f64, scale: f32) {
@@ -796,6 +832,15 @@ impl Shell {
                 self.keys_changed();
             }
             Request::SaveSettings => self.save_settings(),
+            Request::Respawn => {
+                // Until the world around the start is there to be seen.
+                self.cover(true);
+                if let Some(running) = &mut self.running
+                    && let Err(error) = running.game.client_mut().respawn()
+                {
+                    self.lost(&error.into());
+                }
+            }
         }
     }
 
@@ -882,6 +927,7 @@ impl Shell {
         let played = setup.and_then(|setup| self.play(*setup));
         match played {
             Ok(()) => {
+                self.cover(true);
                 self.state = State::Loading { near: None };
                 self.since = 0.0;
                 self.describe_wait();
@@ -939,11 +985,19 @@ impl Shell {
         let drawn = drawn && near.is_some_and(|seconds| seconds > 0.0);
         if drawn || (client.has_joined() && self.since > LOADING) {
             self.state = State::Playing;
+            self.cover(false);
             self.screens.clear(&mut self.ui);
             self.input.release_all();
             self.wants_mouse = true;
         } else {
             self.state = State::Loading { near };
+        }
+    }
+
+    /// Whether the world of the game is hidden, as behind the loading screen.
+    fn cover(&mut self, covered: bool) {
+        if let Some(running) = &mut self.running {
+            running.game.client_mut().cover(covered);
         }
     }
 

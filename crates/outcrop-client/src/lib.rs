@@ -15,10 +15,12 @@ mod input;
 mod inventory;
 mod items;
 mod meshing;
+mod mining;
 mod player;
 mod settings;
 mod sound;
 mod view;
+mod vitals;
 mod world;
 
 pub use client::Client;

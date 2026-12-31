@@ -7,16 +7,18 @@ use bevy_ecs::prelude::*;
 use crossbeam_channel::{Receiver, RecvError};
 use glam::DVec3;
 use outcrop_jobs::JobPool;
-use outcrop_protocol::{ClientTransport, ColumnGenerator, WorldMeta};
+use outcrop_protocol::{ClientTransport, ColumnGenerator, PlayerVitals, WorldMeta};
 use outcrop_types::{BlockPos, BlockState, Error, ItemId, ItemStack, Result, SEA_LEVEL, WorldTime};
 
 use crate::chunks::{Chunks, generate_kind};
 use crate::clock::{TickStats, TickTimes};
 use crate::inventory::{Carrier, Container, ContainerKey, Containers, Inventory, Viewing};
 use crate::light::Lighting;
+use crate::mining::Elapsed;
 use crate::persistence::{Due, Storage, Unsaved, WorldInfo};
 use crate::server::ServerConfig;
 use crate::session::{Client, LastPlayer, Player, Pose};
+use crate::survival::{self, DamageSource, Harm, Living};
 use crate::transport::{ServerEnd, TransportKind, pair};
 use crate::{player_move, schedule};
 
@@ -93,14 +95,20 @@ impl Sim {
         };
 
         let mut world = World::new();
+        // The same world taken up at the same time drops the same.
+        let luck = meta.seed ^ meta.time.0;
         world.insert_resource(WorldInfo(meta));
         world.insert_resource(LastPlayer::default());
         world.insert_resource(player_move::Blocks(Arc::clone(&content)));
         world.insert_resource(player_move::Lost::default());
+        world.insert_resource(Elapsed::default());
         world.insert_resource(Containers::default());
+        world.insert_resource(Harm::default());
         world.insert_resource(storage);
         let unsaved = Unsaved::new(found.columns);
-        world.insert_resource(Chunks::new(Arc::clone(&jobs), generator, unsaved));
+        let mut chunks = Chunks::new(Arc::clone(&jobs), generator, unsaved);
+        chunks.updates.items.seed(luck);
+        world.insert_resource(chunks);
         world.insert_resource(Lighting::new(jobs, content));
         Ok(Some(Self {
             world,
@@ -132,6 +140,13 @@ impl Sim {
     /// for that, but the players did not, and the next tick believes what they did meanwhile.
     pub fn lose_ticks(&mut self, ticks: u64) {
         self.world.resource_mut::<player_move::Lost>().0 += ticks;
+    }
+
+    /// Says that `ticks` more follow the next one without a wait, as their time is over already.
+    /// Players said things in all that time, which the next tick reads, so it counts that time
+    /// for what they dig.
+    pub fn catch_up(&mut self, ticks: u64) {
+        self.world.resource_mut::<Elapsed>().ahead = ticks;
     }
 
     /// Changes a block as if someone had done it at the end of the last tick, whether or not a
@@ -179,6 +194,30 @@ impl Sim {
             Some((_, mut carrier)) => carrier.inventory.add(stack, &content.items),
             None => Some(stack),
         }
+    }
+
+    /// The body of the player of this name as it would be saved, `None` if there is no such
+    /// player.
+    pub fn vitals(&mut self, name: &str) -> Option<PlayerVitals> {
+        let mut players = self.world.query::<(&Player, &Pose, Living)>();
+        let mut players = players.iter(&self.world);
+        let found = players.find(|(player, ..)| player.name == name);
+        found.map(|(_, pose, body)| survival::saved(body, pose))
+    }
+
+    /// Hurts the player of this name, at the next tick, as anything in the world would. Returns
+    /// false if there is no such player. For those who drive a `Sim` by hand.
+    pub fn damage(&mut self, name: &str, amount: u8, source: DamageSource) -> bool {
+        let mut players = self.world.query::<(Entity, &Player)>();
+        let mut players = players.iter(&self.world);
+        let found = players.find(|(_, player)| player.name == name);
+        let Some((entity, _)) = found else {
+            return false;
+        };
+        self.world
+            .resource_mut::<Harm>()
+            .damage(entity, amount, source);
+        true
     }
 
     /// How many items of this kind lie on the ground of the loaded world.
@@ -252,11 +291,15 @@ impl Sim {
         for mut client in clients.iter_mut(&mut self.world) {
             client.dismiss(STOPPED);
         }
-        let mut players = self.world.query::<(&Player, &Pose, &Carrier)>();
+        let mut players = self.world.query::<(&Player, &Pose, &Carrier, Living)>();
         let mut storage = self.world.remove_resource::<Storage>().unwrap_or_default();
         if let Some(mut chunks) = self.world.remove_resource::<Chunks>() {
             let meta = &self.world.resource::<WorldInfo>().0;
-            let players = players.iter(&self.world);
+            let players = players
+                .iter(&self.world)
+                .map(|(player, pose, carrier, body)| {
+                    (player, pose, carrier, survival::saved(body, pose))
+                });
             storage.save_all(Due::Everything, meta, players, &mut chunks);
         }
         // `chunks` and this cancel what is still being made, before waiting for the disk.

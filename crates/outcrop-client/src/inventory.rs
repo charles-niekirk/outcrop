@@ -13,6 +13,7 @@ use outcrop_protocol::{
     ContainerId, HOTBAR_SLOTS, InventoryAction, InventorySlots, Slot, SlotRule,
 };
 use outcrop_sim::inventory::{Container, Inventory, Reach, Slots, transact};
+use outcrop_sim::wear_tool;
 use outcrop_types::{ItemId, ItemStack, Result};
 
 use crate::{Action, ActionState, Client};
@@ -60,6 +61,7 @@ impl Stock {
                 done.is_ok()
             }
             Doing::Place { slot, item } => self.own.use_one(*slot, *item),
+            Doing::Wear { slot, item } => wear_tool(&mut self.own, *slot, *item, &content.tools),
         }
     }
 }
@@ -70,6 +72,11 @@ enum Doing {
     Action(InventoryAction),
     /// A block out of this slot was placed.
     Place {
+        slot: u8,
+        item: ItemId,
+    },
+    /// The tool in this slot has dug a block.
+    Wear {
         slot: u8,
         item: ItemId,
     },
@@ -235,6 +242,14 @@ impl Carried {
             let slot = self.shown.own.held_slot();
             let item = held.item;
             self.predict(seq, Doing::Place { slot, item }, content);
+        }
+    }
+
+    /// The same for the wear of the tool in the hand, if there is one.
+    pub(crate) fn wear(&mut self, seq: u32, content: &Content) {
+        if let Some(held) = self.held().filter(|_| !self.creative) {
+            let (slot, item) = (self.shown.own.held_slot(), held.item);
+            self.predict(seq, Doing::Wear { slot, item }, content);
         }
     }
 

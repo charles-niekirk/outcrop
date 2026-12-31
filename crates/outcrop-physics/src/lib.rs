@@ -21,10 +21,12 @@ pub use body::{Body, BodyState, MoveIntent};
 pub use check::is_possible_move;
 pub use collide::{Aabb, EPSILON, Moved, collides, is_supported, move_box};
 pub use edit::{
-    REACH, distance_to, enter, is_breakable, is_in_the_way, is_target, joined_around, looks_of,
-    outline_of, place_at, placed_state,
+    REACH, distance_to, enter, footing, is_breakable, is_in_the_way, is_target, joined_around,
+    looks_of, outline_of, place_at, placed_state,
 };
-pub use motion::{CLIMB_SPEED, GRAVITY, SINK_SPEED, SWIM_SPEED, TERMINAL_SPEED, step};
+pub use motion::{
+    CLIMB_SPEED, CURRENT_SPEED, GRAVITY, SINK_SPEED, SWIM_SPEED, TERMINAL_SPEED, in_fluid, step,
+};
 pub use world::{Cell, CollisionWorld, FULL, Voxels, boxes_of};
 
 /// How far the eyes of a player are above the feet, in blocks.

@@ -8,7 +8,7 @@ use outcrop_content::Content;
 use outcrop_jobs::JobPool;
 use outcrop_physics::Voxels;
 use outcrop_protocol::{
-    ClientMsg, ClientTransport, HOTBAR_SLOTS, InventoryAction, PROTOCOL_VERSION, ServerMsg,
+    ClientMsg, ClientTransport, HOTBAR_SLOTS, InventoryAction, PROTOCOL_VERSION, ServerMsg, Vitals,
 };
 use outcrop_render::{Camera, LyingItem, MovingBlock};
 use outcrop_types::{BlockPos, Error, GameMode, Result, WorldTime};
@@ -19,29 +19,37 @@ use crate::edit::{Aim, Buttons, Edit, Edits, Tool, look_at};
 use crate::falling::Falling;
 use crate::inventory::{Carried, Take};
 use crate::items::Lying;
+use crate::mining::Mining;
 use crate::sound::Noises;
+use crate::vitals::Body;
 use crate::{Action, ActionState, ClientWorld, MeshSink, Player, ViewDistance};
 
 /// The player, the world around them, and the connection to the server that both come from.
 pub struct Client {
-    transport: Box<dyn ClientTransport>,
+    pub(crate) transport: Box<dyn ClientTransport>,
     pub world: ClientWorld,
     /// Where the player is. Means nothing before [`Self::has_joined`].
     pub player: Player,
     /// What the player has.
-    items: Carried,
+    pub(crate) items: Carried,
     buttons: Buttons,
     /// Those that the server has not answered.
-    edits: Edits,
+    pub(crate) edits: Edits,
+    pub(crate) mining: Mining,
     falling: Falling,
     lying: Lying,
+    body: Body,
     /// Of the player's edits, for [`Soundscape`](crate::Soundscape).
     pub(crate) noises: Noises,
-    content: Arc<Content>,
+    pub(crate) content: Arc<Content>,
     view: ViewDistance,
     /// Whether the server has yet to hear of the view distance.
     view_unsent: bool,
     joined: bool,
+    /// The server waits to hear that the world around the player can be seen.
+    unseen: bool,
+    /// The host hides the world, as behind a loading screen.
+    covered: bool,
     corrections: u32,
     farewell: Option<String>,
     clock: Clock,
@@ -70,13 +78,17 @@ impl Client {
             items: Carried::new(&content),
             buttons: Buttons::default(),
             edits: Edits::default(),
+            mining: Mining::default(),
             falling: Falling::default(),
             lying: Lying::default(),
+            body: Body::default(),
             noises: Noises::default(),
             content,
             view,
             view_unsent: false,
             joined: false,
+            unseen: false,
+            covered: false,
             corrections: 0,
             farewell: None,
             clock: Clock::default(),
@@ -86,6 +98,21 @@ impl Client {
 
     pub fn has_joined(&self) -> bool {
         self.joined
+    }
+
+    /// Whether the host hides the world, as behind a loading screen. The server does not let
+    /// anything happen to a player who has yet to see it.
+    pub fn cover(&mut self, covered: bool) {
+        self.covered = covered;
+    }
+
+    /// Tells the server that the world can be seen, once it can.
+    fn say_ready(&mut self) -> Result<()> {
+        let here = BlockPos::containing(self.player.position).column();
+        if self.unseen && !self.covered && self.world.is_surrounded(here) {
+            self.unseen = !self.tell(ClientMsg::Ready)?;
+        }
+        Ok(())
     }
 
     pub fn view(&self) -> ViewDistance {
@@ -133,6 +160,51 @@ impl Client {
     /// How many edits the server has refused. Their blocks are back as they were.
     pub fn refused_edits(&self) -> u32 {
         self.edits.refused()
+    }
+
+    /// How the player is, `None` until the server has said.
+    pub fn vitals(&self) -> Option<Vitals> {
+        self.body.vitals()
+    }
+
+    /// Dead players do nothing until they [respawn](Self::respawn).
+    pub fn is_dead(&self) -> bool {
+        self.body.is_dead()
+    }
+
+    /// How far the player is with what they eat, from 0 to 1.
+    pub fn eating(&self) -> Option<f32> {
+        self.body.eating()
+    }
+
+    /// Asks to begin again after dying. Returns false if the server cannot be told now.
+    ///
+    /// # Errors
+    /// As [`Self::take`].
+    pub fn respawn(&mut self) -> Result<bool> {
+        self.tell(ClientMsg::Respawn)
+    }
+
+    /// Asks for the world to be of this mode from now on. Returns false if the server cannot be
+    /// told now.
+    ///
+    /// # Errors
+    /// As [`Self::take`].
+    pub fn request_game_mode(&mut self, mode: GameMode) -> Result<bool> {
+        self.tell(ClientMsg::RequestGameMode(mode))
+    }
+
+    /// Eats what is in the hand while the button for it is held.
+    fn eat(&mut self, actions: &ActionState, dt: f64) -> Result<()> {
+        let tries = actions.held(Action::Place) && !self.items.is_creative();
+        if self.body.chew(tries, dt, self.items.held(), &self.content) {
+            let seq = self.edits.next();
+            if self.tell(ClientMsg::Eat { seq })? {
+                self.edits.count();
+                self.items.place(seq, &self.content);
+            }
+        }
+        Ok(())
     }
 
     /// What the player has, as they see it.
@@ -210,7 +282,7 @@ impl Client {
     }
 
     /// Returns false if the server is busy or gone.
-    fn tell(&mut self, msg: ClientMsg) -> Result<bool> {
+    pub(crate) fn tell(&mut self, msg: ClientMsg) -> Result<bool> {
         match self.transport.send(msg) {
             Ok(()) => Ok(true),
             Err(Error::Full | Error::Disconnected) => Ok(false),
@@ -261,6 +333,7 @@ impl Client {
                 self.items.set_creative(game_mode == GameMode::Creative);
                 self.clock.set(time);
                 self.joined = true;
+                self.unseen = true;
             }
             ServerMsg::Time(time) => self.clock.hear(time),
             ServerMsg::TimeSet(time) => {
@@ -327,10 +400,29 @@ impl Client {
                 numbers(news.seen.iter().all(|item| item.position.is_finite()))?;
                 self.lying.hear(&news);
             }
+            ServerMsg::Cracks(cracks) => self.mining.hear(cracks),
             ServerMsg::Disconnect { reason } => {
                 tracing::error!(reason, "the server closed the connection");
                 self.farewell = Some(reason);
                 return Err(Error::Disconnected);
+            }
+            ServerMsg::Vitals(vitals) => self.body.hear(vitals),
+            ServerMsg::Teleported {
+                position,
+                yaw,
+                pitch,
+            } => {
+                numbers(position.is_finite() && yaw.is_finite() && pitch.is_finite())?;
+                self.player.put(position, yaw, pitch);
+                // What was being dug is somewhere else. The server ends it at a death, and hears
+                // of it here in any case.
+                self.stop_digging()?;
+                // A new beginning may be somewhere that is not there yet.
+                self.unseen = true;
+            }
+            ServerMsg::Knockback(velocity) => {
+                numbers(velocity.is_finite())?;
+                self.player.shove(velocity.as_dvec3());
             }
             // Nothing sends or shows these yet.
             other => tracing::debug!(?other, "ignored"),
@@ -341,7 +433,7 @@ impl Client {
     /// Moves the player as the actions say. Does nothing before the server has said where they
     /// are.
     pub fn steer(&mut self, actions: &ActionState, dt: f64) {
-        if self.joined {
+        if self.joined && !self.is_dead() {
             let world = Voxels::new(&self.content.blocks, |pos| self.world.block(pos));
             self.player.update(actions, dt, &world);
         }
@@ -373,7 +465,12 @@ impl Client {
             return Ok(());
         }
         self.edits.settle(&mut self.world, dt);
+        if self.is_dead() {
+            return self.stop_digging();
+        }
         self.choose(actions)?;
+        self.eat(actions, dt)?;
+        self.dig(actions, dt)?;
         for tool in Tool::ALL {
             if !self.buttons.wants(tool, actions, dt) {
                 continue;
@@ -425,7 +522,9 @@ impl Client {
         let blocks = &self.content.blocks;
         let hit = self.target()?;
         match tool {
-            Tool::Break => Edit::breaking(&self.world, blocks, &hit),
+            // Outside creative mode it takes time, see `dig`.
+            Tool::Break if self.items.is_creative() => Edit::breaking(&self.world, blocks, &hit),
+            Tool::Break => None,
             Tool::Place => {
                 let item = self.content.items.get(self.items.held()?.item)?;
                 let body = self.player.bounds();
@@ -441,6 +540,7 @@ impl Client {
         if !self.joined {
             return Ok(());
         }
+        self.say_ready()?;
         self.player.note_flight();
         // Ends, since nothing is queued meanwhile.
         while let Some(input) = self.player.next_move() {

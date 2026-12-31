@@ -3,7 +3,10 @@
 use bevy_ecs::prelude::*;
 use bevy_ecs::schedule::{ScheduleLabel, SingleThreadedExecutor};
 
-use crate::{blocks, chunks, deeds, edit, inventory, light, persistence, session, time, view};
+use crate::{
+    blocks, chunks, deeds, edit, inventory, light, mining, persistence, session, survival, time,
+    view,
+};
 
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 struct Tick;
@@ -17,8 +20,12 @@ pub(crate) fn build() -> Schedule {
     let receive = (
         persistence::receive,
         session::receive,
+        survival::silence,
         time::advance,
         deeds::apply,
+        survival::live,
+        survival::apply,
+        survival::fates,
         view::follow,
     )
         .chain();
@@ -36,6 +43,7 @@ pub(crate) fn build() -> Schedule {
     // Blocks before their light, and saving last, to see all of a tick.
     let send = (
         edit::send,
+        mining::send,
         blocks::send,
         light::send,
         inventory::send_dropped,

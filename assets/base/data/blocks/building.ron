@@ -6,6 +6,7 @@
         textures: ["block/cobble"],
         hardness: 4.5,
         material: Stone,
+        dig: (tool: Pickaxe, tier: 1),
     ),
     "cobble_stairs": (
         shape: Stairs,
@@ -13,16 +14,18 @@
         textures: ["block/cobble"],
         hardness: 4.5,
         material: Stone,
+        dig: (tool: Pickaxe, tier: 1),
     ),
-    "mossy_cobble": (hardness: 4.5, material: Stone),
-    "stone_bricks": (hardness: 4.5, material: Stone),
-    "bricks": (hardness: 4.5, material: Stone),
+    "mossy_cobble": (hardness: 4.5, material: Stone, dig: (tool: Pickaxe, tier: 1)),
+    "stone_bricks": (hardness: 4.5, material: Stone, dig: (tool: Pickaxe, tier: 1)),
+    "bricks": (hardness: 4.5, material: Stone, dig: (tool: Pickaxe, tier: 1)),
     "bricks_slab": (
         shape: Slab,
         properties: [Half],
         textures: ["block/bricks"],
         hardness: 4.5,
         material: Stone,
+        dig: (tool: Pickaxe, tier: 1),
     ),
     "bricks_stairs": (
         shape: Stairs,
@@ -30,6 +33,7 @@
         textures: ["block/bricks"],
         hardness: 4.5,
         material: Stone,
+        dig: (tool: Pickaxe, tier: 1),
     ),
     "sandstone_slab": (
         shape: Slab,
@@ -37,6 +41,7 @@
         textures: ["block/sandstone"],
         hardness: 3.0,
         material: Stone,
+        dig: (tool: Pickaxe, tier: 1),
     ),
     "sandstone_stairs": (
         shape: Stairs,
@@ -44,7 +49,8 @@
         textures: ["block/sandstone"],
         hardness: 3.0,
         material: Stone,
+        dig: (tool: Pickaxe, tier: 1),
     ),
     "glass": (render: Translucent, hardness: 0.4, material: Glass),
-    "basalt_glass": (hardness: 30.0, material: Stone),
+    "basalt_glass": (hardness: 30.0, material: Stone, dig: (tool: Pickaxe, tier: 3)),
 }

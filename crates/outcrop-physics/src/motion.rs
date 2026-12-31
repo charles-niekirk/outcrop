@@ -27,6 +27,8 @@ const MAX_SPEED: f64 = 100.0;
 const GROUND_RESPONSE: f64 = 14.0;
 const AIR_RESPONSE: f64 = 4.0;
 const WATER_RESPONSE: f64 = 6.0;
+/// Blocks per second that flowing water takes a body along, if it drifts.
+pub const CURRENT_SPEED: f64 = 1.4;
 /// Walking in water is this much slower.
 const WATER_SPEED: f64 = 0.5;
 /// Water above this height over the feet carries the body.
@@ -49,7 +51,12 @@ pub fn step(state: &mut BodyState, input: &MoveIntent, world: &impl CollisionWor
     }
     let body = state.body;
     let area = state.bounds();
-    let Surroundings { known, wet, deep } = surroundings(world, &area);
+    let Surroundings {
+        known,
+        wet,
+        deep,
+        flow,
+    } = surroundings(world, &area);
     if !known {
         state.velocity = DVec3::ZERO;
         return;
@@ -77,7 +84,10 @@ pub fn step(state: &mut BodyState, input: &MoveIntent, world: &impl CollisionWor
         AIR_RESPONSE
     };
     let share = (response * dt).min(1.0);
-    let wanted = wanted(&body, input, wet);
+    let mut wanted = wanted(&body, input, wet);
+    if body.drifts {
+        wanted += current(flow);
+    }
     velocity.x += (wanted.x - velocity.x) * share;
     velocity.z += (wanted.z - velocity.z) * share;
     // Otherwise it would creep on for ever.
@@ -182,6 +192,19 @@ struct Surroundings {
     wet: bool,
     /// Enough of it to swim.
     deep: bool,
+    /// The [`Cell::flow`] of all of it, added up.
+    flow: [i32; 2],
+}
+
+/// Whether any of the box is in a fluid.
+pub fn in_fluid(world: &impl CollisionWorld, area: &Aabb) -> bool {
+    surroundings(world, area).wet
+}
+
+/// How fast the water takes a body along, if it flows.
+fn current([x, z]: [i32; 2]) -> DVec3 {
+    let way = DVec3::new(f64::from(x), 0.0, f64::from(z));
+    way.normalize_or_zero() * CURRENT_SPEED
 }
 
 fn surroundings(world: &impl CollisionWorld, area: &Aabb) -> Surroundings {
@@ -193,6 +216,7 @@ fn surroundings(world: &impl CollisionWorld, area: &Aabb) -> Surroundings {
         known: true,
         wet: false,
         deep: false,
+        flow: [0; 2],
     };
     for y in range(1) {
         for z in range(2) {
@@ -201,6 +225,8 @@ fn surroundings(world: &impl CollisionWorld, area: &Aabb) -> Surroundings {
                 found.known &= cell.known;
                 found.wet |= cell.fluid;
                 found.deep |= cell.fluid && y >= swim_line;
+                found.flow[0] += i32::from(cell.flow[0]);
+                found.flow[1] += i32::from(cell.flow[1]);
             }
         }
     }

@@ -14,9 +14,11 @@ use outcrop_types::GameMode;
 use crate::chunks::Chunks;
 use crate::edit::{self, Builder, Editor};
 use crate::inventory::{Carrier, Containers, Hands, Viewing};
+use crate::mining::Elapsed;
 use crate::persistence::WorldInfo;
 use crate::player_move::{Blocks, Judge, Lost, Steps};
 use crate::session::{Client, Pose};
+use crate::survival::{self, Needs};
 
 /// Everything about a player that their messages can change.
 type Doer = (
@@ -26,6 +28,7 @@ type Doer = (
     &'static mut Editor,
     &'static mut Carrier,
     &'static mut Viewing,
+    &'static mut Needs,
 );
 
 /// Goes through the inboxes, one player after the other.
@@ -35,7 +38,7 @@ pub(crate) fn apply(
     mut containers: ResMut<Containers>,
     content: Res<Blocks>,
     info: Res<WorldInfo>,
-    mut lost: ResMut<Lost>,
+    (mut lost, mut elapsed): (ResMut<Lost>, ResMut<Elapsed>),
     // Where everyone stands, in the order of the players. Reused.
     mut feet: Local<Vec<DVec3>>,
 ) {
@@ -43,13 +46,17 @@ pub(crate) fn apply(
     let chunks = &mut *chunks;
     let creative = info.0.game_mode == GameMode::Creative;
     let lost = std::mem::take(&mut lost.0);
+    let passed = elapsed.take(lost);
     feet.clear();
     feet.extend(players.iter().map(|(_, pose, ..)| pose.position));
     for (i, player) in players.iter_mut().enumerate() {
-        let (mut client, mut pose, mut steps, mut editor, mut carrier, mut viewing) = player;
+        let (mut client, mut pose, mut steps, mut editor, mut carrier, mut viewing, mut needs) =
+            player;
         let mut judge = Judge::new(&mut steps, lost, creative);
         editor.rest();
+        (editor.dig).advance(passed, &carrier.inventory, &pose, chunks, content);
         carrier.rest();
+        needs.digest(passed.0 + passed.1, content.food.hunger());
         // Taken out, because corrections go to the same client.
         let inbox = std::mem::take(&mut client.inbox);
         for msg in &inbox {
@@ -64,14 +71,18 @@ pub(crate) fn apply(
                         feet[i] = pose.position;
                     }
                 }
-                ClientMsg::BreakBlock { .. } | ClientMsg::PlaceBlock { .. } => {
+                ClientMsg::BreakBlock { .. } | ClientMsg::PlaceBlock { .. } | ClientMsg::Dig(_) => {
                     let mut builder = Builder {
                         editor: &mut editor,
                         carrier: &mut carrier,
                         pose: &pose,
+                        needs: &mut needs,
                         creative,
                     };
                     edit::apply(msg, &mut builder, &feet, chunks, content);
+                }
+                ClientMsg::Eat { seq } => {
+                    survival::eat(*seq, &mut carrier, &mut needs, creative, content);
                 }
                 msg => {
                     let mut hands = Hands {
@@ -85,6 +96,7 @@ pub(crate) fn apply(
             }
         }
         client.inbox = inbox;
+        editor.settle(&pose);
         judge.finish(&mut client, &pose);
     }
 }
