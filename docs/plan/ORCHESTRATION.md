@@ -78,6 +78,6 @@ Required on `main`: `check (ubuntu-24.04)`, `check (windows-2025)`, `fmt and lic
 | 1 Fly through an endless world | done, except the budget for main-thread CPU ([numbers](../BUDGETS.md)) | `phase-1` |
 | 2 Touch the world | done, except the budget for main-thread CPU ([numbers](../BUDGETS.md)) | `phase-2` |
 | 3 A world worth exploring | done, except the budget for main-thread CPU ([numbers](../BUDGETS.md)) | `phase-3` |
-| 4 Survive | not started | |
+| 4 Survive | in progress | |
 | 5 Life | not started | |
 | 6 v0.1.0 | not started | |

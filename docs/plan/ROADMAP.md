@@ -64,6 +64,8 @@ Outcrop v0.1.0 in six phases after the bootstrap. Each PR has a brief in [`prs/`
 | [405](prs/PR-405.md) | Chests and furnaces | 402, 403 | **O** | |
 | [406](prs/PR-406.md) | Health, hunger and game modes | 401 | **S** | |
 
+**Order:** 401 alone, then 402, 404 and 406 side by side, 403 once 402 is merged, and 405 last.
+
 **Demo:** From an empty inventory, make wooden, stone and iron tools, smelt ore, store it, die and recover the items.
 
 ## Phase 5: Life
