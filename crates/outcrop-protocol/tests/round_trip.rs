@@ -60,6 +60,7 @@ fn client_messages() {
     round_trip(ClientMsg::HeldSlot(8));
     round_trip(ClientMsg::Eat { seq: 3 });
     round_trip(ClientMsg::Respawn);
+    round_trip(ClientMsg::Ready);
     let (from, to) = (Slot::own(3), Slot::CURSOR);
     for action in [
         InventoryAction::Move { from, to, count: 9 },

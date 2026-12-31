@@ -81,6 +81,9 @@ pub enum ClientMsg {
     /// A dead player wants to begin again. Answered with [`ServerMsg::Teleported`] and
     /// [`ServerMsg::Vitals`].
     Respawn,
+    /// The world around the player can be seen, after they joined or began again. Until then
+    /// nothing hurts them, unless it takes very long.
+    Ready,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

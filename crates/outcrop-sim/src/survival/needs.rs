@@ -17,6 +17,8 @@ const SEAR_TICKS: u16 = 20;
 const SEAR_DAMAGE: u8 = 1;
 /// More tiredness than any work of one tick, and the most that is kept of a save.
 const MOST_EXHAUSTION: f32 = 40.0;
+/// The longest that a saved fire goes on: a minute.
+const MOST_BURNING: u16 = 1200;
 /// Meals that may arrive at once from a client whose messages were held up.
 const MOST_MEALS: f32 = 2.0;
 /// How much faster than one in the time it takes meals are allowed, for a client whose clock runs
@@ -75,7 +77,7 @@ impl Needs {
             saturation: sane(saved.saturation, f32::from(food)),
             exhaustion: sane(saved.exhaustion, MOST_EXHAUSTION),
             air: saved.air.min(AIR_TICKS),
-            burning: saved.burning,
+            burning: saved.burning.min(MOST_BURNING),
             heal: 0,
             starve: 0,
             choke: 0,

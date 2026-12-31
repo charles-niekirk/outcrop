@@ -285,7 +285,10 @@ fn play(
     let mut clients = [(); 2].map(|()| TestClient::join(&mut sim, 1));
     for client in &mut clients {
         settle(&mut sim, client);
+        // Or nothing would kill them.
+        client.send(ClientMsg::Ready);
     }
+    sim.tick();
     let mut keys = chests
         .each_ref()
         .map(|there| sim.add_container(Box::new(filled(there))));

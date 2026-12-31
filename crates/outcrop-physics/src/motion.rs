@@ -27,7 +27,7 @@ const MAX_SPEED: f64 = 100.0;
 const GROUND_RESPONSE: f64 = 14.0;
 const AIR_RESPONSE: f64 = 4.0;
 const WATER_RESPONSE: f64 = 6.0;
-/// Blocks per second that flowing water takes a body along.
+/// Blocks per second that flowing water takes a body along, if it drifts.
 pub const CURRENT_SPEED: f64 = 1.4;
 /// Walking in water is this much slower.
 const WATER_SPEED: f64 = 0.5;
@@ -84,7 +84,10 @@ pub fn step(state: &mut BodyState, input: &MoveIntent, world: &impl CollisionWor
         AIR_RESPONSE
     };
     let share = (response * dt).min(1.0);
-    let wanted = wanted(&body, input, wet) + current(flow);
+    let mut wanted = wanted(&body, input, wet);
+    if body.drifts {
+        wanted += current(flow);
+    }
     velocity.x += (wanted.x - velocity.x) * share;
     velocity.z += (wanted.z - velocity.z) * share;
     // Otherwise it would creep on for ever.

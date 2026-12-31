@@ -253,10 +253,7 @@ mod tests {
                 return Ok(());
             }
             let before = self.walk.effort.fallen;
-            prop_assert!(
-                self.walk.takes(world, from, to),
-                "refused: {from} to {to}"
-            );
+            prop_assert!(self.walk.takes(world, from, to), "refused: {from} to {to}");
             // A fall can end exactly on the ground without the physics having met it yet.
             let down = self.state.on_ground || is_supported(world, &self.state.bounds(), 0.0);
             let wet = in_fluid(world, &Body::PLAYER.bounds(to))

@@ -11,6 +11,7 @@ use outcrop_types::GameMode;
 use crate::persistence::WorldInfo;
 use crate::player_move::Steps;
 use crate::session::{Client, Pose};
+use crate::survival::Unready;
 
 /// Ticks after a hit in which another one only counts by what it has more than the first.
 const SAFE_TICKS: u8 = 10;
@@ -115,16 +116,18 @@ fn knockback(from: DVec3, to: DVec3) -> Vec3 {
 type Body = (
     &'static mut Health,
     Option<(&'static mut Client, &'static Pose, &'static mut Steps)>,
+    Has<Unready>,
 );
 
-/// Does what has been asked of [`Harm`]. In creative mode, players take none of it.
+/// Does what has been asked of [`Harm`]. Players take none of it in creative mode, nor before
+/// they can see the world.
 pub(crate) fn apply(mut harm: ResMut<Harm>, mut bodies: Query<Body>, info: Res<WorldInfo>) {
     let creative = info.0.game_mode == GameMode::Creative;
     for (entity, amount, source) in harm.0.drain(..) {
-        let Ok((mut health, player)) = bodies.get_mut(entity) else {
+        let Ok((mut health, player, unready)) = bodies.get_mut(entity) else {
             continue;
         };
-        if creative && player.is_some() {
+        if unready || creative && player.is_some() {
             continue;
         }
         // Nothing changes, so nothing is marked as changed.

@@ -3,12 +3,14 @@
 mod common;
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
-use common::{BOTH, TestClient, config, content, settle};
+use common::{BOTH, LONG, TestClient, config, content};
 use glam::{DVec3, Vec3};
 use outcrop_physics::GRAVITY;
 use outcrop_protocol::{
-    ClientMsg, ColumnGenerator, MAX_HEALTH, MoveInput, PlayerVitals, ServerMsg,
+    ClientMsg, ColumnGenerator, InventoryAction, MAX_HEALTH, MoveInput, PlayerVitals, ServerMsg,
+    WorldStore as _,
 };
 use outcrop_save::RedbStore;
 use outcrop_sim::inventory::Container as _;
@@ -50,6 +52,23 @@ impl ColumnGenerator for Flat {
     }
 }
 
+/// As `common::settle`, at a pace. A server that ticks as fast as it can would be through the
+/// time that a client has to show the world before the world was there.
+fn settle(sim: &mut Sim, client: &mut TestClient) {
+    let start = Instant::now();
+    loop {
+        let before = client.loaded.len();
+        sim.tick();
+        client.read();
+        let welcomed = (client.other.iter()).any(|msg| matches!(msg, ServerMsg::Welcome { .. }));
+        if welcomed && sim.columns().1 == 0 && client.loaded.len() == before {
+            return;
+        }
+        assert!(start.elapsed() < LONG, "still loading");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 /// One player on foot in a world of their own.
 struct Game {
     sim: Sim,
@@ -62,7 +81,15 @@ struct Game {
 
 impl Game {
     fn new(transport: TransportKind, mode: GameMode) -> Self {
-        Self::open(transport, mode, None, None)
+        let mut game = Self::open(transport, mode, None, None);
+        game.ready();
+        game
+    }
+
+    /// Says that the world can be seen, from when on things happen. Takes a tick.
+    fn ready(&mut self) {
+        self.client.send(ClientMsg::Ready);
+        self.ticks(1);
     }
 
     /// `folder` keeps the world, and `name` is who comes back to it.
@@ -102,6 +129,14 @@ impl Game {
     fn stop(self) -> String {
         self.sim.stop().unwrap();
         self.client.name
+    }
+
+    /// Says goodbye, so that the body is saved as it is now, and ends the world.
+    fn leave(mut self) -> String {
+        self.client.send(ClientMsg::Goodbye);
+        self.sim.tick();
+        self.sim.tick();
+        self.stop()
     }
 
     fn ticks(&mut self, count: u32) {
@@ -194,6 +229,7 @@ impl Game {
         assert_eq!(told, Some(SPAWN));
         (self.position, self.rise) = (SPAWN, 0.0);
         assert_eq!(self.health(), MAX_HEALTH);
+        self.ready();
     }
 
     /// All that the player has, and all that lies about, by kind.
@@ -362,6 +398,7 @@ fn whoever_leaves_dead_comes_back_alive_at_the_start() {
         };
         let mut game = open(None);
         game.give("coal", 7);
+        game.ready();
         game.walk(SPAWN + DVec3::new(6.0, 0.0, 0.0));
         game.die();
         let name = game.stop();
@@ -380,6 +417,7 @@ fn health_and_a_fall_that_is_under_way_are_kept() {
             Game::open(transport, GameMode::Survival, Some(folder.path()), name)
         };
         let mut game = open(None);
+        game.ready();
         // A shaft below the start, with a floor twelve blocks down.
         for x in 7..=9 {
             for z in 7..=9 {
@@ -396,6 +434,7 @@ fn health_and_a_fall_that_is_under_way_are_kept() {
 
         let mut game = open(Some(&name));
         assert_eq!(game.vitals(), before);
+        game.ready();
         game.fall(f64::from(FLOOR - 11));
         game.ticks(1);
         // Twelve blocks, of which three do nothing.
@@ -470,4 +509,410 @@ fn sending_many_meals_at_once_eats_no_faster() {
     game.ticks(2);
     let eaten = 20 - game.count(&["berries"])[0].0;
     assert!((1..=2).contains(&eaten), "{eaten}");
+}
+
+impl Game {
+    /// Another player, who has joined and sees the world.
+    fn company(&mut self) -> TestClient {
+        let mut other = TestClient::new(self.sim.connect());
+        other.hello(2);
+        settle(&mut self.sim, &mut other);
+        other.send(ClientMsg::Ready);
+        other
+    }
+
+    /// The answers to edits that have come, by number.
+    fn answers(&self) -> Vec<(u32, bool)> {
+        (self.client.other.iter())
+            .filter_map(|msg| match *msg {
+                ServerMsg::EditResult { seq, accepted } => Some((seq, accepted)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A shaft below the start, three blocks wide, with a floor `depth` blocks down.
+    fn dig_shaft(&mut self, depth: i32) {
+        for x in 7..=9 {
+            for z in 7..=9 {
+                self.set(BlockPos::new(x, FLOOR - depth, z), "stone");
+            }
+        }
+        self.set(BlockPos::new(8, FLOOR, 8), "air");
+        self.set(BlockPos::new(8, FLOOR - 1, 8), "air");
+    }
+
+    /// Water that runs east along a channel through the start, from a source some way west.
+    fn pour_stream(&mut self) {
+        for x in 3..=15 {
+            for z in [7, 9] {
+                self.set(BlockPos::new(x, FEET.y, z), "stone");
+            }
+        }
+        self.set(BlockPos::new(3, FEET.y, 8), "stone");
+        self.set(BlockPos::new(4, FEET.y, 8), "water");
+        self.ticks(80);
+    }
+}
+
+#[test]
+fn the_dead_do_nothing_but_begin_again() {
+    for transport in BOTH {
+        let mut game = Game::new(transport, GameMode::Survival);
+        game.die();
+        let ground = BlockPos::new(9, FLOOR, 8);
+        let held = game.sim.inventory(&game.client.name).unwrap().held_slot();
+        game.client.other.clear();
+        game.client.items.clear();
+        // Not through `send`, which would take a block in the hand first.
+        game.client.send(ClientMsg::BreakBlock {
+            seq: 1,
+            pos: ground,
+        });
+        game.client.send(ClientMsg::HeldSlot(3));
+        game.client.send(ClientMsg::Eat { seq: 2 });
+        game.client
+            .send(ClientMsg::RequestGameMode(GameMode::Creative));
+        game.client.send(ClientMsg::InventoryAction {
+            seq: 3,
+            action: InventoryAction::Close,
+        });
+        game.ticks(3);
+        // Refused, and answered, so that the client takes back what it has shown.
+        assert_eq!(game.answers(), [(1, false)]);
+        let answered = |msg: &ServerMsg| match msg {
+            ServerMsg::InventorySlots(slots) => Some(slots.answered),
+            _ => None,
+        };
+        assert_eq!(
+            game.client.items.iter().filter_map(answered).next_back(),
+            Some(3)
+        );
+        assert!(game.client.items.contains(&ServerMsg::HeldSlot(held)));
+        let changed = |msg: &ServerMsg| matches!(msg, ServerMsg::GameModeChanged(_));
+        assert!(!game.client.other.iter().any(changed));
+        assert_eq!(
+            game.sim.inventory(&game.client.name).unwrap().held_slot(),
+            held
+        );
+        let there = |msg: &ServerMsg| matches!(msg, ServerMsg::BlocksChanged { .. });
+        // The server says what is there, which is what was there.
+        assert!(game.client.other.iter().any(there));
+        game.respawn();
+    }
+}
+
+#[test]
+fn one_who_begins_again_in_creative_mode_hears_that_they_live() {
+    for transport in BOTH {
+        let mut game = Game::new(transport, GameMode::Survival);
+        let mut other = game.company();
+        game.die();
+        other.send(ClientMsg::RequestGameMode(GameMode::Creative));
+        game.ticks(2);
+        game.client.other.clear();
+        game.client.send(ClientMsg::Respawn);
+        game.ticks(2);
+        let alive = |msg: &ServerMsg| matches!(msg, ServerMsg::Vitals(vitals) if vitals.health == MAX_HEALTH);
+        assert!(
+            game.client.other.iter().any(alive),
+            "{:?}",
+            game.client.other
+        );
+    }
+}
+
+#[test]
+fn beginning_again_and_being_moved_lose_no_answer_to_an_edit() {
+    for transport in BOTH {
+        let mut game = Game::new(transport, GameMode::Survival);
+        game.die();
+        game.client.other.clear();
+        let ground = BlockPos::new(9, FLOOR, 8);
+        game.client.send(ClientMsg::BreakBlock {
+            seq: 7,
+            pos: ground,
+        });
+        game.client.send(ClientMsg::Respawn);
+        game.ticks(3);
+        assert_eq!(game.answers(), [(7, false)]);
+
+        let mut game = Game::new(transport, GameMode::Creative);
+        for y in FEET.y..FEET.y + 3 {
+            game.set(BlockPos::new(8, y, 8), "stone");
+        }
+        game.client.other.clear();
+        game.client.send(ClientMsg::BreakBlock {
+            seq: 9,
+            pos: ground,
+        });
+        game.client
+            .send(ClientMsg::RequestGameMode(GameMode::Survival));
+        game.ticks(3);
+        let moved = |msg: &ServerMsg| matches!(msg, ServerMsg::Teleported { .. });
+        assert!(game.client.other.iter().any(moved));
+        assert_eq!(game.answers(), [(9, true)]);
+    }
+}
+
+#[test]
+fn nothing_happens_to_a_player_before_they_see_the_world() {
+    for transport in BOTH {
+        let mut game = Game::open(transport, GameMode::Survival, None, None);
+        game.set(FEET, "cactus");
+        game.ticks(100);
+        assert_eq!(game.vitals(), PlayerVitals::default());
+        game.ready();
+        assert_eq!(game.health(), MAX_HEALTH - 1);
+        // Nor after they begin again.
+        game.die();
+        game.client.send(ClientMsg::Respawn);
+        game.ticks(100);
+        assert_eq!(game.health(), MAX_HEALTH);
+        game.ready();
+        assert_eq!(game.health(), MAX_HEALTH - 1);
+        // A client that never says so is not safe for ever.
+        let mut game = Game::open(transport, GameMode::Survival, None, None);
+        game.set(FEET, "cactus");
+        game.ticks(700);
+        assert!(game.health() < MAX_HEALTH);
+    }
+}
+
+/// Leaving in the same tick as landing is no way out of the landing.
+#[test]
+fn a_fall_counts_for_one_who_leaves_as_they_land() {
+    for transport in BOTH {
+        let folder = tempfile::tempdir().unwrap();
+        let open = |name: Option<&str>| {
+            Game::open(transport, GameMode::Survival, Some(folder.path()), name)
+        };
+        let mut game = open(None);
+        game.ready();
+        game.dig_shaft(12);
+        let floor = f64::from(FLOOR - 11);
+        game.fall(floor + 0.5);
+        assert_eq!(game.health(), MAX_HEALTH);
+        game.seq += 1;
+        game.client.send(ClientMsg::Move(MoveInput {
+            seq: game.seq,
+            position: game.position.with_y(floor),
+            velocity: Vec3::ZERO,
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground: true,
+            sneaking: false,
+            flying: false,
+        }));
+        let name = game.leave();
+        let mut game = open(Some(&name));
+        assert_eq!(game.position.y, floor);
+        assert_eq!(game.health(), MAX_HEALTH - 9);
+    }
+}
+
+#[test]
+fn a_body_is_kept_as_it_was() {
+    for transport in BOTH {
+        let folder = tempfile::tempdir().unwrap();
+        let open = |name: Option<&str>| {
+            Game::open(transport, GameMode::Survival, Some(folder.path()), name)
+        };
+        let mut game = open(None);
+        game.ready();
+        // Healing costs food.
+        let name = game.client.name.clone();
+        assert!(game.sim.damage(&name, 15, DamageSource::Drowning));
+        game.ticks(600);
+        // A jump, for work that does not yet add up to a point.
+        assert!(game.move_to(SPAWN + DVec3::Y * 0.3));
+        assert!(game.move_to(SPAWN));
+        game.wall_in();
+        game.set(FEET, "water");
+        game.set(HEAD, "water");
+        game.ticks(100);
+        game.set(HEAD, "air");
+        game.set(FEET, "lava");
+        game.ticks(1);
+        game.set(FEET, "air");
+        let before = game.vitals();
+        assert!(before.food < 20 && before.saturation < 5.0, "{before:?}");
+        assert!(before.exhaustion > 0.0, "{before:?}");
+        assert!(before.air < 300 && before.burning > 0, "{before:?}");
+        let name = game.leave();
+        let mut game = open(Some(&name));
+        assert_eq!(game.vitals(), before);
+    }
+}
+
+#[test]
+fn what_cannot_be_in_a_save_is_put_right() {
+    let folder = tempfile::tempdir().unwrap();
+    let open = |name: Option<&str>| {
+        let folder = Some(folder.path());
+        Game::open(TransportKind::Local, GameMode::Survival, folder, name)
+    };
+    let name = open(None).stop();
+    let mut store = RedbStore::open(folder.path(), &content()).unwrap();
+    let mut saved = store.load_player(&name).unwrap().unwrap();
+    saved.vitals = PlayerVitals {
+        health: 200,
+        food: 200,
+        saturation: f32::NAN,
+        exhaustion: 1.0e30,
+        air: u16::MAX,
+        burning: u16::MAX,
+        fallen: 1.0e30,
+    };
+    store.save_player(&name, &saved).unwrap();
+    drop(store);
+    let vitals = open(Some(&name)).vitals();
+    assert_eq!((vitals.health, vitals.food, vitals.air), (20, 20, 300));
+    assert_eq!((vitals.saturation, vitals.exhaustion), (0.0, 40.0));
+    assert_eq!(vitals.burning, 1200);
+    // From the top of the world to its bottom.
+    assert!(vitals.fallen <= 512.0, "{}", vitals.fallen);
+}
+
+#[test]
+fn breath_is_held_only_below_the_surface() {
+    for transport in BOTH {
+        let mut game = Game::new(transport, GameMode::Survival);
+        game.wall_in();
+        // Flowing water that stands lower in its block than the eyes are.
+        game.set(HEAD, "water[level=5]");
+        game.ticks(1);
+        assert_eq!(game.vitals().air, 300);
+        game.set(HEAD, "water");
+        game.ticks(1);
+        assert_eq!(game.vitals().air, 299);
+    }
+}
+
+#[test]
+fn flowing_water_leaves_falling_blocks_and_items_where_they_are() {
+    for transport in BOTH {
+        let mut game = Game::new(transport, GameMode::Survival);
+        game.pour_stream();
+        game.client.other.clear();
+        game.set(BlockPos::new(10, FEET.y + 6, 8), "gravel");
+        game.give("stone", 64);
+        game.die();
+        game.ticks(200);
+        let gravel = content().blocks.state("gravel").unwrap();
+        let at = BlockPos::new(10, FEET.y, 8);
+        assert_eq!(game.sim.set_block(at, gravel), Some(gravel));
+        // Straight down, through the water as well.
+        let across: Vec<f64> = (game.client.other.iter())
+            .filter_map(|msg| match msg {
+                ServerMsg::FallingBlocks(falling) => Some(falling),
+                _ => None,
+            })
+            .flat_map(|falling| falling.iter().map(|block| block.position.x))
+            .collect();
+        assert!(!across.is_empty());
+        assert!(across.iter().all(|&x| x == 10.5), "{across:?}");
+        let lying = (game.client.items.iter())
+            .filter_map(|msg| match msg {
+                ServerMsg::DroppedItems(news) => news.seen.last(),
+                _ => None,
+            })
+            .next_back()
+            .unwrap();
+        // Where they were thrown. In a current they would be a block further on.
+        assert!(
+            (lying.position.x - SPAWN.x).abs() < 0.7,
+            "{}",
+            lying.position
+        );
+    }
+}
+
+/// A column takes so many stacks and no more. Whoever dies on a full one keeps the rest.
+#[test]
+fn death_loses_nothing_where_the_ground_is_full() {
+    let mut game = Game::new(TransportKind::Local, GameMode::Survival);
+    let away = DVec3::new(16.5, SPAWN.y, 16.5);
+    for _ in 0..8 {
+        for _ in 0..36 {
+            game.give("stone", 64);
+        }
+        game.walk(away);
+        game.die();
+        game.respawn();
+    }
+    let held: u64 = game.count(&["stone"])[0].0;
+    assert_eq!(held, 32 * 64);
+    assert_eq!(game.count(&["stone"]), [(32 * 64, 256 * 64)]);
+}
+
+#[test]
+fn death_loses_nothing_where_the_world_is_not_loaded() {
+    for transport in BOTH {
+        let mut game = Game::new(transport, GameMode::Creative);
+        game.give("stone", 9);
+        let name = game.client.name.clone();
+        // All in one tick, before the server has a column there.
+        game.client.move_to(SPAWN + DVec3::X * 3000.0);
+        game.client
+            .send(ClientMsg::RequestGameMode(GameMode::Survival));
+        assert!(game.sim.damage(&name, 200, DamageSource::Drowning));
+        game.ticks(2);
+        assert_eq!(game.health(), 0);
+        assert_eq!(game.count(&["stone"]), [(9, 0)]);
+    }
+}
+
+#[test]
+fn a_beginning_that_is_built_over_is_above_what_stands_there() {
+    for transport in BOTH {
+        let mut game = Game::new(transport, GameMode::Survival);
+        game.die();
+        for y in FEET.y..FEET.y + 3 {
+            game.set(BlockPos::new(8, y, 8), "stone");
+        }
+        game.client.other.clear();
+        game.client.send(ClientMsg::Respawn);
+        game.ticks(3);
+        let mut told = (game.client.other.iter()).filter_map(|msg| match msg {
+            ServerMsg::Teleported { position, .. } => Some(*position),
+            _ => None,
+        });
+        assert_eq!(told.next_back(), Some(SPAWN + DVec3::Y * 3.0));
+    }
+}
+
+/// The server puts a falling player back once, and the fall is as long as it was.
+#[test]
+fn a_fall_is_counted_across_a_correction() {
+    for transport in BOTH {
+        let mut game = Game::new(transport, GameMode::Survival);
+        game.dig_shaft(12);
+        game.fall(SPAWN.y - 6.0);
+        assert!(!game.move_to(game.position + DVec3::X * 5.0));
+        game.fall(f64::from(FLOOR - 11));
+        game.ticks(1);
+        assert_eq!(game.health(), MAX_HEALTH - 9);
+    }
+}
+
+#[test]
+fn creative_players_do_not_fall_hurt_nor_starve_nor_die_below_the_world() {
+    for transport in BOTH {
+        let mut game = Game::new(transport, GameMode::Creative);
+        game.dig_shaft(12);
+        game.fall(f64::from(FLOOR - 11));
+        game.ticks(1);
+        assert_eq!(game.vitals(), PlayerVitals::default());
+        // Back and forth at a run, which in survival costs food.
+        let bottom = game.position;
+        for step in 0..600 {
+            let side = if step % 4 < 2 { 0.27 } else { -0.27 };
+            assert!(game.move_to(game.position + DVec3::X * side));
+        }
+        assert_eq!(game.vitals(), PlayerVitals::default());
+        game.client.move_to(bottom.with_y(f64::from(MIN_Y) - 20.0));
+        game.ticks(100);
+        assert_eq!(game.vitals(), PlayerVitals::default());
+    }
 }

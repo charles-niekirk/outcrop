@@ -102,5 +102,6 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - A connection that is dead but not closed holds its player's name, so they cannot come back until it ends. The first network transport needs a timeout, or has to let the new connection take over (`receive` in `outcrop-sim/src/session.rs`, review of PR-401).
 - PR-405: nothing keeps a dead player from opening a container. Whatever opens one for a client has to refuse those with `Dead` (`outcrop-sim/src/survival/`, PR-406).
 - No menu, key or command asks for another game mode, only `Client::request_game_mode` (PR-406).
-- A dishonest client can still float as far as a jump would carry it from an edge, and for two seconds after it was thrown it may go anywhere at a walker's speed (`outcrop-sim/src/survival/walk.rs`, PR-406).
+- A dishonest client can hang in the air for as long as it likes by sending the same position, float as far as a jump would carry it from an edge, go anywhere at a walker's speed for two seconds after it was thrown, and stay unhurt for 30 s after joining or beginning again by not saying `Ready` (`outcrop-sim/src/player_move.rs`, `survival/`, PR-406).
 - Being hurt, burning and eating are seen only by the bars: there is no sound, flash or shake, and no flames (PR-406).
+- Any client may change the game mode, for everyone (`live` in `outcrop-sim/src/survival/mod.rs`, PR-406). It needs a gate before there is a network transport.

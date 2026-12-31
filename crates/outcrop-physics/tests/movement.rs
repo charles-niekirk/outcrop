@@ -346,6 +346,16 @@ fn flowing_water_takes_a_body_along() {
 }
 
 #[test]
+fn flowing_water_leaves_a_body_that_does_not_drift_where_it_is() {
+    let mut world = World::flat();
+    world.fill([-4, 0, -4], [40, 0, 4], Block::Stream);
+    let mut state = player(0.5, 0.0, 0.5);
+    state.body.drifts = false;
+    run(&mut state, &MoveIntent::default(), &world, 2.0);
+    assert_eq!((state.position.x, state.position.z), (0.5, 0.5));
+}
+
+#[test]
 fn a_swimmer_climbs_onto_the_bank() {
     for above in [0, 1] {
         let mut world = World::flat();

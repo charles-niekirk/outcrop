@@ -44,6 +44,10 @@ pub struct Client {
     /// Whether the server has yet to hear of the view distance.
     view_unsent: bool,
     joined: bool,
+    /// The server waits to hear that the world around the player can be seen.
+    unseen: bool,
+    /// The host hides the world, as behind a loading screen.
+    covered: bool,
     corrections: u32,
     farewell: Option<String>,
     clock: Clock,
@@ -80,6 +84,8 @@ impl Client {
             view,
             view_unsent: false,
             joined: false,
+            unseen: false,
+            covered: false,
             corrections: 0,
             farewell: None,
             clock: Clock::default(),
@@ -89,6 +95,21 @@ impl Client {
 
     pub fn has_joined(&self) -> bool {
         self.joined
+    }
+
+    /// Whether the host hides the world, as behind a loading screen. The server does not let
+    /// anything happen to a player who has yet to see it.
+    pub fn cover(&mut self, covered: bool) {
+        self.covered = covered;
+    }
+
+    /// Tells the server that the world can be seen, once it can.
+    fn say_ready(&mut self) -> Result<()> {
+        let here = BlockPos::containing(self.player.position).column();
+        if self.unseen && !self.covered && self.world.is_surrounded(here) {
+            self.unseen = !self.tell(ClientMsg::Ready)?;
+        }
+        Ok(())
     }
 
     pub fn view(&self) -> ViewDistance {
@@ -309,6 +330,7 @@ impl Client {
                 self.items.set_creative(game_mode == GameMode::Creative);
                 self.clock.set(time);
                 self.joined = true;
+                self.unseen = true;
             }
             ServerMsg::Time(time) => self.clock.hear(time),
             ServerMsg::TimeSet(time) => {
@@ -388,6 +410,8 @@ impl Client {
             } => {
                 numbers(position.is_finite() && yaw.is_finite() && pitch.is_finite())?;
                 self.player.put(position, yaw, pitch);
+                // A new beginning may be somewhere that is not there yet.
+                self.unseen = true;
             }
             ServerMsg::Knockback(velocity) => {
                 numbers(velocity.is_finite())?;
@@ -506,6 +530,7 @@ impl Client {
         if !self.joined {
             return Ok(());
         }
+        self.say_ready()?;
         self.player.note_flight();
         // Ends, since nothing is queued meanwhile.
         while let Some(input) = self.player.next_move() {

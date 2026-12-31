@@ -980,6 +980,44 @@ fn players_of_the_fourth_format_are_unhurt() {
 }
 
 #[test]
+fn players_of_the_fourth_format_keep_what_they_carried() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(open(dir.path()));
+    {
+        let db = Database::open(dir.path().join(FILE_NAME)).unwrap();
+        let transaction = db.begin_write().unwrap();
+        transaction.delete_table(ITEMS).unwrap();
+        let mut table = transaction.open_table(ITEMS).unwrap();
+        table.insert(0, "sand").unwrap();
+        table.insert(1, "iron_axe").unwrap();
+        drop(table);
+        transaction.commit().unwrap();
+    }
+    // As version 2 wrote it: each slot is empty, or has a number, a count and damage.
+    let mut value = vec![2];
+    value.extend([-3.25, 70.0, 12.0].into_iter().flat_map(f64::to_le_bytes));
+    value.extend([1.5, -0.25].into_iter().flat_map(f32::to_le_bytes));
+    value.push(0);
+    value.extend([1, 0, 12, 0]);
+    value.extend([0; 8]);
+    value.extend([0; 5]);
+    value.extend([1, 1, 1, 77]);
+    value.extend([0; 21]);
+    // Armour, the pointer and the held slot.
+    value.extend([0; 4 + 1]);
+    value.push(5);
+    tamper(dir.path(), PLAYERS, "Player", &value);
+    tamper(dir.path(), META, "format", &4_u32.to_le_bytes());
+
+    let mut expected = PlayerData::new(DVec3::new(-3.25, 70.0, 12.0), 1.5, -0.25);
+    expected.items.hotbar[0] = Some(stack("sand", 12, 0));
+    expected.items.main[5] = Some(stack("iron_axe", 1, 77));
+    expected.held = 5;
+    let mut store = open(dir.path());
+    assert_eq!(store.load_player("Player").unwrap(), Some(expected));
+}
+
+#[test]
 fn what_is_pending_is_saved_with_the_column() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = open(dir.path());

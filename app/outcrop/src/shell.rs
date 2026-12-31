@@ -794,6 +794,8 @@ impl Shell {
             }
             Request::SaveSettings => self.save_settings(),
             Request::Respawn => {
+                // Until the world around the start is there to be seen.
+                self.cover(true);
                 if let Some(running) = &mut self.running
                     && let Err(error) = running.game.client_mut().respawn()
                 {
@@ -886,6 +888,7 @@ impl Shell {
         let played = setup.and_then(|setup| self.play(*setup));
         match played {
             Ok(()) => {
+                self.cover(true);
                 self.state = State::Loading { near: None };
                 self.since = 0.0;
                 self.describe_wait();
@@ -941,11 +944,19 @@ impl Shell {
         let drawn = drawn && near.is_some_and(|seconds| seconds > 0.0);
         if drawn || (client.has_joined() && self.since > LOADING) {
             self.state = State::Playing;
+            self.cover(false);
             self.screens.clear(&mut self.ui);
             self.input.release_all();
             self.wants_mouse = true;
         } else {
             self.state = State::Loading { near };
+        }
+    }
+
+    /// Whether the world of the game is hidden, as behind the loading screen.
+    fn cover(&mut self, covered: bool) {
+        if let Some(running) = &mut self.running {
+            running.game.client_mut().cover(covered);
         }
     }
 

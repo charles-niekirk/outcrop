@@ -65,6 +65,7 @@ const BODY: Body = Body {
     sprint_speed: 0.0,
     sneak_speed: 0.0,
     jump_height: 0.0,
+    drifts: false,
 };
 
 struct Dropped {

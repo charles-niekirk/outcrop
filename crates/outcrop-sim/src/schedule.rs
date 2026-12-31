@@ -19,6 +19,7 @@ pub(crate) fn build() -> Schedule {
     let receive = (
         persistence::receive,
         session::receive,
+        survival::silence,
         time::advance,
         deeds::apply,
         survival::live,

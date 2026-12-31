@@ -392,6 +392,27 @@ fn the_dead_stand_still_until_they_begin_again_where_the_world_does() {
     });
 }
 
+#[test]
+fn nothing_happens_to_a_player_behind_a_loading_screen() {
+    for transport in BOTH {
+        let mut game = Game::new(Land::Rough, GameMode::Survival, transport, 2);
+        assert!(game.sim.damage(NAME, 200, DamageSource::Drowning));
+        game.until("death", |game| game.client.is_dead());
+        game.client.cover(true);
+        assert!(game.client.respawn().unwrap());
+        game.until("a new beginning", |game| !game.client.is_dead());
+        game.rest();
+        assert!(game.sim.damage(NAME, 5, DamageSource::Drowning));
+        game.rest();
+        assert_eq!(game.vitals().health, MAX_HEALTH);
+        game.client.cover(false);
+        game.rest();
+        assert!(game.sim.damage(NAME, 5, DamageSource::Drowning));
+        game.rest();
+        assert_eq!(game.vitals().health, MAX_HEALTH - 5);
+    }
+}
+
 /// Walks, runs, jumps, sneaks and swims about as the numbers of a simple generator say.
 fn wander(game: &mut Game, seed: u32, steps: u32) -> (u32, u32) {
     let (mut low, mut high) = (0, 0);

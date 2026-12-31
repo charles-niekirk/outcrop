@@ -84,14 +84,14 @@ impl Editor {
         any
     }
 
-    fn answer(&mut self, seq: u32, accepted: bool) {
+    pub(crate) fn answer(&mut self, seq: u32, accepted: bool) {
         if self.answers.len() == MOST_ANSWERS {
             self.answers.pop_front();
         }
         self.answers.push_back((seq, accepted));
     }
 
-    fn doubt(&mut self, pos: BlockPos) {
+    pub(crate) fn doubt(&mut self, pos: BlockPos) {
         if pos.in_world() && self.doubtful.len() < MOST_ANSWERS {
             self.doubtful.push(pos);
         }
