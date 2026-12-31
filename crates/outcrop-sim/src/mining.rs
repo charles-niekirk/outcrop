@@ -2,8 +2,12 @@
 //!
 //! The client says when it begins to dig, shows the block gone once its own time is over, and
 //! then asks to break it. The server measures the time itself, by its ticks, and takes the break
-//! only if that was long enough, with [`TOLERANCE`] ticks to spare. A block that is refused is
-//! shown to them again, like any other edit that is refused.
+//! only if that was long enough, give or take [`TOLERANCE`]. A block that is refused is shown to
+//! them again, like any other edit that is refused.
+//!
+//! Time counts once. A server that was too slow sees what was said meanwhile all at once, so it
+//! counts the time that has passed in the first tick that reads it (see [`Elapsed`]), and keeps
+//! what the digs of that tick do not use for none that come later.
 //!
 //! What another block, another slot, another item in the hand or a change of the block mean is the
 //! same: it begins again.
@@ -22,20 +26,61 @@ use crate::inventory::{Container, Inventory};
 use crate::session::{Client, Pose};
 use crate::view::View;
 
-/// How many ticks early a client may be done, for what its frames and the server's ticks leave
-/// between them.
+/// How many ticks early a client may be done, for what its frames, the connection and the
+/// server's ticks leave between them. A reserve, and what is taken from it has to come back, or
+/// every block would be given these ticks anew.
 pub const TOLERANCE: f64 = 2.0;
+/// What comes back of the reserve in a tick's time. Who digs without a pause and claims to be
+/// faster gets this much faster, and no more.
+const REFILL: f64 = 0.1;
 /// Stages of a crack.
 const STAGES: f64 = 10.0;
+/// Nobody hears of cracks while they have this many unread messages.
+const MOST_UNREAD: usize = 64;
+
+/// The time that each tick is the first to see: its own, and what the server is behind.
+#[derive(Resource, Default)]
+pub(crate) struct Elapsed {
+    /// Ticks that follow the next one without a wait. Their time is over already.
+    pub ahead: u64,
+    /// Ticks still to run whose time has been counted.
+    counted: u64,
+}
+
+impl Elapsed {
+    /// This tick's own time and the time that is more than that, both in ticks. `lost` ticks will
+    /// never run.
+    pub fn take(&mut self, lost: u64) -> (u64, u64) {
+        if self.counted > 0 {
+            self.counted -= 1;
+            return (0, lost);
+        }
+        self.counted = std::mem::take(&mut self.ahead);
+        (1, lost + self.counted)
+    }
+}
 
 /// What a player is digging, and what they were last told of others.
-#[derive(Default)]
 pub(crate) struct Dig {
     digging: Option<Digging>,
-    /// Ticks that the server has lost since the one before, to credit to what starts now.
-    lost: u64,
+    /// What is left of the reserve, see [`TOLERANCE`].
+    spare: f64,
+    /// Ticks that have passed unseen and that nothing has been counted for yet. For this tick
+    /// only.
+    unseen: f64,
     /// The cracks of others that the client knows of.
     told: Vec<Crack>,
+}
+
+impl Default for Dig {
+    fn default() -> Self {
+        Self {
+            digging: None,
+            spare: TOLERANCE,
+            unseen: 0.0,
+            told: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -94,28 +139,29 @@ impl Dig {
         self.digging = pos.filter(|pos| near && pos.in_world()).and_then(|pos| {
             let state = block(chunks, pos)?;
             let seconds = seconds(content, chunks, state, held, pose)?;
-            let lost = self.lost as f64;
             Some(Digging {
                 pos,
                 state,
                 slot: inventory.held_slot(),
                 item: held.map(|held| held.item),
-                progress: share(lost, seconds),
+                progress: 0.0,
                 seconds,
             })
         });
     }
 
-    /// `ticks` have passed. Before anything that the player says in this one is looked at.
+    /// A tick runs, with the time that [`Elapsed`] gives it. Before anything that the player
+    /// says in this one is looked at.
     pub fn advance(
         &mut self,
-        ticks: u64,
+        (own, unseen): (u64, u64),
         inventory: &Inventory,
         pose: &Pose,
         chunks: &Chunks,
         content: &Content,
     ) {
-        self.lost = ticks.saturating_sub(1);
+        self.unseen = unseen as f64;
+        self.spare = (self.spare + REFILL * (own + unseen) as f64).min(TOLERANCE);
         let Some(digging) = &mut self.digging else {
             return;
         };
@@ -144,13 +190,14 @@ impl Dig {
         // The faster of the two looks, as a jump or a dive begins and ends between ticks, and
         // the client may have seen it otherwise.
         let fastest = now.min(digging.seconds);
-        digging.progress += share(ticks as f64, fastest);
+        digging.progress += share(own as f64, fastest);
         digging.seconds = now;
     }
 
-    /// Whether this player has been digging the block at `pos` long enough to break it now.
-    pub fn is_done(
-        &self,
+    /// Whether this player has been digging the block at `pos` long enough to break it now. If
+    /// so, what was missing is gone from the time unseen and from the reserve.
+    pub fn take(
+        &mut self,
         pos: BlockPos,
         inventory: &Inventory,
         pose: &Pose,
@@ -165,12 +212,37 @@ impl Dig {
             return false;
         };
         let there = block(chunks, pos).filter(|&there| there == digging.state);
-        there
-            .and_then(|state| seconds(content, chunks, state, held, pose))
-            .is_some_and(|now| {
-                let fastest = now.min(digging.seconds);
-                digging.progress + share(TOLERANCE, fastest) >= 1.0 - 1e-9
-            })
+        let Some(now) = there.and_then(|state| seconds(content, chunks, state, held, pose)) else {
+            return false;
+        };
+        let whole = now.min(digging.seconds) * f64::from(TICKS_PER_SECOND);
+        // In ticks. Nothing of one that takes no time is ever missing.
+        let missing = if digging.progress < 1.0 - 1e-9 {
+            (1.0 - digging.progress) * whole
+        } else {
+            0.0
+        };
+        if missing > self.unseen + self.spare + 1e-9 {
+            return false;
+        }
+        let from_unseen = missing.min(self.unseen);
+        self.unseen -= from_unseen;
+        self.spare = (self.spare - (missing - from_unseen)).max(0.0);
+        true
+    }
+
+    /// Where the player digs.
+    pub fn pos(&self) -> Option<BlockPos> {
+        self.digging.map(|digging| digging.pos)
+    }
+
+    /// All that the player said in this tick has been looked at. What they are digging now has
+    /// been dug in the time that nothing else was counted for.
+    pub fn settle(&mut self) {
+        let unseen = std::mem::take(&mut self.unseen);
+        if let Some(digging) = &mut self.digging {
+            digging.progress += share(unseen, digging.seconds);
+        }
     }
 
     /// The block at `pos` has been broken, or not.
@@ -231,6 +303,10 @@ pub(crate) fn send(
         all.extend(editor.dig.crack().map(|crack| (entity, crack)));
     }
     for (entity, mut client, view, mut editor) in &mut players {
+        // They hear of what has changed once they have caught up.
+        if client.unread() > MOST_UNREAD {
+            continue;
+        }
         theirs.clear();
         theirs.extend(
             all.iter()

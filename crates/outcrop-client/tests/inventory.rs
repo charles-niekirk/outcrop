@@ -75,12 +75,15 @@ struct Player {
     /// The next thing they do with items reaches the server as something that it refuses, so that
     /// what they see is wrong for sure.
     garbles: bool,
+    /// How long their next frame has been, if not a tick.
+    slow: Option<f64>,
 }
 
 impl Player {
     fn step(&mut self, actions: &ActionState) {
         self.client.steer(actions, TICK_SECONDS);
-        self.client.interact(actions, TICK_SECONDS).unwrap();
+        let frame = self.slow.take().unwrap_or(TICK_SECONDS);
+        self.client.interact(actions, frame).unwrap();
         self.client.send_move().unwrap();
         self.client.advance_time(TICK_SECONDS);
         let mut wire = self.wire.lock().unwrap();
@@ -147,6 +150,7 @@ impl Game {
                 wire,
                 screen: Screen::default(),
                 garbles: false,
+                slow: None,
             }
         });
         let mut game = Self { sim, players };
@@ -179,6 +183,19 @@ impl Game {
             player.step(actions);
         }
         self.sim.tick();
+        self.players.iter_mut().for_each(Player::receive);
+    }
+
+    /// The server is held up for `ticks` while the clients go on, and then catches up.
+    fn held_up(&mut self, actions: &mut ActionState, ticks: u32) {
+        for _ in 0..ticks {
+            self.players[0].step(actions);
+            self.players[1].step(&ActionState::default());
+            self.players.iter_mut().for_each(Player::receive);
+            actions.end_frame();
+        }
+        self.sim.catch_up(u64::from(ticks - 1));
+        (0..ticks).for_each(|_| self.sim.tick());
         self.players.iter_mut().for_each(Player::receive);
     }
 
@@ -492,6 +509,59 @@ fn others_see_the_cracks_of_who_digs() {
         for player in &game.players {
             assert_eq!(player.client.cracks().count(), 0);
         }
+    });
+}
+
+#[test]
+fn a_server_that_is_held_up_takes_nothing_back_from_who_dug_meanwhile() {
+    each(GameMode::Survival, |mut game, delay| {
+        let above = SPOT.step(Direction::Up);
+        let dirt = content().blocks.state("dirt").unwrap();
+        // From 150 to 250 ms, before, during and at the end of a dig of a second.
+        for held_up in 3..=5 {
+            for start in [0, 10, 17, 20] {
+                game.sim.set_block(above, dirt);
+                game.rest(delay);
+                look_on(&mut game.players[0].client, above);
+                let mut actions = ActionState::default();
+                actions.press(Action::Break);
+                for step in 0..24 {
+                    if step == start {
+                        game.held_up(&mut actions, held_up);
+                    }
+                    if game.players[0].client.world.block(above) == Some(dirt) {
+                        game.step_with([&actions, &ActionState::default()]);
+                        actions.end_frame();
+                    }
+                }
+                game.step();
+                game.rest(delay);
+                let client = &game.players[0].client;
+                assert_eq!(client.refused_edits(), 0, "{held_up} from {start}");
+                assert!(
+                    client.world.block(above).unwrap().is_air(),
+                    "{held_up} {start}"
+                );
+            }
+        }
+    });
+}
+
+#[test]
+fn a_slow_frame_in_which_a_dig_begins_does_not_count_for_it() {
+    each(GameMode::Survival, |mut game, delay| {
+        let above = SPOT.step(Direction::Up);
+        game.sim
+            .set_block(above, content().blocks.state("dirt").unwrap());
+        game.rest(delay);
+        look_on(&mut game.players[0].client, above);
+        game.players[0].slow = Some(0.5);
+        game.mine(0, above);
+        game.rest(delay);
+        game.check();
+        let client = &game.players[0].client;
+        assert_eq!(client.refused_edits(), 0);
+        assert!(client.world.block(above).unwrap().is_air());
     });
 }
 

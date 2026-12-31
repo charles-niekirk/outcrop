@@ -79,6 +79,17 @@ impl Editor {
         self.from = if pose.flying { pose.position } else { before };
     }
 
+    /// All that the player said in this tick has been looked at, and they are at `pose`. Who
+    /// has gone out of reach of what they dig has let go of it.
+    pub fn settle(&mut self, pose: &Pose) {
+        let eye = DVec3::Y * EYE_HEIGHT;
+        let gone = |&pos: &BlockPos| !reaches(self.from + eye, pose.position + eye, pos);
+        if let Some(pos) = self.dig.pos().filter(gone) {
+            self.dig.over(pos);
+        }
+        self.dig.settle();
+    }
+
     /// Whether the player may edit once more. Refused edits count too: refusing them is work.
     fn take(&mut self) -> bool {
         let any = self.left >= 1.0;
@@ -178,8 +189,7 @@ pub(crate) fn apply(
                 .filter(|&there| is_breakable(blocks.props(there)))
                 // Outside creative mode it takes time.
                 .filter(|_| {
-                    *creative
-                        || (editor.dig).is_done(pos, &carrier.inventory, pose, chunks, content)
+                    *creative || (editor.dig).take(pos, &carrier.inventory, pose, chunks, content)
                 })
                 .filter(|_| set(chunks, blocks, pos, BlockState::AIR));
             editor.dig.over(pos);
@@ -202,6 +212,8 @@ pub(crate) fn apply(
             }
         }
         ClientMsg::Dig(pos) => {
+            // In creative mode nothing is dug, so nobody shows cracks there.
+            let pos = pos.filter(|_| !*creative);
             let near = pos.is_some_and(|pos| near(editor, pos));
             (editor.dig).start(pos, near, &carrier.inventory, pose, chunks, content);
         }

@@ -107,3 +107,4 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - Grass blocks drop themselves and not dirt, and dead bushes themselves and not sticks (`assets/base/data/loot`, PR-404).
 - Only the digger hears the taps of digging, and no particles fly off (`outcrop-client/src/mining.rs`, PR-404).
 - Nothing shows how worn a tool is. PR-402 draws no bar, and it would go into `Ui::draw_stack` (`outcrop-ui/src/widgets.rs`, PR-404).
+- A slot changed and changed back within one tick, or a block broken and put back within one, does not begin a dig again on the server (`outcrop-sim/src/mining.rs`, PR-404).

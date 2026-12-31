@@ -46,9 +46,33 @@ struct Digging {
 }
 
 impl Mining {
-    pub(crate) fn hear(&mut self, cracks: Vec<Crack>) {
+    pub(crate) fn hear(&mut self, mut cracks: Vec<Crack>) {
+        // Where several dig one block, the one that has come furthest is seen.
+        cracks.sort_unstable_by_key(|crack| (place(crack.pos), u8::MAX - crack.stage));
+        cracks.dedup_by_key(|crack| crack.pos);
         self.others = cracks;
     }
+
+    /// One crack for each block that somebody digs.
+    fn cracks(&self) -> impl Iterator<Item = Crack> {
+        let own = self.own.filter(|digging| digging.seconds > 0.0);
+        let own = own.map(|digging| {
+            let stage = (digging.progress * STAGES).clamp(0.0, STAGES - 1.0) as u8;
+            let theirs = self.others.iter().find(|crack| crack.pos == digging.pos);
+            Crack {
+                pos: digging.pos,
+                stage: theirs.map_or(stage, |theirs| theirs.stage.max(stage)),
+            }
+        });
+        let dug = own.map(|own| own.pos);
+        let others = self.others.iter().copied();
+        own.into_iter()
+            .chain(others.filter(move |crack| Some(crack.pos) != dug))
+    }
+}
+
+fn place(pos: BlockPos) -> (i32, i32, i32) {
+    (pos.x, pos.y, pos.z)
 }
 
 impl Client {
@@ -61,13 +85,7 @@ impl Client {
 
     /// The blocks that show cracks: the player's own and those of others.
     pub fn cracks(&self) -> impl Iterator<Item = outcrop_render::Crack> {
-        let own = self.mining.own.filter(|digging| digging.seconds > 0.0);
-        let own = own.map(|digging| Crack {
-            pos: digging.pos,
-            stage: (digging.progress * STAGES).clamp(0.0, STAGES - 1.0) as u8,
-        });
-        let all = own.into_iter().chain(self.mining.others.iter().copied());
-        all.filter_map(|crack| {
+        self.mining.cracks().filter_map(|crack| {
             Some(outcrop_render::Crack {
                 pos: crack.pos,
                 state: self.world.block(crack.pos)?,
@@ -145,7 +163,10 @@ impl Client {
         own.seconds = seconds;
         // Done by the time that has passed before this frame, which is what the server has seen.
         if own.progress < 1.0 - 1e-9 && seconds > 0.0 {
-            own.progress += dt / seconds;
+            // The time of the frame in which it begins passed before it began.
+            if is_same {
+                own.progress += dt / seconds;
+            }
             own.tap -= dt;
             if own.tap <= 0.0 {
                 own.tap = TAP;
@@ -171,5 +192,37 @@ impl Client {
             Err(error) => return Err(error),
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_block_that_several_dig_shows_the_crack_of_who_is_furthest() {
+        let [here, there] = [BlockPos::new(1, 2, 3), BlockPos::new(1, 2, 4)];
+        let crack = |pos, stage| Crack { pos, stage };
+        let mut mining = Mining::default();
+        mining.hear(vec![crack(here, 2), crack(there, 1), crack(here, 7)]);
+        let mut all: Vec<_> = mining.cracks().collect();
+        all.sort_by_key(|crack| place(crack.pos));
+        assert_eq!(all, [crack(here, 7), crack(there, 1)]);
+
+        // The player's own counts too, behind the others or ahead of them.
+        let state = BlockState::AIR;
+        for (progress, stage) in [(0.3, 7), (0.95, 9)] {
+            mining.own = Some(Digging {
+                pos: here,
+                state,
+                slot: 0,
+                item: None,
+                progress,
+                seconds: 1.0,
+                tap: 0.0,
+            });
+            let all: Vec<_> = mining.cracks().collect();
+            assert_eq!(all, [crack(here, stage), crack(there, 1)]);
+        }
     }
 }

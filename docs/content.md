@@ -214,8 +214,10 @@ seconds = hardness × 1.25 ÷ speed × 2 (if nothing comes of it) × 3 (eyes und
 whether the hand is empty or holds something else. Nothing comes of it if the block has a
 `dig.tier` above 0 and the hand holds no tool of its kind of at least that tier. A block with a
 hardness of 0 breaks at once, and wears no tool. The server measures the time by its ticks, 20 a
-second, and forgives 2 of them. Another block, slot or item in the hand, or a change of the block,
-begins it again.
+second, and forgives 2 of them: what it has forgiven comes back by one every ten ticks, so blocks
+dug one after the other are not each given 2 anew. Ticks that the server ran late or dropped count
+like any others. Another block, slot or item in the hand, a change of the block, or going out of
+reach begins it again.
 
 | Block | With | Seconds | Drops |
 | --- | --- | --- | --- |

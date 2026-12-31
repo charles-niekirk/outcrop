@@ -188,6 +188,36 @@ mod tests {
     const HERE: BlockPos = BlockPos::new(0, 64, 0);
 
     #[test]
+    fn whose_eyes_are_in_water_or_whose_feet_are_on_nothing_is_slowed() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/base");
+        let content = Content::load(&[pack]).unwrap();
+        let blocks = &content.blocks;
+        let [stone, slab, water] =
+            ["stone", "cobble_slab", "water"].map(|name| blocks.state(name).unwrap());
+        // A floor, and `what` at this height above it.
+        let at = |what: BlockState, height: i32, feet: f64| {
+            let world = crate::Voxels::new(blocks, |pos: BlockPos| {
+                Some(match pos.y - HERE.y {
+                    0 => stone,
+                    above if above == height => what,
+                    _ => BlockState::AIR,
+                })
+            });
+            let found = footing(&world, DVec3::new(0.5, f64::from(HERE.y) + feet, 0.5));
+            (found.submerged, found.airborne)
+        };
+        let air = BlockState::AIR;
+        assert_eq!(at(air, 1, 1.0), (false, false));
+        assert_eq!(at(air, 1, 1.5), (false, true));
+        // On a slab.
+        assert_eq!(at(slab, 1, 1.5), (false, false));
+        // Water about the feet does not slow, about the eyes it does.
+        assert_eq!(at(water, 1, 1.0), (false, false));
+        assert_eq!(at(water, 2, 1.0), (true, false));
+        assert_eq!(at(water, 2, 1.25), (true, true));
+    }
+
+    #[test]
     fn a_block_goes_next_to_a_solid_one_and_in_place_of_what_gives_way() {
         let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/base");
         let content = Content::load(&[pack]).unwrap();
