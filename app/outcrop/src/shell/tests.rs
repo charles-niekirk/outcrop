@@ -60,8 +60,12 @@ impl Harness {
         }
     }
 
+    /// One frame, and waits until the GPU is done with it. A window holds back frames, but here
+    /// nothing else does: they would pile up in memory where the GPU is slower than the loop, each
+    /// with buffers of its own, until there is none left.
     fn frame(&mut self) {
         (self.shell.frame(self.target.view(), 1.0 / 30.0, 1.0)).unwrap();
+        (self.gpu.device.poll(wgpu::PollType::wait_indefinitely())).unwrap();
     }
 
     fn until(&mut self, what: &str, is_so: impl Fn(&Shell) -> bool) {
