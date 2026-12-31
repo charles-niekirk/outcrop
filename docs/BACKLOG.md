@@ -80,7 +80,7 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - Ore is often a fifth state of a section, which doubles the block data from 2 to 4 bits a block (`outcrop-world/src/section.rs`, PR-302).
 - The light of lava is 32 KB per section in the two lowest layers of the world (`outcrop-world`, PR-302).
 - PR-601: with caves, the longest main-thread frame of a flight was 10 to 19 ms in three runs, off the CPU inside `render`, and the most CPU time of a frame 3.3 to 3.5 ms; `docs/BUDGETS.md` has 3.3 and 3.5 ms for the longest. Not traced (PR-302).
-- PR-602: the app's tests have failed twice on Windows CI with `wgpu error: Out of Memory`, once on a branch without caves (PR-204) and once with them (`an_edit_is_in_the_picture_when_the_game_says_so`); cause unknown. On a Mac their peak memory with four threads is about 1.05 GB with caves and 0.9 GB without (`app/outcrop`, PR-302).
+- PR-602: whether the app's tests still end with `wgpu error: Out of Memory` on Windows CI. They drew frames without waiting for the GPU, which pile up where it is slow, and wait now. Shown on a Mac with a GPU kept busy, not on Windows (`app/outcrop`).
 - Leaves are drawn on all six sides also where they touch each other (`outcrop-mesh/src/mesher.rs`), and most quads of a crown are inside it. Leaving out faces between two blocks of the same leaves would make forests much cheaper, but less dense to look at (PR-303).
 - Memory in the flythrough is 1.29 to 1.30 of 1.5 GB with trees, 0.18 GB more than before them. 67 MB of that is one more step of the quad buffer, which grew from 134 to 201 MB (`outcrop-render`, PR-303).
 - The handle of a slider is drawn across the value that is written on it (`Ui::slider` in `outcrop-ui/src/widgets.rs`, seen in PR-306).
