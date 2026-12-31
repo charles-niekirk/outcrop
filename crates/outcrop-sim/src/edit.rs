@@ -23,6 +23,7 @@ use crate::chunks::Chunks;
 use crate::inventory::Carrier;
 use crate::mining::{self, Dig};
 use crate::session::{Client, Pose};
+use crate::survival::Needs;
 use crate::transport::CAPACITY;
 use crate::view::View;
 
@@ -99,14 +100,14 @@ impl Editor {
         any
     }
 
-    fn answer(&mut self, seq: u32, accepted: bool) {
+    pub(crate) fn answer(&mut self, seq: u32, accepted: bool) {
         if self.answers.len() == MOST_ANSWERS {
             self.answers.pop_front();
         }
         self.answers.push_back((seq, accepted));
     }
 
-    fn doubt(&mut self, pos: BlockPos) {
+    pub(crate) fn doubt(&mut self, pos: BlockPos) {
         if pos.in_world() && self.doubtful.len() < MOST_ANSWERS {
             self.doubtful.push(pos);
         }
@@ -155,6 +156,8 @@ pub(crate) struct Builder<'a> {
     pub editor: &'a mut Editor,
     pub carrier: &'a mut Carrier,
     pub pose: &'a Pose,
+    /// Mining is work.
+    pub needs: &'a mut Needs,
     /// Blocks are free: none are used up, and none are left behind.
     pub creative: bool,
 }
@@ -172,6 +175,7 @@ pub(crate) fn apply(
         editor,
         carrier,
         pose,
+        needs,
         creative,
     } = builder;
     let blocks = &content.blocks;
@@ -196,10 +200,13 @@ pub(crate) fn apply(
             if !*creative {
                 if let Some(broken) = broken {
                     chunks.drop_mined(content, pos, broken, content.tools.of(held));
-                    // What gives way at once wears nothing.
-                    if let Some(held) = held.filter(|_| blocks.props(broken).hardness > 0.0) {
-                        let inventory = &mut carrier.inventory;
-                        mining::wear_tool(inventory, slot, held.item, &content.tools);
+                    // What gives way at once is no work and wears nothing.
+                    if blocks.props(broken).hardness > 0.0 {
+                        needs.mined(content.food.hunger());
+                        if let Some(held) = held {
+                            let inventory = &mut carrier.inventory;
+                            mining::wear_tool(inventory, slot, held.item, &content.tools);
+                        }
                     }
                 }
                 // The client has counted the wear already, and hears whether that was right.

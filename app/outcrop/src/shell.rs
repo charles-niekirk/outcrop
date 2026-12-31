@@ -21,6 +21,7 @@ use outcrop_render::{Camera, Fog, FrameInput, Gpu, Renderer, UiPass, wgpu};
 use outcrop_save::{Problem, WorldEntry};
 use outcrop_sim::TransportKind;
 use outcrop_types::{BlockPos, DAY_TICKS, GameMode, WorldTime};
+use outcrop_ui::screens::death::Death;
 use outcrop_ui::screens::menu::{
     KeyRow, Limits, Message, Pause, Request, RowProblem, Title, Values, Wait, WaitFor, Waiting,
     WorldRow, Worlds,
@@ -135,6 +136,8 @@ pub struct Shell {
     /// `None` keeps nothing.
     worker: Option<Worker>,
     state: State,
+    /// Whether the player has been shown that they died.
+    died: bool,
     busy: Option<Busy>,
     /// Seconds since [`Self::state`] or [`Self::busy`] last changed.
     since: f64,
@@ -151,6 +154,11 @@ pub struct Shell {
     audio: Option<AudioEngine>,
     /// Which of [`Action::REBINDABLE`] waits for a button.
     capture: Option<usize>,
+    /// Whether the inventory has been opened and the server not yet told that it is closed.
+    inventory: bool,
+    /// What the inventory has asked of the client, for tests to count.
+    #[cfg(test)]
+    asked: Vec<outcrop_protocol::InventoryAction>,
     shift: bool,
     /// The command key, or the one with the system's logo. Not Control, which some keyboards
     /// report while AltGr types a character, and whose shortcuts give no characters anyway.
@@ -216,6 +224,7 @@ impl Shell {
             running: None,
             worker,
             state: State::Menu,
+            died: false,
             busy: None,
             since: 0.0,
             listed: Vec::new(),
@@ -226,6 +235,9 @@ impl Shell {
             input: Input::default(),
             audio: Some(audio),
             capture: None,
+            inventory: false,
+            #[cfg(test)]
+            asked: Vec::new(),
             shift: false,
             command: false,
             pointer: None,
@@ -288,7 +300,12 @@ impl Shell {
 
     pub fn key(&mut self, key: KeyCode, is_down: bool, repeat: bool, text: Option<&str>) {
         match key {
-            KeyCode::ShiftLeft | KeyCode::ShiftRight => self.shift = is_down,
+            KeyCode::ShiftLeft | KeyCode::ShiftRight => {
+                self.shift = is_down;
+                if self.in_menu() {
+                    self.ui.push(UiEvent::Shift(is_down));
+                }
+            }
             KeyCode::SuperLeft | KeyCode::SuperRight => self.command = is_down,
             _ => {}
         }
@@ -298,8 +315,11 @@ impl Shell {
             return;
         }
         if !self.in_menu() {
-            // A held Escape must not open and close the menu over and over.
-            if !(repeat && key == KeyCode::Escape) {
+            // A key that repeats was pressed before. If a menu has closed since, it holds what it
+            // does but does not begin it again.
+            if repeat {
+                self.input.hold(Button::Key(key));
+            } else {
                 self.input.button(Button::Key(key), true);
             }
             return;
@@ -311,6 +331,10 @@ impl Shell {
             return;
         }
         let typing = self.ui.text_area().is_some();
+        // Before what the key does in menus: see `kept_by_inventory` for which of them do.
+        if !typing && self.inventory_button(Button::Key(key), repeat) {
+            return;
+        }
         if let Some(action) = MenuAction::of(key, self.shift, typing) {
             if repeat && !action.repeats() {
                 return;
@@ -358,7 +382,12 @@ impl Shell {
         let button = match button {
             MouseButton::Left => PointerButton::Primary,
             MouseButton::Right => PointerButton::Secondary,
-            _ => return,
+            other => {
+                if is_down {
+                    self.inventory_button(Button::Mouse(other), false);
+                }
+                return;
+            }
         };
         self.ui.push(if is_down {
             UiEvent::Press(button)
@@ -407,6 +436,9 @@ impl Shell {
     pub fn focus_lost(&mut self) {
         self.input.release_all();
         (self.shift, self.command) = (false, false);
+        self.ui.push(UiEvent::Shift(false));
+        // A button of the mouse may come up where nobody hears of it, which ends a drag.
+        self.ui.push(UiEvent::PointerGone);
         if self.state == State::Playing && self.screens.is_empty() {
             self.open_pause();
         }
@@ -433,12 +465,14 @@ impl Shell {
             self.load(near, dt);
         }
         self.show_held();
+        self.watch_health();
         if self.state == State::Playing
             && self.screens.is_empty()
             && in_world(&mut self.input, &mut self.wants_mouse, self.captured)
         {
             self.open_pause();
         }
+        self.open_inventory();
         self.run_screens(dt as f32);
         self.draw(target, dt, scale);
         self.input.end_frame();
@@ -454,7 +488,9 @@ impl Shell {
         self.ctx.menu.values = shown.clone();
         self.ui
             .resize(self.size, chosen_scale(self.settings.video.ui_scale));
+        self.fill_items();
         self.screens.frame(&mut self.ui, &mut self.ctx);
+        self.use_items();
         if self.ctx.menu.values != shown {
             self.take_values(&shown);
         }
@@ -476,6 +512,7 @@ impl Shell {
 
     /// What the player sees besides the world while they are in it.
     fn show_hud(&mut self) {
+        self.name_items();
         let Some(Running { game, title: false }) = &mut self.running else {
             return;
         };
@@ -483,16 +520,51 @@ impl Shell {
             return;
         }
         let icons = game.icons(self.ui.draw_list().scale());
-        let own = game.client().items().own();
+        let carried = game.client().items();
+        let creative = carried.is_creative();
+        let own = carried.own();
         let slots = self.hud.hotbar.iter_mut().zip(&own.items().hotbar);
         for ((slot, stack), i) in slots.zip(0..) {
             *slot = Slot {
                 icon: stack.and_then(|stack| icons.get(stack.item)),
                 count: stack.map_or(0, |stack| stack.count.get().into()),
                 selected: i == own.held_slot(),
+                wear: self.ctx.items.catalog.wear(*stack),
             };
         }
+        let item = own.held().map(|held| held.item);
+        let name = item.map_or("", |item| self.ctx.items.catalog.name(item));
+        (self.hud.held_name).update(own.held_slot(), item, name, self.ctx.elapsed);
+        let client = game.client();
+        self.hud.vitals = client.vitals().filter(|_| !creative);
+        self.hud.eating = client.eating();
         self.hud.draw(&mut self.ui);
+    }
+
+    /// Puts the death screen up when the player dies, and waits for the world about them when
+    /// they begin again.
+    fn watch_health(&mut self) {
+        let Some(Running { game, title: false }) = &self.running else {
+            self.died = false;
+            return;
+        };
+        let dead = game.client().is_dead();
+        if self.state != State::Playing || dead == self.died {
+            return;
+        }
+        self.died = dead;
+        self.screens.clear(&mut self.ui);
+        self.input.release_all();
+        self.wants_mouse = false;
+        if dead {
+            self.screens.push(Death);
+            self.point();
+        } else {
+            self.state = State::Loading { near: None };
+            self.since = 0.0;
+            self.describe_wait();
+            self.screens.push(Wait);
+        }
     }
 
     fn draw(&mut self, target: &wgpu::TextureView, dt: f64, scale: f32) {
@@ -663,12 +735,16 @@ impl Shell {
     /// Says on the screen of the keys what is bound to what.
     fn describe_keys(&mut self) {
         self.ctx.menu.keys = key_rows(&self.settings.controls);
+        self.ctx.items.throw_key = inventory::throw_key(&self.settings.controls);
     }
 
     fn keys_changed(&mut self) {
         self.unsaved = true;
         self.input.set_bindings(self.settings.controls.bindings());
         self.describe_keys();
+        if let Some(running) = &mut self.running {
+            running.game.show_keys(&self.settings.controls);
+        }
     }
 
     /// Binds the action that waits to this button, if it is one that can be bound.
@@ -757,6 +833,15 @@ impl Shell {
                 self.keys_changed();
             }
             Request::SaveSettings => self.save_settings(),
+            Request::Respawn => {
+                // Until the world around the start is there to be seen.
+                self.cover(true);
+                if let Some(running) = &mut self.running
+                    && let Err(error) = running.game.client_mut().respawn()
+                {
+                    self.lost(&error.into());
+                }
+            }
         }
     }
 
@@ -843,6 +928,7 @@ impl Shell {
         let played = setup.and_then(|setup| self.play(*setup));
         match played {
             Ok(()) => {
+                self.cover(true);
                 self.state = State::Loading { near: None };
                 self.since = 0.0;
                 self.describe_wait();
@@ -870,12 +956,14 @@ impl Shell {
         game.set_fov(self.settings.video.field_of_view as f32);
         game.show_overlay(true);
         game.show_aim(true);
+        game.show_keys(&self.settings.controls);
         // Whoever plays begins on foot. Scripts and benchmarks begin flying.
         game.client_mut().player.set_flying(false);
         if let Some(audio) = self.audio.take() {
             game.set_audio(audio);
         }
         self.screens.clear(&mut self.ui);
+        self.hud.held_name.clear();
         self.running = Some(Running { game, title: false });
         self.input.release_all();
         self.wants_mouse = false;
@@ -898,11 +986,19 @@ impl Shell {
         let drawn = drawn && near.is_some_and(|seconds| seconds > 0.0);
         if drawn || (client.has_joined() && self.since > LOADING) {
             self.state = State::Playing;
+            self.cover(false);
             self.screens.clear(&mut self.ui);
             self.input.release_all();
             self.wants_mouse = true;
         } else {
             self.state = State::Loading { near };
+        }
+    }
+
+    /// Whether the world of the game is hidden, as behind the loading screen.
+    fn cover(&mut self, covered: bool) {
+        if let Some(running) = &mut self.running {
+            running.game.client_mut().cover(covered);
         }
     }
 
@@ -922,6 +1018,8 @@ impl Shell {
 
     /// Leaves the world that is being played. It is saved before anything else happens.
     fn leave(&mut self, quit: bool) {
+        self.close_inventory();
+        self.forget_inventory();
         let Some(running) = self.running.take() else {
             return;
         };
@@ -975,6 +1073,7 @@ impl Shell {
             return;
         };
         let title = running.title;
+        self.forget_inventory();
         let (audio, leaving) = running.game.leave();
         if !title {
             self.audio = Some(audio);
@@ -1089,6 +1188,7 @@ impl Shell {
     /// Saves everything and ends. Waits for it.
     pub fn close(mut self) -> Result<()> {
         let mut failure = self.failure.take();
+        self.close_inventory();
         if let Some(running) = self.running.take()
             && let Err(error) = running.game.close()
         {
@@ -1121,10 +1221,13 @@ fn key_rows(controls: &Controls) -> Vec<KeyRow> {
                 let meant = |b| usual[i].contains(b) && usual[j].contains(b);
                 i != j && other.iter().any(|b| buttons.contains(b) && !meant(b))
             });
+            let kept = matches!(action, Action::Inventory | Action::Drop)
+                && buttons.iter().copied().any(inventory::kept_by_inventory);
             KeyRow {
                 text: format!("action.{}", action.name()),
                 buttons: names.join(", "),
                 shared,
+                kept,
             }
         })
         .collect()
@@ -1166,6 +1269,8 @@ fn event(action: MenuAction, repeat: bool) -> UiEvent {
         MenuAction::Previous => UiEvent::Previous,
         MenuAction::Confirm => UiEvent::Confirm,
         MenuAction::Cancel => UiEvent::Cancel,
+        MenuAction::Alternate => UiEvent::Alternate,
+        MenuAction::Mark => UiEvent::Mark,
         MenuAction::Backspace => UiEvent::Edit(EditKey::Backspace),
         MenuAction::Delete => UiEvent::Edit(EditKey::Delete),
         MenuAction::Home => UiEvent::Edit(EditKey::Home),
@@ -1221,5 +1326,6 @@ fn tilde(path: &Path, home: Option<OsString>) -> String {
     }
 }
 
+mod inventory;
 #[cfg(test)]
 mod tests;

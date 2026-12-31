@@ -3,7 +3,7 @@
 use std::ops::RangeInclusive;
 
 use crate::{
-    Rect, Response, Sheet, Text, TextStyle, Tone, Ui, art,
+    PointerButton, Rect, Response, Sheet, Text, TextStyle, Tone, Ui, art,
     draw::WHITE,
     focus::{Fired, Id, Kind},
     text::key,
@@ -25,6 +25,34 @@ pub struct Icon {
     pub h: u16,
 }
 
+/// What the player did with an item slot of a container screen. See [`Ui::item_slot`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gesture {
+    /// A button of the pointer went down on it.
+    Press(PointerButton),
+    /// The pointer came over it with a button still down that went down on a slot.
+    DragOver,
+    /// The button that went down on it came up again, wherever.
+    Release,
+    /// The same as a click, without the pointer.
+    Confirm,
+    /// The same as a click with the other button.
+    Alternate,
+    /// [`UiEvent::Mark`](crate::UiEvent::Mark)
+    Mark,
+    /// [`UiEvent::Throw`](crate::UiEvent::Throw)
+    Throw,
+}
+
+/// How an item slot is doing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SlotResponse {
+    /// At most one slot of a screen has one in a frame.
+    pub gesture: Option<Gesture>,
+    /// It has the focus, which the pointer takes along.
+    pub focused: bool,
+}
+
 /// What an item slot shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Slot {
@@ -33,6 +61,9 @@ pub struct Slot {
     pub count: u32,
     /// Marked as the one that is in use, which is something else than the focus.
     pub selected: bool,
+    /// How much of a tool is used up, in parts of 255, which a bar shows. 0 for one that is as
+    /// new, and for what does not wear.
+    pub wear: u8,
 }
 
 impl Ui {
@@ -241,10 +272,42 @@ impl Ui {
 
     /// A place for an item. `number` tells it from the others next to it.
     pub fn slot(&mut self, number: usize, slot: &Slot) -> Response {
+        let (id, rect) = self.slot_place(number);
+        let response = self.register(id, rect, Kind::Button);
+        self.draw_slot(rect, slot, response.focused, false);
+        response
+    }
+
+    /// A place for an item in a screen where items are moved about: it hears of a button as it
+    /// goes down, of being dragged over, and of the other gestures of [`Gesture`]. A `marked` one
+    /// is tinted, as one that a stack is about to be dealt out to.
+    pub fn item_slot(&mut self, number: usize, slot: &Slot, marked: bool) -> SlotResponse {
+        let (id, rect) = self.slot_place(number);
+        let response = self.register(id, rect, Kind::Slot);
+        self.draw_slot(rect, slot, response.focused, marked);
+        let gesture = self.fired_on(id).and_then(|fired| match fired {
+            Fired::Press(button) => Some(Gesture::Press(button)),
+            Fired::Over => Some(Gesture::DragOver),
+            Fired::Release => Some(Gesture::Release),
+            Fired::Confirm => Some(Gesture::Confirm),
+            Fired::Alternate => Some(Gesture::Alternate),
+            Fired::Mark => Some(Gesture::Mark),
+            Fired::Throw => Some(Gesture::Throw),
+            Fired::Less | Fired::More | Fired::At(_) => None,
+        });
+        SlotResponse {
+            gesture,
+            focused: response.focused,
+        }
+    }
+
+    fn slot_place(&mut self, number: usize) -> (Id, Rect) {
         let place = self.take(SLOT);
         let rect = Rect { w: SLOT, ..place };
-        let id = self.id(&number);
-        let response = self.register(id, rect, Kind::Button);
+        (self.id(&number), rect)
+    }
+
+    fn draw_slot(&mut self, rect: Rect, slot: &Slot, focused: bool, marked: bool) {
         let face = if slot.selected {
             art::SLOT_SELECTED
         } else {
@@ -252,9 +315,18 @@ impl Ui {
         };
         self.slice(rect, face);
         let inside = rect.grown((ICON - SLOT) / 2);
-        if response.focused {
+        if marked {
+            self.list.fill(inside, MARKED, self.clip);
+        }
+        if focused {
             self.list.fill(inside, GLOW, self.clip);
         }
+        self.draw_stack(rect, slot);
+    }
+
+    /// The picture and the number of what is in a slot at `rect`.
+    pub(crate) fn draw_stack(&mut self, rect: Rect, slot: &Slot) {
+        let inside = rect.grown((ICON - SLOT) / 2);
         if let Some(Icon { x, y, w, h }) = slot.icon {
             let colour = if self.enabled { WHITE } else { FADED };
             self.list
@@ -274,7 +346,24 @@ impl Ui {
             }
             self.draw_text(count, x, y, 1, Tone::Normal.colour(self.enabled), false);
         }
-        response
+        if slot.wear > 0 {
+            self.draw_wear(rect, slot.wear);
+        }
+    }
+
+    /// What is left of a worn tool: a bar along the foot of its slot that gets shorter, and turns
+    /// from green over amber to red.
+    fn draw_wear(&mut self, rect: Rect, wear: u8) {
+        let left = (WEAR * (255 - i32::from(wear)) / 255).max(1);
+        let colour = match wear {
+            ..128 => WEAR_GOOD,
+            128..192 => WEAR_LOW,
+            192.. => WEAR_LAST,
+        };
+        let back = Rect::new(rect.x + 2, rect.bottom() - 6, WEAR + 2, 4);
+        self.list.fill(back, WEAR_EDGE, self.clip);
+        let bar = Rect::new(back.x + 1, back.y + 1, left, 2);
+        self.list.fill(bar, colour, self.clip);
     }
 
     /// A thin line across, to keep things apart.
@@ -290,10 +379,18 @@ const FILLED: [u8; 4] = [0x4C, 0x41, 0x55, 0xFF];
 const FILLED_FOCUSED: [u8; 4] = [0x7A, 0x4C, 0x42, 0xFF];
 /// Around the number of a slot.
 const OUTLINE: [u8; 4] = [0x17, 0x10, 0x1C, 0xFF];
+/// How long the bar of an unworn tool would be.
+const WEAR: i32 = 14;
+const WEAR_EDGE: [u8; 4] = [0x17, 0x10, 0x1C, 0xFF];
+const WEAR_GOOD: [u8; 4] = [0x8F, 0xC2, 0x5A, 0xFF];
+const WEAR_LOW: [u8; 4] = [0xF2, 0xB5, 0x30, 0xFF];
+const WEAR_LAST: [u8; 4] = [0xE0, 0x4A, 0x55, 0xFF];
 /// What a picture is multiplied with where it cannot be used.
 const FADED: [u8; 4] = [0xC0, 0xB8, 0xC4, 0x80];
 /// Behind the picture in the slot with the focus.
 const GLOW: [u8; 4] = [0xFF, 0xC4, 0x62, 0x38];
+/// Behind the picture in a marked slot.
+const MARKED: [u8; 4] = [0x8A, 0xD8, 0x9C, 0x60];
 
 /// A line of the usual height in the middle of `rect`, as wide as that.
 fn middle(rect: Rect) -> Rect {

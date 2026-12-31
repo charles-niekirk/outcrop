@@ -13,7 +13,7 @@ use std::thread::JoinHandle;
 
 use bevy_ecs::prelude::*;
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
-use outcrop_protocol::{PlayerData, WorldMeta, WorldStore};
+use outcrop_protocol::{PlayerData, PlayerVitals, WorldMeta, WorldStore};
 use outcrop_types::{ColumnPos, Error, GameMode, Result, TICKS_PER_SECOND};
 use outcrop_world::Column;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -22,6 +22,7 @@ use crate::chunks::{Chunks, Read};
 use crate::inventory::{Carrier, Hands, Viewing};
 use crate::player_move::Blocks;
 use crate::session::{Joining, Leaving, Player, Pose};
+use crate::survival::{self, Living};
 
 /// How often changes are written while the server runs: every 30 seconds.
 const SAVE_TICKS: u32 = 30 * TICKS_PER_SECOND;
@@ -305,10 +306,10 @@ impl Storage {
     }
 
     /// Keeps a player who is about to be gone, for the saves to come.
-    fn player_left(&mut self, name: &str, pose: &Pose, carrier: &Carrier) {
+    fn player_left(&mut self, name: &str, pose: &Pose, carrier: &Carrier, body: PlayerVitals) {
         if self.keeps() {
             self.left
-                .insert(name.to_owned(), player_data(pose, carrier));
+                .insert(name.to_owned(), player_data(pose, carrier, body));
         }
     }
 
@@ -346,7 +347,7 @@ impl Storage {
         &mut self,
         due: Due,
         meta: &WorldMeta,
-        players: impl IntoIterator<Item = (&'a Player, &'a Pose, &'a Carrier)>,
+        players: impl IntoIterator<Item = (&'a Player, &'a Pose, &'a Carrier, PlayerVitals)>,
         chunks: &mut Chunks,
     ) {
         self.ticks = 0;
@@ -366,7 +367,10 @@ impl Storage {
         }
         let mut saved: Vec<(String, PlayerData)> = players
             .into_iter()
-            .map(|(player, pose, carrier)| (player.name.clone(), player_data(pose, carrier)))
+            .map(|(player, pose, carrier, body)| {
+                let data = player_data(pose, carrier, body);
+                (player.name.clone(), data)
+            })
             .collect();
         let here = saved.len();
         for (name, &data) in &self.left {
@@ -506,11 +510,12 @@ fn report(written: &Result<()>) {
     }
 }
 
-fn player_data(pose: &Pose, carrier: &Carrier) -> PlayerData {
+fn player_data(pose: &Pose, carrier: &Carrier, body: PlayerVitals) -> PlayerData {
     let mut data = PlayerData::new(pose.position, pose.yaw, pose.pitch);
     data.flying = pose.flying;
     data.items = *carrier.inventory.items();
     data.held = carrier.inventory.held_slot();
+    data.vitals = body;
     data
 }
 
@@ -553,6 +558,7 @@ type Leaver = (
     &'static mut Carrier,
     &'static mut Viewing,
     Has<Leaving>,
+    Living,
 );
 
 /// Saves what is due, sees players off, and hands the reads of this tick to the I/O thread. Runs
@@ -567,7 +573,7 @@ pub(crate) fn save(
     joining: Query<(), With<Joining>>,
 ) {
     let mut left = false;
-    for (entity, player, pose, mut carrier, mut viewing, leaving) in &mut players {
+    for (entity, player, pose, mut carrier, mut viewing, leaving, body) in &mut players {
         if leaving {
             // Nobody is left to do it.
             let mut hands = Hands {
@@ -577,7 +583,7 @@ pub(crate) fn save(
                 creative: false,
             };
             hands.close(&mut chunks, &content.0.items);
-            storage.player_left(&player.name, pose, &carrier);
+            storage.player_left(&player.name, pose, &carrier, survival::saved(body, pose));
             commands.entity(entity).despawn();
             left = true;
         }
@@ -585,8 +591,10 @@ pub(crate) fn save(
     storage.ticks += 1;
     storage.clock += 1;
     let save_all = |storage: &mut Storage, chunks: &mut Chunks| {
-        let players = players.iter().filter(|(.., leaving)| !leaving);
-        let players = players.map(|(_, player, pose, carrier, ..)| (player, pose, carrier));
+        let players = players.iter().filter(|(.., leaving, _)| !leaving);
+        let players = players.map(|(_, player, pose, carrier, _, _, body)| {
+            (player, pose, carrier, survival::saved(body, pose))
+        });
         storage.save_all(Due::Changed, &info.0, players, chunks);
     };
     // Someone who leaves is saved with all the blocks, so that what is kept of them is never

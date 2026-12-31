@@ -66,6 +66,38 @@ fn shapes_become_boxes() {
     ));
 }
 
+#[test]
+fn water_runs_towards_where_it_stands_lower() {
+    let folder = tempfile::tempdir().unwrap();
+    let blocks = folder.path().join("data/blocks");
+    std::fs::create_dir_all(&blocks).unwrap();
+    let pack = r#"{ "brook": (shape: Fluid, properties: [Level]), "brick": () }"#;
+    std::fs::write(blocks.join("test.ron"), pack).unwrap();
+    let content = Content::load(&[folder.path().to_path_buf()]).unwrap();
+
+    let states = (0..content.blocks.len()).map(|i| BlockState(i as u16));
+    let brook = content.blocks.state("brook").unwrap();
+    let level = |level| {
+        let mut states = states.clone();
+        states.find(|&state| {
+            let props = content.blocks.props(state);
+            props.block == content.blocks.block_of(brook) && props.level == level
+        })
+    };
+    let brick = content.blocks.state("brick").unwrap();
+    // A source, running east and lower from there, with a wall to the north.
+    let world = Voxels::new(&content.blocks, |pos: BlockPos| {
+        Some(match (pos.x, pos.z) {
+            (0..=2, 0) => level(pos.x as u8 * 2)?,
+            (1, -1) => brick,
+            _ => BlockState::AIR,
+        })
+    });
+    let flow = |x| world.cell(BlockPos::new(x, 0, 0)).flow;
+    // What is not the same water neither draws it nor pushes it.
+    assert_eq!([flow(0), flow(1), flow(2)], [[2, 0], [4, 0], [2, 0]]);
+}
+
 /// What is drawn is what is bumped into, in every state.
 #[test]
 fn boxes_fill_the_eighths_that_are_drawn() {

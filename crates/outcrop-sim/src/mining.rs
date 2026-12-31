@@ -245,6 +245,11 @@ impl Dig {
         }
     }
 
+    /// The player has let go of whatever it was.
+    pub fn stop(&mut self) {
+        self.digging = None;
+    }
+
     /// The block at `pos` has been broken, or not.
     pub fn over(&mut self, pos: BlockPos) {
         self.digging.take_if(|digging| digging.pos == pos);

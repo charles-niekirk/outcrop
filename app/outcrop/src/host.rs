@@ -35,7 +35,12 @@ impl Host {
                     gate: Arc::clone(&gate),
                 });
                 let sim = Sim::new(config)?;
-                Self::Stepped(Box::new(Stepped { sim, gate }))
+                Self::Stepped(Box::new(Stepped {
+                    sim,
+                    gate,
+                    #[cfg(test)]
+                    stalled: false,
+                }))
             }
         })
     }
@@ -44,6 +49,23 @@ impl Host {
         match self {
             Self::Live(server) => server.connect(),
             Self::Stepped(stepped) => stepped.sim.connect(),
+        }
+    }
+
+    /// The server of a stepped game, for tests to hear from it what it believes.
+    #[cfg(test)]
+    pub fn sim(&mut self) -> Option<&mut Sim> {
+        match self {
+            Self::Live(_) => None,
+            Self::Stepped(stepped) => Some(&mut stepped.sim),
+        }
+    }
+
+    /// Keeps the server of a stepped game from going on, as one that is late does.
+    #[cfg(test)]
+    pub fn stall(&mut self, stalled: bool) {
+        if let Self::Stepped(stepped) = self {
+            stepped.stalled = stalled;
         }
     }
 
@@ -77,10 +99,16 @@ pub struct Stepped {
     /// Held during a tick, so that no column is finished in the very tick that asks for it,
     /// which would depend on how fast the workers are.
     gate: Arc<RwLock<()>>,
+    #[cfg(test)]
+    stalled: bool,
 }
 
 impl Stepped {
     fn tick(&mut self) {
+        #[cfg(test)]
+        if self.stalled {
+            return;
+        }
         let closed = self.gate.write().unwrap_or_else(PoisonError::into_inner);
         self.sim.tick();
         drop(closed);

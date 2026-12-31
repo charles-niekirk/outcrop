@@ -4,7 +4,8 @@ use bevy_ecs::prelude::*;
 use bevy_ecs::schedule::{ScheduleLabel, SingleThreadedExecutor};
 
 use crate::{
-    blocks, chunks, deeds, edit, inventory, light, mining, persistence, session, time, view,
+    blocks, chunks, deeds, edit, inventory, light, mining, persistence, session, survival, time,
+    view,
 };
 
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
@@ -19,8 +20,12 @@ pub(crate) fn build() -> Schedule {
     let receive = (
         persistence::receive,
         session::receive,
+        survival::silence,
         time::advance,
         deeds::apply,
+        survival::live,
+        survival::apply,
+        survival::fates,
         view::follow,
     )
         .chain();

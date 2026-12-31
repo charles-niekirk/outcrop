@@ -31,13 +31,40 @@ pub enum Action {
     Break,
     /// The block in the hand, against the one that the player looks at.
     Place,
-    /// Takes another block in the hand.
+    /// Takes the next slot of the hotbar in the hand.
     NextBlock,
     PreviousBlock,
+    /// Opens the inventory, and closes it.
+    Inventory,
+    /// Throws one of what is in the hand.
+    Drop,
+    /// Holds the first slot of the hotbar, and so on.
+    Slot1,
+    Slot2,
+    Slot3,
+    Slot4,
+    Slot5,
+    Slot6,
+    Slot7,
+    Slot8,
+    Slot9,
 }
 
 impl Action {
-    pub const ALL: [Self; 19] = [
+    /// The actions that hold a slot of the hotbar, in the order of the slots.
+    pub const SLOTS: [Self; 9] = [
+        Self::Slot1,
+        Self::Slot2,
+        Self::Slot3,
+        Self::Slot4,
+        Self::Slot5,
+        Self::Slot6,
+        Self::Slot7,
+        Self::Slot8,
+        Self::Slot9,
+    ];
+
+    pub const ALL: [Self; 30] = [
         Self::MoveForward,
         Self::MoveBack,
         Self::MoveLeft,
@@ -57,11 +84,22 @@ impl Action {
         Self::Place,
         Self::NextBlock,
         Self::PreviousBlock,
+        Self::Inventory,
+        Self::Drop,
+        Self::Slot1,
+        Self::Slot2,
+        Self::Slot3,
+        Self::Slot4,
+        Self::Slot5,
+        Self::Slot6,
+        Self::Slot7,
+        Self::Slot8,
+        Self::Slot9,
     ];
 
     /// Those that the player may give other buttons. The others are what the menus and the
     /// window go by, so that no choice can lock the player out, or are for developers.
-    pub const REBINDABLE: [Self; 15] = [
+    pub const REBINDABLE: [Self; 26] = [
         Self::MoveForward,
         Self::MoveBack,
         Self::MoveLeft,
@@ -76,6 +114,17 @@ impl Action {
         Self::Place,
         Self::NextBlock,
         Self::PreviousBlock,
+        Self::Inventory,
+        Self::Drop,
+        Self::Slot1,
+        Self::Slot2,
+        Self::Slot3,
+        Self::Slot4,
+        Self::Slot5,
+        Self::Slot6,
+        Self::Slot7,
+        Self::Slot8,
+        Self::Slot9,
         Self::ToggleOverlay,
     ];
 
@@ -101,6 +150,17 @@ impl Action {
             Self::Place => "place",
             Self::NextBlock => "next_block",
             Self::PreviousBlock => "previous_block",
+            Self::Inventory => "inventory",
+            Self::Drop => "drop",
+            Self::Slot1 => "slot_1",
+            Self::Slot2 => "slot_2",
+            Self::Slot3 => "slot_3",
+            Self::Slot4 => "slot_4",
+            Self::Slot5 => "slot_5",
+            Self::Slot6 => "slot_6",
+            Self::Slot7 => "slot_7",
+            Self::Slot8 => "slot_8",
+            Self::Slot9 => "slot_9",
         }
     }
 }
@@ -119,6 +179,10 @@ pub enum MenuAction {
     Confirm,
     /// Back.
     Cancel,
+    /// What the other button of the mouse does.
+    Alternate,
+    /// Marks an item slot to deal out to.
+    Mark,
     Backspace,
     Delete,
     Home,
@@ -139,6 +203,8 @@ impl MenuAction {
             K::Enter | K::NumpadEnter => Self::Confirm,
             K::Space if !typing => Self::Confirm,
             K::Escape => Self::Cancel,
+            K::KeyR if !typing => Self::Alternate,
+            K::KeyF if !typing => Self::Mark,
             K::Backspace => Self::Backspace,
             K::Delete => Self::Delete,
             K::Home => Self::Home,
@@ -147,9 +213,13 @@ impl MenuAction {
         })
     }
 
-    /// Whether holding the key does it again and again. Holding Confirm or Cancel must not.
+    /// Whether holding the key does it again and again. Holding Confirm or Cancel must not,
+    /// nor any other key that uses something.
     pub fn repeats(self) -> bool {
-        !matches!(self, Self::Confirm | Self::Cancel)
+        !matches!(
+            self,
+            Self::Confirm | Self::Cancel | Self::Alternate | Self::Mark
+        )
     }
 }
 
@@ -290,12 +360,22 @@ pub enum Axis {
 const AXES: usize = 5;
 
 /// What the player does in this frame.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct ActionState {
     /// How many buttons hold each action down.
     held: [u8; Action::ALL.len()],
     pressed: [bool; Action::ALL.len()],
     axes: [f32; AXES],
+}
+
+impl Default for ActionState {
+    fn default() -> Self {
+        Self {
+            held: [0; Action::ALL.len()],
+            pressed: [false; Action::ALL.len()],
+            axes: [0.0; AXES],
+        }
+    }
 }
 
 impl ActionState {
@@ -332,6 +412,12 @@ impl ActionState {
         *held = held.saturating_sub(1);
     }
 
+    /// Like [`Self::press`], but nothing begins: what the button does goes on.
+    pub fn hold(&mut self, action: Action) {
+        let held = &mut self.held[action as usize];
+        *held = held.saturating_add(1);
+    }
+
     /// Ends the action, whatever still holds it: it takes a new press to begin again.
     pub fn cancel(&mut self, action: Action) {
         self.held[action as usize] = 0;
@@ -351,7 +437,7 @@ impl ActionState {
 
     /// Call after each frame: forgets what happens only once.
     pub fn end_frame(&mut self) {
-        self.pressed = Default::default();
+        self.pressed = [false; Action::ALL.len()];
         self.axes[Axis::Turn as usize] = 0.0;
         self.axes[Axis::Tilt as usize] = 0.0;
     }
@@ -434,10 +520,8 @@ impl Default for Bindings {
             (K::KeyD, A::MoveRight),
             (K::ArrowRight, A::MoveRight),
             (K::Space, A::Rise),
-            (K::KeyE, A::Rise),
             (K::Space, A::Jump),
             (K::ControlLeft, A::Sink),
-            (K::KeyQ, A::Sink),
             (K::ControlLeft, A::Sneak),
             (K::KeyF, A::ToggleFlying),
             (K::ShiftLeft, A::Sprint),
@@ -450,6 +534,19 @@ impl Default for Bindings {
             (K::KeyT, A::NextTimeOfDay),
             (K::KeyC, A::NextBlock),
             (K::KeyX, A::PreviousBlock),
+            (K::KeyE, A::Inventory),
+            // For whoever has given E to something else.
+            (K::KeyI, A::Inventory),
+            (K::KeyQ, A::Drop),
+            (K::Digit1, A::Slot1),
+            (K::Digit2, A::Slot2),
+            (K::Digit3, A::Slot3),
+            (K::Digit4, A::Slot4),
+            (K::Digit5, A::Slot5),
+            (K::Digit6, A::Slot6),
+            (K::Digit7, A::Slot7),
+            (K::Digit8, A::Slot8),
+            (K::Digit9, A::Slot9),
         ];
         let mut buttons = vec![
             (Button::Mouse(MouseButton::Left), A::CaptureMouse),
@@ -498,6 +595,19 @@ impl Input {
     pub fn set_bindings(&mut self, bindings: Bindings) {
         self.bindings = bindings;
         self.release_all();
+    }
+
+    /// A button that is down already, as a key that repeats says of itself. If that is news here,
+    /// because everything was released since it went down, it holds what it is bound to but does
+    /// not press it: a key held a little long on a menu must not act again in the world.
+    pub fn hold(&mut self, button: Button) {
+        if self.down.contains(&button) {
+            return;
+        }
+        self.down.push(button);
+        for (_, action) in self.bindings.buttons.iter().filter(|(b, _)| *b == button) {
+            self.actions.hold(*action);
+        }
     }
 
     pub fn button(&mut self, button: Button, is_down: bool) {

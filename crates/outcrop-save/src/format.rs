@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use glam::DVec3;
 use outcrop_protocol::{
-    ARMOUR_SLOTS, HOTBAR_SLOTS, MAIN_SLOTS, PlayerData, PlayerItems, WorldMeta,
+    ARMOUR_SLOTS, HOTBAR_SLOTS, MAIN_SLOTS, PlayerData, PlayerItems, PlayerVitals, WorldMeta,
 };
 use outcrop_types::{
     BiomeId, BlockPos, BlockState, COLUMN_AREA, ColumnPos, Error, GameMode, ItemStack, MAX_Y,
@@ -58,6 +58,12 @@ const VERSIONS: [Versions; FORMAT as usize] = [
         player: 2,
         column: 4,
     },
+    // What keeps a player alive.
+    Versions {
+        meta: 1,
+        player: 3,
+        column: 4,
+    },
 ];
 const NOW: &Versions = &VERSIONS[VERSIONS.len() - 1];
 pub(crate) const META_VERSION: u8 = NOW.meta;
@@ -70,6 +76,8 @@ const WITH_BIOMES: u8 = 3;
 const WITH_ITEMS: u8 = 4;
 /// The first version of a player who carries something.
 const WITH_INVENTORY: u8 = 2;
+/// The first version of a player who says how they are. Those saved before were unhurt.
+const WITH_VITALS: u8 = 3;
 
 const COMPRESSION_LEVEL: i32 = 3;
 
@@ -158,6 +166,18 @@ struct PlayerV2 {
     armour: [Option<StackV1>; ARMOUR_SLOTS],
     cursor: Option<StackV1>,
     held: u8,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PlayerV3 {
+    player: PlayerV2,
+    health: u8,
+    food: u8,
+    saturation: f32,
+    exhaustion: f32,
+    air: u16,
+    burning: u16,
+    fallen: f32,
 }
 
 /// Turns columns into their bytes and back. Reuses its buffers.
@@ -455,20 +475,31 @@ pub(crate) fn decode_meta(value: &[u8]) -> Result<WorldMeta> {
 
 pub(crate) fn encode_player(player: &PlayerData, items: &ItemNames) -> Result<Vec<u8>> {
     let on_disk = |stack: Option<ItemStack>| stack_to_disk(stack?, items);
+    let carrying = PlayerV2 {
+        player: PlayerV1 {
+            position: player.position.to_array(),
+            yaw: player.yaw,
+            pitch: player.pitch,
+            flying: player.flying,
+        },
+        hotbar: player.items.hotbar.map(on_disk),
+        main: player.items.main.map(on_disk),
+        armour: player.items.armour.map(on_disk),
+        cursor: on_disk(player.items.cursor),
+        held: player.held,
+    };
+    let vitals = player.vitals;
     versioned_value(
         PLAYER_VERSION,
-        &PlayerV2 {
-            player: PlayerV1 {
-                position: player.position.to_array(),
-                yaw: player.yaw,
-                pitch: player.pitch,
-                flying: player.flying,
-            },
-            hotbar: player.items.hotbar.map(on_disk),
-            main: player.items.main.map(on_disk),
-            armour: player.items.armour.map(on_disk),
-            cursor: on_disk(player.items.cursor),
-            held: player.held,
+        &PlayerV3 {
+            player: carrying,
+            health: vitals.health,
+            food: vitals.food,
+            saturation: vitals.saturation,
+            exhaustion: vitals.exhaustion,
+            air: vitals.air,
+            burning: vitals.burning,
+            fallen: vitals.fallen,
         },
     )
 }
@@ -520,11 +551,30 @@ fn item_from_disk(column: ColumnPos, item: &ItemV1, items: &ItemNames) -> Result
 
 pub(crate) fn decode_player(value: &[u8], names: &ItemNames) -> Result<PlayerData> {
     let (version, bytes) = versioned(value, PLAYER_VERSION, "a player")?;
+    let (data, vitals) = if version < WITH_VITALS {
+        (None, PlayerVitals::default())
+    } else {
+        let data: PlayerV3 = deserialize(bytes, "a player")?;
+        // The server puts right what is out of range.
+        let vitals = PlayerVitals {
+            health: data.health,
+            food: data.food,
+            saturation: data.saturation,
+            exhaustion: data.exhaustion,
+            air: data.air,
+            burning: data.burning,
+            fallen: data.fallen,
+        };
+        (Some(data.player), vitals)
+    };
     let (data, items, held) = if version < WITH_INVENTORY {
         let data: PlayerV1 = deserialize(bytes, "a player")?;
         (data, PlayerItems::default(), 0)
     } else {
-        let data: PlayerV2 = deserialize(bytes, "a player")?;
+        let data: PlayerV2 = match data {
+            Some(data) => data,
+            None => deserialize(bytes, "a player")?,
+        };
         let cursor = data.cursor.map(|stack| stack_from_disk(stack, names));
         let items = PlayerItems {
             hotbar: slots_from_disk(data.hotbar, names)?,
@@ -542,6 +592,7 @@ pub(crate) fn decode_player(value: &[u8], names: &ItemNames) -> Result<PlayerDat
     player.flying = data.flying;
     player.items = items;
     player.held = held;
+    player.vitals = vitals;
     Ok(player)
 }
 
@@ -689,6 +740,7 @@ mod tests {
     #[test]
     fn a_published_format_does_not_change() {
         let rows = VERSIONS.map(|v| (v.meta, v.player, v.column));
-        assert_eq!(rows, [(1, 1, 1), (1, 1, 2), (1, 1, 3), (1, 2, 4)]);
+        let published = [(1, 1, 1), (1, 1, 2), (1, 1, 3), (1, 2, 4), (1, 3, 4)];
+        assert_eq!(rows, published);
     }
 }

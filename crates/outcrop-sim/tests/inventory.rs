@@ -13,7 +13,7 @@ use outcrop_protocol::{
 };
 use outcrop_save::RedbStore;
 use outcrop_sim::inventory::{Container, Inventory, Reach, SLOTS, Slots, transact};
-use outcrop_sim::{Sim, TransportKind};
+use outcrop_sim::{DamageSource, Sim, TransportKind};
 use outcrop_types::{
     BlockPos, BlockState, ColumnPos, Direction, GameMode, ItemId, ItemStack, TICKS_PER_SECOND,
 };
@@ -231,6 +231,8 @@ enum Event {
     Open(usize, usize),
     /// One of the two digs a block of one of the [`DUG`] kinds, and gives up after so many ticks.
     Mine(usize, usize, u32),
+    Die(usize),
+    Respawn(usize),
     Tick,
 }
 
@@ -240,9 +242,11 @@ fn event() -> impl Strategy<Value = Event> {
         16 => (who.clone(), action()).prop_map(|(who, action)| Event::Act(who, action)),
         1 => (who.clone(), any::<u8>()).prop_map(|(who, slot)| Event::Hold(who, slot)),
         2 => (who.clone(), 0_usize..2).prop_map(|(who, chest)| Event::Open(who, chest)),
-        2 => (who, 0..DUG.len(), 0_u32..60).prop_map(|(who, kind, ticks)| {
+        2 => (who.clone(), 0..DUG.len(), 0_u32..60).prop_map(|(who, kind, ticks)| {
             Event::Mine(who, kind, ticks)
         }),
+        1 => who.clone().prop_map(Event::Die),
+        2 => who.prop_map(Event::Respawn),
         8 => Just(Event::Tick),
     ]
 }
@@ -297,7 +301,10 @@ fn play(
     let mut clients = [(); 2].map(|()| TestClient::join(&mut sim, 1));
     for client in &mut clients {
         settle(&mut sim, client);
+        // Or nothing would kill them.
+        client.send(ClientMsg::Ready);
     }
+    sim.tick();
     let mut keys = chests
         .each_ref()
         .map(|there| sim.add_container(Box::new(filled(there))));
@@ -364,6 +371,7 @@ fn play(
                 let name = client.name.clone();
                 let inventory = |sim: &mut Sim| sim.inventory(&name).unwrap();
                 let in_hand = |own: Inventory| (own.held_slot(), own.held());
+                let dead = sim.vitals(&client.name).unwrap().health == 0;
                 let (slot, first) = in_hand(inventory(&mut sim));
                 client.send(ClientMsg::Dig(Some(spot)));
                 ticks(&mut sim, *after);
@@ -378,7 +386,9 @@ fn play(
                 let is_broken = sim.set_block(spot, BlockState::AIR) == Some(BlockState::AIR);
                 // Where the hand did not change, the server's count decides.
                 let item = |held: Option<ItemStack>| held.map(|held| held.item);
-                if (slot, item(first)) == (now, item(held)) {
+                if dead {
+                    assert!(!is_broken, "the dead dig nothing");
+                } else if (slot, item(first)) == (now, item(held)) {
                     let props = content.blocks.props(kind);
                     let seconds = break_seconds(
                         props.hardness,
@@ -396,6 +406,12 @@ fn play(
                 }
                 assert_eq!(total(&mut sim, &clients, &mut keys), expected, "{event:?}");
             }
+            Event::Die(who) => {
+                // Or one who has just begun again would take no harm.
+                clients[*who].send(ClientMsg::Ready);
+                sim.damage(&clients[*who].name, u8::MAX, DamageSource::Drowning);
+            }
+            Event::Respawn(who) => clients[*who].send(ClientMsg::Respawn),
             Event::Tick => sim.tick(),
         }
     }

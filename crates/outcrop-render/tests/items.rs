@@ -62,6 +62,7 @@ fn sheet(gpu: &Gpu, content: &Content, size: (u32, u32), shown: &[ItemId]) -> Im
         icon: icons.get(*item),
         count,
         selected: count == 3,
+        wear: 0,
     });
     let mut ui = Ui::new(&art, Lang::load(&packs(), "en").unwrap());
     let mut screens = ScreenStack::new();

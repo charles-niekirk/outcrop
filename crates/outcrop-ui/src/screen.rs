@@ -27,6 +27,8 @@ pub struct ScreenCtx {
     pub elapsed: f32,
     /// What the menus show and ask for.
     pub menu: crate::screens::menu::Menu,
+    /// What the screens with item slots show and ask for.
+    pub items: crate::screens::inventory::Items,
 }
 
 /// What becomes of the screen after this frame.

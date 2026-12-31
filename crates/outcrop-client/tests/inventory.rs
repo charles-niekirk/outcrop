@@ -622,21 +622,26 @@ fn a_slot_chosen_before_the_server_says_which_it_was_stays() {
 }
 
 #[test]
-fn in_creative_the_blocks_go_round_and_every_one_can_be_had() {
+fn in_creative_every_block_can_be_had_and_the_wheel_goes_along_the_hotbar() {
     each(GameMode::Creative, |mut game, delay| {
         // Nobody begins with an empty hand.
         let palette = game.players[0].client.items().palette().to_vec();
         let held = |game: &Game| game.players[0].client.items().held().map(|held| held.item);
+        let slot = |game: &Game| game.players[0].client.items().own().held_slot();
         assert_eq!(held(&game), Some(palette[0]));
-        let mut seen = Vec::new();
-        for _ in &palette {
-            seen.extend(held(&game));
-            game.click(0, Action::NextBlock);
-        }
-        assert_eq!(seen, palette);
-        assert_eq!(held(&game), Some(palette[0]));
+        game.click(0, Action::NextBlock);
+        assert_eq!((slot(&game), held(&game)), (1, None));
         game.click(0, Action::PreviousBlock);
-        assert_eq!(held(&game), palette.last().copied());
+        game.click(0, Action::PreviousBlock);
+        assert_eq!(usize::from(slot(&game)), HOTBAR_SLOTS - 1);
+        game.click(0, Action::NextBlock);
+        assert_eq!((slot(&game), held(&game)), (0, Some(palette[0])));
+        for &item in &palette {
+            let name = content().items.name(item).unwrap().to_owned();
+            assert!(game.players[0].client.take(&name).unwrap(), "{name}");
+            assert_eq!(held(&game), Some(item), "{name}");
+            game.rest(delay);
+        }
         assert!(game.players[0].client.take("planks").unwrap());
         assert!(!game.players[0].client.take("no such thing").unwrap());
         look_on(&mut game.players[0].client, SPOT);

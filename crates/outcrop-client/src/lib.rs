@@ -20,6 +20,7 @@ mod player;
 mod settings;
 mod sound;
 mod view;
+mod vitals;
 mod world;
 
 pub use client::Client;

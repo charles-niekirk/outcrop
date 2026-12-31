@@ -31,5 +31,6 @@
         textures: ["block/cactus_top", "block/cactus_top", "block/cactus_side"],
         hardness: 0.6,
         material: Leaves,
+        hurts: (damage: 1),
     ),
 }

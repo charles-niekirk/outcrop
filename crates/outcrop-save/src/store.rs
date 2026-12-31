@@ -32,7 +32,7 @@ const WORLD_KEY: &str = "world";
 pub const FILE_NAME: &str = "world.redb";
 /// The version of the file as a whole. A newer value of any kind needs a newer file: see
 /// `VERSIONS` in `format.rs`.
-pub const FORMAT: u32 = 4;
+pub const FORMAT: u32 = 5;
 /// Locked as long as the world is open. redb locks its file too, but lets go of it while the
 /// store opens the file again after an error.
 pub(crate) const LOCK_NAME: &str = "world.lock";

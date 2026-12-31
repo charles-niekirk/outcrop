@@ -12,9 +12,11 @@ You need Rust 1.95 or newer.
 cargo run --release -p outcrop
 ```
 
-The game begins at its title screen, from which worlds are made, played and deleted and settings changed. In a world, Escape opens the game menu. You start on foot: W, A, S and D or the arrow keys walk, Space jumps and swims up, left Ctrl sneaks and dives, and Shift sprints. F switches to flying, where Space or E rises, left Ctrl or Q sinks, and Shift is faster. O shows or hides the numbers.
+The game begins at its title screen, from which worlds are made, played and deleted and settings changed. In a world, Escape opens the game menu. You start on foot: W, A, S and D or the arrow keys walk, Space jumps and swims up, left Ctrl sneaks and dives, and Shift sprints. F switches to flying, where Space rises, left Ctrl sinks, and Shift is faster. O shows or hides the numbers.
 
-Once the mouse is captured, the left button breaks the block under the cross and the right button places one against it; hold them to go on. The mouse wheel, or X and C, chooses which block you place, and the numbers in the corner say which it is. Your world is saved as you play.
+Once the mouse is captured, the left button breaks the block under the cross and the right button places one against it; hold them to go on. The keys 1 to 9, the mouse wheel, or X and C, choose the slot of the hotbar that you hold, and Q throws one of what is in it. Your world is saved as you play.
+
+E or I opens the inventory, and either of them or Escape closes it. A click takes a stack and the next puts it down; the right button takes half and puts down one. Drag to deal a stack out, hold Shift to send one across, click twice to gather, and click next to the panel to throw. Without a mouse the arrows choose a slot, Enter clicks, R is the right button, F marks slots to deal out to, and Q throws one. In creative mode a palette of every item is at its left. While the inventory shows, the keys that you have chosen for it and for throwing come before what they otherwise do in menus, except for the arrows, Enter, Escape, Shift, R, F, the two mouse buttons and the wheel, which the inventory needs itself.
 
 On Ubuntu or Debian, install these first:
 

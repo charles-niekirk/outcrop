@@ -8,6 +8,7 @@
 use crate::{
     EditKey, PointerButton, Rect, Ui, UiEvent, Way,
     field::{Editing, Ended},
+    ui::Missed,
 };
 
 /// Virtual pixels per notch of the wheel.
@@ -32,6 +33,8 @@ pub(crate) enum Kind {
         more: bool,
     },
     Field,
+    /// A place for an item. It hears of a press at once, and of being dragged over.
+    Slot,
     /// A list of which no widget can be seen at the moment, and so has the focus itself in order to
     /// be read. Where lists are in each other that is the innermost one that can be seen, as only
     /// from there all of them move.
@@ -137,6 +140,14 @@ pub(crate) enum Fired {
     More,
     /// The pointer went down on it or drags it, at this x.
     At(i32),
+    /// A button of the pointer went down on a slot.
+    Press(PointerButton),
+    /// The pointer came over a slot while a button is down that went down on one.
+    Over,
+    /// That button came up again, wherever. It is said to the slot that it went down on.
+    Release,
+    Mark,
+    Throw,
 }
 
 /// What a screen keeps from one frame to the next.
@@ -150,6 +161,10 @@ pub(crate) struct Memory {
     focus_list: Option<Id>,
     /// What a button of the pointer went down on.
     pub held: Option<(Id, PointerButton)>,
+    /// The slot that a drag came over last.
+    over: Option<Id>,
+    /// A button that went down next to all widgets, and where.
+    missed: Option<(PointerButton, (i32, i32))>,
     /// What had the focus when a direction was last pressed, for its repeats.
     pressed_on: Option<Id>,
     pub editing: Option<Editing>,
@@ -179,6 +194,7 @@ impl Memory {
     /// Another screen takes over. What was going on ends, and only what was typed stays.
     pub fn cover(&mut self) {
         self.held = None;
+        self.missed = None;
         self.pressed_on = None;
         self.stop_typing();
         self.moved = true;
@@ -556,6 +572,7 @@ impl Ui {
         let typing = self.is_typing();
         match event {
             UiEvent::Move(way) => {
+                self.by_pointer = false;
                 if typing {
                     self.memory.stop_typing();
                 }
@@ -569,15 +586,28 @@ impl Ui {
                 self.go(way, true)
             }
             UiEvent::Next | UiEvent::Previous => {
+                self.by_pointer = false;
                 self.memory.stop_typing();
                 let memory = &mut self.memory;
                 let from = memory.focus.and_then(|id| memory.find(id)).copied();
                 from.is_some_and(|from| memory.go_on(from, event == UiEvent::Next))
             }
             UiEvent::Confirm if typing => self.end_typing(true),
-            UiEvent::Confirm => self.fire(self.memory.focus, Fired::Confirm),
+            UiEvent::Confirm => {
+                self.by_pointer = false;
+                self.fire(self.memory.focus, Fired::Confirm)
+            }
             UiEvent::Alternate if typing => false,
-            UiEvent::Alternate => self.fire(self.memory.focus, Fired::Alternate),
+            UiEvent::Alternate => {
+                self.by_pointer = false;
+                self.fire(self.memory.focus, Fired::Alternate)
+            }
+            UiEvent::Shift(held) => {
+                self.shift = held;
+                false
+            }
+            UiEvent::Mark => self.fire_on_slot(Fired::Mark),
+            UiEvent::Throw => self.fire_on_slot(Fired::Throw),
             UiEvent::Cancel => {
                 if self.memory.editing.is_some() {
                     return self.end_typing(false);
@@ -587,7 +617,11 @@ impl Ui {
             }
             UiEvent::Pointer { x, y } => {
                 self.pointer = Some((x, y));
+                self.by_pointer = true;
                 if let Some(place) = self.pointed() {
+                    if self.drag_over(place) {
+                        return true;
+                    }
                     self.point_to(place, typing);
                 }
                 false
@@ -595,12 +629,28 @@ impl Ui {
             UiEvent::PointerGone => {
                 self.pointer = None;
                 self.memory.held = None;
+                self.memory.missed = None;
                 false
             }
             UiEvent::Press(button) => self.press(button),
             UiEvent::Release(button) => {
+                if let Some((id, down)) = self.held_slot() {
+                    if down != button {
+                        return false;
+                    }
+                    self.memory.held = None;
+                    return self.fire(Some(id), Fired::Release);
+                }
                 let held = self.memory.held.take();
                 let hit = self.memory.at(self.pointed());
+                let missed = self.memory.missed.take();
+                if let (None, None, Some((down, from)), Some(to)) =
+                    (held, hit, missed, self.pointed())
+                    && down == button
+                {
+                    self.outside = Some(Missed { button, from, to });
+                    return true;
+                }
                 match hit {
                     Some(hit) if held == Some((hit.id, button)) && hit.kind == Kind::Button => {
                         let fired = match button {
@@ -644,7 +694,7 @@ impl Ui {
     }
 
     /// Where the pointer is, in virtual pixels of the size that there is now.
-    fn pointed(&self) -> Option<(i32, i32)> {
+    pub(crate) fn pointed(&self) -> Option<(i32, i32)> {
         let (x, y) = self.pointer?;
         let scale = self.list.scale.max(1) as f32;
         // A cast limits what is out of range, and makes 0 of what is not a number.
@@ -700,7 +750,41 @@ impl Ui {
         }
     }
 
+    /// The slot that a button went down on and is still down on.
+    fn held_slot(&self) -> Option<(Id, PointerButton)> {
+        let held = self.memory.held?;
+        let widget = self.memory.find(held.0)?;
+        (widget.kind == Kind::Slot).then_some(held)
+    }
+
+    /// Tells a slot that a drag has come over it. Whether it did.
+    fn drag_over(&mut self, place: (i32, i32)) -> bool {
+        if self.held_slot().is_none() {
+            return false;
+        }
+        let Some(hit) = self.memory.at(Some(place)) else {
+            return false;
+        };
+        if hit.kind != Kind::Slot || !hit.is_shown() || self.memory.over == Some(hit.id) {
+            return false;
+        }
+        self.memory.over = Some(hit.id);
+        self.memory.focus = Some(hit.id);
+        self.fire(Some(hit.id), Fired::Over)
+    }
+
+    fn fire_on_slot(&mut self, fired: Fired) -> bool {
+        self.by_pointer = false;
+        let focus = self.memory.focus.and_then(|id| self.memory.find(id));
+        let slot = focus.filter(|widget| widget.kind == Kind::Slot);
+        let slot = slot.map(|widget| widget.id);
+        slot.is_some() && self.fire(slot, fired)
+    }
+
     fn press(&mut self, button: PointerButton) -> bool {
+        if self.held_slot().is_some() {
+            return false;
+        }
         let pointed = self.pointed();
         let memory = &mut self.memory;
         let hit = memory.at(pointed);
@@ -710,6 +794,7 @@ impl Ui {
             memory.stop_typing();
         }
         let Some(hit) = hit else {
+            memory.missed = pointed.map(|place| (button, place));
             return false;
         };
         if !hit.is_shown() {
@@ -719,6 +804,10 @@ impl Ui {
         }
         memory.focus = Some(hit.id);
         memory.held = Some((hit.id, button));
+        if hit.kind == Kind::Slot {
+            memory.over = Some(hit.id);
+            return self.fire(Some(hit.id), Fired::Press(button));
+        }
         let takes_place = matches!(hit.kind, Kind::Slider { .. } | Kind::Field);
         match pointed {
             Some((x, _)) if takes_place && button == PointerButton::Primary => {

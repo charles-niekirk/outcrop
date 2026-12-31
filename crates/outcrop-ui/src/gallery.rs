@@ -87,6 +87,7 @@ impl Gallery {
                         0
                     },
                     selected: self.slot == i,
+                    wear: 0,
                 };
                 if ui.slot(i, &slot).clicked {
                     self.slot = i;

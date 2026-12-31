@@ -81,6 +81,7 @@ impl Screen for Full {
                             icon: Some(ICON),
                             count: 64,
                             selected: self.picked == i,
+                            wear: 0,
                         };
                         if ui.slot(i, &slot).clicked {
                             self.picked = i;

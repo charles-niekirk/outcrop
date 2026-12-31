@@ -10,6 +10,7 @@ use crate::edit::Editor;
 use crate::inventory::{Carrier, Inventory, SeenItems, Viewing};
 use crate::persistence::{Storage, WorldInfo};
 use crate::player_move::{self, Blocks, Steps};
+use crate::survival;
 use crate::transport::ServerEnd;
 use crate::view::View;
 
@@ -187,9 +188,11 @@ pub(crate) fn receive(
         let inventory = saved.map_or_else(Inventory::default, |saved| {
             Inventory::new(saved.items, saved.held)
         });
-        // Where they were, unless that is nowhere a player could be.
+        let vitals = saved.map(|saved| saved.vitals);
+        // Where they were, unless that is nowhere a player could be, or they left dead.
         let saved = saved.filter(|saved| {
-            player_move::is_possible(saved.position)
+            saved.vitals.health > 0
+                && player_move::is_possible(saved.position)
                 && saved.yaw.is_finite()
                 && saved.pitch.is_finite()
         });
@@ -223,6 +226,8 @@ pub(crate) fn receive(
         }
         let _ = client.send(ServerMsg::HeldSlot(inventory.held_slot()));
         storage.joined(&name);
+        let mut steps = Steps::default();
+        let body = survival::join(vitals, &pose, &mut steps);
         let player = Player { id, name };
         tracing::info!(?player, "client joined");
         commands.entity(entity).insert((
@@ -230,10 +235,11 @@ pub(crate) fn receive(
             pose,
             View::new(view_distance),
             Editor::new(&pose),
-            Steps::default(),
+            steps,
             Carrier::new(inventory, &content.0.items),
             Viewing::default(),
             SeenItems::default(),
+            body,
         ));
     }
 }

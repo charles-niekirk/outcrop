@@ -14,7 +14,25 @@ use outcrop_protocol::{
 };
 use outcrop_sim::inventory::{Container, Inventory, Reach, Slots, transact};
 use outcrop_sim::wear_tool;
-use outcrop_types::{ItemId, ItemStack};
+use outcrop_types::{ItemId, ItemStack, Result};
+
+use crate::{Action, ActionState, Client};
+
+impl Client {
+    /// The buttons that hold a slot of the hotbar, and the one that throws what is held.
+    pub(crate) fn use_hotbar(&mut self, actions: &ActionState) -> Result<()> {
+        for (action, slot) in Action::SLOTS.into_iter().zip(0..) {
+            if actions.pressed(action) {
+                self.hold(slot)?;
+            }
+        }
+        if actions.pressed(Action::Drop) {
+            let from = Slot::own(self.items().own().held_slot());
+            self.act(InventoryAction::Drop { from, count: 1 })?;
+        }
+        Ok(())
+    }
+}
 
 /// More than anybody does before the server answers. After that they have to wait.
 const MOST_WAITING: usize = 256;
@@ -132,8 +150,8 @@ impl Carried {
         self.creative
     }
 
-    /// The blocks that [`Action::NextBlock`](crate::Action::NextBlock) goes through in creative
-    /// mode.
+    /// The items that place a block which can be taken back, which are those that creative mode
+    /// offers of all that place something.
     pub fn palette(&self) -> &[ItemId] {
         &self.palette
     }
@@ -177,20 +195,11 @@ impl Carried {
         })
     }
 
-    /// What to do to have the block after the one in the hand, or the one before it. In survival
-    /// that is the next slot.
-    pub(crate) fn step(&self, forwards: bool, content: &Content) -> Option<Take> {
-        let next = |at: usize, count: usize| {
-            (at + if forwards { 1 } else { count.max(1) - 1 }) % count.max(1)
-        };
-        if !self.creative {
-            let slot = usize::from(self.shown.own.held_slot());
-            return Some(Take::Hold(next(slot, HOTBAR_SLOTS) as u8));
-        }
-        let held = self.held().map(|held| held.item);
-        let at = self.palette.iter().position(|item| Some(*item) == held);
-        let at = at.map_or(0, |at| next(at, self.palette.len()));
-        self.take(*self.palette.get(at)?, content)
+    /// What to do to hold the slot after the one that is held, or the one before it.
+    pub(crate) fn step(&self, forwards: bool) -> Take {
+        let slot = usize::from(self.shown.own.held_slot());
+        let on = if forwards { 1 } else { HOTBAR_SLOTS - 1 };
+        Take::Hold(((slot + on) % HOTBAR_SLOTS) as u8)
     }
 
     /// The player chooses a slot.

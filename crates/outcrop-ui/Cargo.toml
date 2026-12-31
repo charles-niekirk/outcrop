@@ -12,6 +12,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+outcrop-content.workspace = true
+outcrop-protocol.workspace = true
 outcrop-types.workspace = true
 bytemuck.workspace = true
 png.workspace = true

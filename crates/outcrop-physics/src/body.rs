@@ -18,6 +18,8 @@ pub struct Body {
     pub sneak_speed: f64,
     /// How high its feet get in a jump.
     pub jump_height: f64,
+    /// Whether flowing water takes it along.
+    pub drifts: bool,
 }
 
 impl Body {
@@ -30,6 +32,7 @@ impl Body {
         sneak_speed: 1.3,
         // A little more than 1.25, so that rounding never makes it less.
         jump_height: 1.252,
+        drifts: true,
     };
 
     /// The box of a body whose feet are centred at `feet`.

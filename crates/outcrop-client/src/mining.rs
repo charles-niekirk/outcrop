@@ -95,7 +95,7 @@ impl Client {
     }
 
     /// Lets go of what the player was digging.
-    fn stop_digging(&mut self) -> Result<()> {
+    pub(crate) fn stop_digging(&mut self) -> Result<()> {
         if self.mining.own.is_some() && self.tell(ClientMsg::Dig(None))? {
             self.mining.own = None;
         }

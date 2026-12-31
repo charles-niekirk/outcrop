@@ -51,6 +51,8 @@ pub enum Request {
     ResetKeys,
     /// The player is done with the settings: write them down.
     SaveSettings,
+    /// A dead player begins again.
+    Respawn,
 }
 
 /// What the screens show, and what they ask for.
@@ -159,6 +161,8 @@ pub struct KeyRow {
     pub buttons: String,
     /// Another action has one of these buttons too.
     pub shared: bool,
+    /// The inventory needs one of these buttons for itself, so there it does not do this.
+    pub kept: bool,
 }
 
 /// What the screen that waits says.
