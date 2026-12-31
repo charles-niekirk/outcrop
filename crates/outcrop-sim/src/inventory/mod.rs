@@ -163,11 +163,19 @@ impl Inventory {
         true
     }
 
-    /// Takes in as much as fits and returns what is left.
+    /// Takes in as much as fits and returns what is left. What nothing is known about goes into a
+    /// slot of its own, as it is.
     pub fn add(&mut self, stack: ItemStack, items: &ItemRegistry) -> Option<ItemStack> {
         match items.get(stack.item) {
             Some(props) => fill(self, 0..FIRST_ARMOUR, stack, props),
-            None => Some(stack),
+            None => {
+                let empty = (0..FIRST_ARMOUR).find(|&slot| self.get(slot).is_none());
+                let Some(slot) = empty else {
+                    return Some(stack);
+                };
+                self.set(slot, Some(stack));
+                None
+            }
         }
     }
 

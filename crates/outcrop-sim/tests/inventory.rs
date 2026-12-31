@@ -4,7 +4,7 @@ mod common;
 
 use std::collections::BTreeMap;
 
-use common::{BOTH, LONG, TestClient, config, content, settle};
+use common::{BOTH, Gated, LONG, TestClient, config, content, settle};
 use glam::{DVec3, Vec3};
 use outcrop_content::ItemRegistry;
 use outcrop_protocol::{
@@ -150,9 +150,8 @@ fn stacks(count: usize) -> impl Strategy<Value = Vec<Option<ItemStack>>> {
             let item = content.items.id(kind).unwrap();
             let most = content.items.get(item).unwrap().max_stack.get();
             let mut stack = ItemStack::new(item, count.min(most)).unwrap();
-            if most == 1 {
-                stack.damage = u16::from(count % 3);
-            }
+            // Also where it means nothing yet: what differs never becomes one stack.
+            stack.damage = u16::from(count % 3);
             Some(stack)
         }),
     ];
@@ -313,23 +312,13 @@ fn play(
             add_up(all_of(&inventory), &mut sum);
             add_up([inventory.cursor()], &mut sum);
         }
-        // On the ground, where wear is not told apart.
-        let mut plain = BTreeMap::<u16, u64>::new();
         for key in keys {
             let there = sim.remove_container(*key).unwrap();
             add_up(all_of(&*there), &mut sum);
             *key = sim.add_container(there);
         }
-        let mut wanted = BTreeMap::<u16, u64>::new();
-        expected
-            .iter()
-            .for_each(|((item, _), n)| *wanted.entry(*item).or_default() += n);
-        sum.iter()
-            .for_each(|((item, _), n)| *plain.entry(*item).or_default() += n);
-        for item in wanted.keys() {
-            *plain.entry(*item).or_default() += sim.count_dropped(ItemId(*item));
-        }
-        assert_eq!(plain, wanted);
+        add_up(sim.dropped().into_iter().map(Some), &mut sum);
+        assert_eq!(sum, expected);
     };
     for event in events {
         match event {
@@ -955,4 +944,251 @@ fn whoever_has_no_room_leaves_it_on_the_ground() {
     add_up(all_of(&own), &mut sum);
     let carried = sum.get(&(coal.0, 0)).copied().unwrap_or(0);
     assert_eq!(carried + sim.count_dropped(coal), 120);
+}
+
+/// A plant gives way to what is built there, also to one of its own kind.
+#[test]
+fn a_plant_is_not_used_up_on_itself_and_not_lost_under_a_block() {
+    let content = content();
+    for transport in BOTH {
+        let mut sim = world(transport, GameMode::Survival);
+        let mut client = TestClient::join(&mut sim, 1);
+        settle(&mut sim, &mut client);
+        let name = client.name.clone();
+        let fern = stack("fern", 1).item;
+        sim.give(&name, stack("fern", 5));
+        sim.give(&name, stack("stone", 1));
+        let spot = BlockPos::new(11, FLOOR, 8);
+        let above = spot.step(Direction::Up);
+        place(&mut client, 1, spot, "fern");
+        for seq in 2..8 {
+            place(&mut client, seq, above, "fern");
+        }
+        sim.tick();
+        client.read();
+        let own = sim.inventory(&name).unwrap();
+        assert_eq!(own.get(0), Some(stack("fern", 4)));
+        assert_eq!(told(&client).answered, 7);
+        client.send(ClientMsg::HeldSlot(1));
+        place(&mut client, 8, above, "stone");
+        ticks(&mut sim, 2);
+        client.read();
+        assert_eq!(
+            block(&client, above),
+            content.blocks.state("stone").unwrap()
+        );
+        assert_eq!(sim.inventory(&name).unwrap().get(1), None);
+        assert_eq!(sim.count_dropped(fern), 1);
+    }
+}
+
+#[test]
+fn nothing_is_thrown_where_there_is_no_ground() {
+    let (generator, gate) = Gated::new();
+    let mut config = config(generator, TransportKind::Local);
+    config.new_world_mode = GameMode::Survival;
+    let mut sim = Sim::new(config).unwrap();
+    let mut client = TestClient::join(&mut sim, 1);
+    sim.tick();
+    let name = client.name.clone();
+    let coal = stack("coal", 9);
+    assert_eq!(sim.give(&name, coal), None);
+    let from = Slot::own(0);
+    act(&mut client, 1, InventoryAction::Drop { from, count: 9 });
+    sim.tick();
+    assert_eq!(sim.inventory(&name).unwrap().get(0), Some(coal));
+    assert!(sim.dropped().is_empty());
+    gate.open();
+    settle(&mut sim, &mut client);
+    act(&mut client, 2, InventoryAction::Drop { from, count: 9 });
+    sim.tick();
+    assert_eq!(sim.dropped(), [coal]);
+}
+
+/// Looks along the ground to the east.
+fn face_east(client: &mut TestClient, position: DVec3) {
+    client.send(ClientMsg::Move(MoveInput {
+        seq: 1,
+        position,
+        velocity: Vec3::ZERO,
+        yaw: std::f32::consts::FRAC_PI_2,
+        pitch: 0.0,
+        on_ground: false,
+        sneaking: false,
+        flying: true,
+    }));
+}
+
+/// The most that lie in one column, and that one player throws at once.
+const MOST_IN_COLUMN: usize = 256;
+const MOST_THROWS: usize = SLOTS + 1;
+
+#[test]
+fn what_is_thrown_is_limited_and_what_is_refused_stays_with_the_player() {
+    let mut sim = world(TransportKind::Local, GameMode::Creative);
+    let mut client = TestClient::join(&mut sim, 1);
+    settle(&mut sim, &mut client);
+    // What is thrown lands beyond the border of the column.
+    face_east(&mut client, DVec3::new(31.5, f64::from(FLOOR) + 1.0, 8.5));
+    let full = stack("coal", 64);
+    let (to, mut seq) = (Slot::own(0), 0);
+    let mut lying = BTreeMap::new();
+    for tick in 1..=600 {
+        for _ in 0..50 {
+            act(
+                &mut client,
+                seq + 1,
+                InventoryAction::Create {
+                    to,
+                    stack: Some(full),
+                },
+            );
+            act(
+                &mut client,
+                seq + 2,
+                InventoryAction::Drop {
+                    from: to,
+                    count: 64,
+                },
+            );
+            seq += 2;
+        }
+        sim.tick();
+        assert!(sim.dropped().len() <= MOST_THROWS + tick, "in tick {tick}");
+        assert_eq!(sim.inventory(&client.name).unwrap().get(0), Some(full));
+        client.read();
+        for msg in client.items.drain(..) {
+            if let ServerMsg::DroppedItems(items) = msg {
+                for id in &items.gone {
+                    lying.remove(id);
+                }
+                lying.extend(items.seen.iter().map(|item| (item.id, item.position)));
+            }
+        }
+        for column in 0..2 {
+            let here = |at: &&DVec3| BlockPos::containing(**at).column().x == column;
+            let count = lying.values().filter(here).count();
+            assert!(count <= MOST_IN_COLUMN, "{count} in {column}");
+        }
+    }
+    assert_eq!(sim.dropped().len(), 2 * MOST_IN_COLUMN, "both are full");
+}
+
+#[test]
+fn in_a_full_column_nothing_is_lost_that_a_player_has_and_blocks_still_drop() {
+    let mut sim = world(TransportKind::Local, GameMode::Survival);
+    let mut client = TestClient::join(&mut sim, 1);
+    settle(&mut sim, &mut client);
+    let name = client.name.clone();
+    let coal = stack("coal", 64);
+    let mut given = 0;
+    for seq in 1..400 {
+        // Does not fit any more once they cannot get rid of it.
+        given += 64
+            - sim
+                .give(&name, coal)
+                .map_or(0, |left| u64::from(left.count.get()));
+        act(
+            &mut client,
+            seq,
+            InventoryAction::Drop {
+                from: Slot::own(0),
+                count: 64,
+            },
+        );
+        sim.tick();
+        let mut sum = Sum::new();
+        add_up(all_of(&sim.inventory(&name).unwrap()), &mut sum);
+        add_up(sim.dropped().into_iter().map(Some), &mut sum);
+        assert_eq!(sum.values().sum::<u64>(), given);
+    }
+    assert_eq!(sim.dropped().len(), MOST_IN_COLUMN);
+    // Neither is what hangs on the pointer, with nowhere to go.
+    act(
+        &mut client,
+        500,
+        InventoryAction::Move {
+            from: Slot::own(0),
+            to: Slot::CURSOR,
+            count: 64,
+        },
+    );
+    sim.tick();
+    assert_eq!(sim.give(&name, coal), None);
+    act(&mut client, 501, InventoryAction::Close);
+    sim.tick();
+    assert_eq!(sim.inventory(&name).unwrap().cursor(), Some(coal));
+    let pos = BlockPos::new(8, FLOOR, 10);
+    client.send(ClientMsg::BreakBlock { seq: 502, pos });
+    sim.tick();
+    assert_eq!(sim.count_dropped(stack("stone", 1).item), 1);
+    assert_eq!(sim.dropped().len(), MOST_IN_COLUMN);
+}
+
+/// While others keep the land loaded it lies there. If not, it is saved with who has left.
+#[test]
+fn who_leaves_with_full_hands_loses_nothing() {
+    let coal = stack("coal", 40);
+    for alone in [true, false] {
+        let folder = tempfile::tempdir().unwrap();
+        let mut sim = kept(folder.path(), GameMode::Survival);
+        let mut client = TestClient::join(&mut sim, 1);
+        settle(&mut sim, &mut client);
+        let mut other = (!alone).then(|| TestClient::join(&mut sim, 1));
+        if let Some(other) = &mut other {
+            settle(&mut sim, other);
+        }
+        let name = client.name.clone();
+        sim.give(&name, coal);
+        let from = Slot::own(0);
+        let to = Slot::CURSOR;
+        act(
+            &mut client,
+            1,
+            InventoryAction::Move {
+                from,
+                to,
+                count: 40,
+            },
+        );
+        sim.tick();
+        while sim.give(&name, stack("stone", 64)).is_none() {}
+        client.send(ClientMsg::Goodbye);
+        sim.tick();
+        assert_eq!(sim.players(), usize::from(!alone));
+        let on_ground = if alone { vec![] } else { vec![coal] };
+        assert_eq!(sim.dropped(), on_ground);
+        sim.stop().unwrap();
+        let mut sim = kept(folder.path(), GameMode::Survival);
+        let mut again = TestClient::new(sim.connect());
+        again.name.clone_from(&name);
+        again.hello(1);
+        settle(&mut sim, &mut again);
+        let own = sim.inventory(&name).unwrap();
+        assert_eq!(own.get(0), Some(stack("stone", 64)));
+        assert_eq!(own.cursor(), alone.then_some(coal));
+        assert_eq!(sim.dropped(), on_ground);
+    }
+}
+
+/// What a pack that is gone has added cannot be drawn, picked up or used, but it can be kept.
+#[test]
+fn items_that_nothing_is_known_about_are_not_thrown_away() {
+    let content = content();
+    let strange = ItemStack::new(ItemId(60_000), 3).unwrap();
+    let mut own = Inventory::default();
+    let run = |own: &mut Inventory, action| {
+        let mut reach = Reach { own, open: None };
+        transact(&mut reach, &action, &content.items, false)
+    };
+    own.set_cursor(Some(strange));
+    let from = Slot::CURSOR;
+    assert!(run(&mut own, InventoryAction::Drop { from, count: 3 }).is_err());
+    assert_eq!(run(&mut own, InventoryAction::Close), Ok(None));
+    assert_eq!((own.cursor(), own.get(0)), (None, Some(strange)));
+    // Without a slot for it, it stays where it is.
+    own.set_cursor(Some(strange));
+    while own.add(stack("stone", 64), &content.items).is_none() {}
+    assert_eq!(run(&mut own, InventoryAction::Close), Ok(None));
+    assert_eq!(own.cursor(), Some(strange));
 }

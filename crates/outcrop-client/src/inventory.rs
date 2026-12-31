@@ -70,6 +70,10 @@ pub struct Carried {
     /// Whether the server has said for the first time what there is, and nobody has looked.
     news: bool,
     known: bool,
+    /// Whether the server has said which slot the player held, which it does when they join.
+    told_slot: bool,
+    /// Whether they have chosen one themselves.
+    chose_slot: bool,
     /// Items that place a block which can be taken back, in their order.
     palette: Vec<ItemId>,
 }
@@ -182,9 +186,26 @@ impl Carried {
         self.take(*self.palette.get(at)?, content)
     }
 
+    /// The player chooses a slot.
     pub(crate) fn hold(&mut self, slot: u8) {
+        self.chose_slot = true;
         self.told.own.hold(slot);
         self.shown.own.hold(slot);
+    }
+
+    /// The server says which slot it is. The first time, it does not know yet what the player has
+    /// chosen since they joined, and hears of that soon.
+    pub(crate) fn hear_slot(&mut self, slot: u8) {
+        let first = !std::mem::replace(&mut self.told_slot, true);
+        if !(first && self.chose_slot) {
+            self.told.own.hold(slot);
+            self.shown.own.hold(slot);
+        }
+    }
+
+    /// Whether the server is known to agree that this is the slot.
+    pub(crate) fn is_held(&self, slot: u8) -> bool {
+        (self.told_slot || self.chose_slot) && slot == self.shown.own.held_slot()
     }
 
     /// Whether something would come of it.

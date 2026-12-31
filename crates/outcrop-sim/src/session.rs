@@ -109,15 +109,15 @@ pub(crate) fn receive(
     content: Res<Blocks>,
     mut storage: ResMut<Storage>,
 ) {
-    let here = clients.iter().filter_map(|(_, _, player, joining)| {
-        let name = player.map(|player| &player.name);
-        name.or(joining.map(|joining| &joining.name)).cloned()
-    });
-    let mut names: FxHashSet<String> = here.collect();
+    // Whoever leaves goes before anybody comes, or those who come back at once would find their
+    // own name taken.
+    let mut hellos = Vec::new();
+    let mut left = FxHashSet::default();
     for (entity, mut client, player, joining) in &mut clients {
         client.inbox.clear();
-        let hello = match read(&mut client, player.is_some() || joining.is_some()) {
-            Ok(hello) => hello,
+        match read(&mut client, player.is_some() || joining.is_some()) {
+            Ok(None) if joining.is_none() => {}
+            Ok(hello) => hellos.push((entity, hello)),
             Err(leave) => {
                 match leave {
                     Leave::Gone => tracing::info!(?player, "client left"),
@@ -126,8 +126,8 @@ pub(crate) fn receive(
                         client.dismiss(&reason);
                     }
                 }
-                if let Some(player) = player {
-                    names.remove(&player.name);
+                left.insert(entity);
+                if player.is_some() {
                     // Saved at the end of the tick, after their last moves. Without a view they
                     // hold on to no columns in the meantime.
                     commands.entity(entity).remove::<View>().insert(Leaving);
@@ -135,8 +135,21 @@ pub(crate) fn receive(
                     storage.take_player(entity);
                     commands.entity(entity).despawn();
                 }
-                continue;
             }
+        }
+    }
+    if hellos.is_empty() {
+        return;
+    }
+    let here = clients.iter().filter(|(entity, ..)| !left.contains(entity));
+    let here = here.filter_map(|(_, _, player, joining)| {
+        let name = player.map(|player| &player.name);
+        name.or(joining.map(|joining| &joining.name)).cloned()
+    });
+    let mut names: FxHashSet<String> = here.collect();
+    for (entity, hello) in hellos {
+        let Ok((_, mut client, _, joining)) = clients.get_mut(entity) else {
+            continue;
         };
         if let Some((name, _)) = &hello
             && !names.insert(name.clone())

@@ -429,6 +429,10 @@ fn serve(
     closing: &AtomicBool,
 ) -> Result<()> {
     let mut last = Ok(());
+    // Columns of saves that failed. The next save may be on its way already, with players who
+    // have what was taken out of these, so they go with that one. The server hears of the failure
+    // and sends them once more, which does no harm.
+    let mut owed: Vec<Arc<Column>> = Vec::new();
     for request in requests {
         // Answers to a server that is gone already go nowhere.
         match request {
@@ -437,8 +441,13 @@ fn serve(
                 players,
                 columns,
             } => {
-                last = store.save_together(&meta, &players, &columns);
+                owed.retain(|old| !columns.iter().any(|column| column.pos == old.pos));
+                owed.extend(columns.iter().cloned());
+                last = store.save_together(&meta, &players, &owed);
                 report(&last);
+                if last.is_ok() {
+                    owed.clear();
+                }
                 let _ = answers.send(Answer::Written {
                     columns,
                     players,
@@ -448,6 +457,11 @@ fn serve(
             Request::SaveColumns(columns) => {
                 last = store.save_columns(&columns);
                 report(&last);
+                // Not older ones after these.
+                owed.retain(|old| !columns.iter().any(|column| column.pos == old.pos));
+                if last.is_err() {
+                    owed.extend(columns.iter().cloned());
+                }
                 let _ = answers.send(Answer::Written {
                     columns,
                     players: Vec::new(),
@@ -602,7 +616,12 @@ pub(crate) fn save(
     }
     let mut wanted = std::mem::take(&mut storage.wanted);
     for (entity, name) in wanted.drain(..) {
-        storage.send(Request::LoadPlayer(entity, name));
+        // They may have left in this very tick, and the disk may fail.
+        if let Some(&data) = storage.left.get(&name) {
+            storage.players.insert(entity, Some(data));
+        } else {
+            storage.send(Request::LoadPlayer(entity, name));
+        }
     }
     storage.wanted = wanted;
 }
@@ -628,8 +647,10 @@ mod tests {
     };
     use outcrop_save::RedbStore;
     use outcrop_save::testing::{self, Faults};
-    use outcrop_types::{BiomeId, BlockPos, BlockState, Direction, LocalPos, WorldTime};
-    use outcrop_world::{ColumnStage, Section};
+    use outcrop_types::{
+        BiomeId, BlockPos, BlockState, Direction, ItemId, ItemStack, LocalPos, WorldTime,
+    };
+    use outcrop_world::{ColumnStage, PendingItem, Section};
     use proptest::prelude::*;
 
     use crate::{ServerConfig, Sim, TransportKind};
@@ -1088,6 +1109,77 @@ mod tests {
             let column = store.load_column(HERE.column()).unwrap().unwrap();
             assert_eq!(column.get(HERE), state("planks"));
         }
+    }
+
+    /// The players of the second save may have what was taken out of a column of the first.
+    #[test]
+    fn a_save_that_fails_goes_with_the_one_behind_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, saving, go_on) = slow(dir.path());
+        let mut sim = sim(TransportKind::Local, store);
+        let mut player = Player::join(&mut sim);
+        settle(&mut sim, &mut player);
+        set_block(&mut sim, HERE, state("clay"));
+        save_next_tick(&mut sim);
+        sim.tick();
+        assert_eq!(saving.recv_timeout(LONG).unwrap().len(), 1);
+        // The next one is on its way before anybody knows how the first ends.
+        set_block(&mut sim, THERE, state("bricks"));
+        save_next_tick(&mut sim);
+        sim.tick();
+        go_on.send(false).unwrap();
+        let mut both = saving.recv_timeout(LONG).unwrap();
+        both.sort_by_key(|column| column.pos != HERE.column());
+        assert_eq!(both.len(), 2);
+        assert_eq!(both[0].get(HERE), state("clay"));
+        assert_eq!(both[1].get(THERE), state("bricks"));
+        go_on.send(true).unwrap();
+        tick_until(&mut sim, &mut player, |sim, _| !sim.is_busy());
+        // Whatever comes now passes.
+        drop(go_on);
+        save_next_tick(&mut sim);
+        sim.tick();
+        tick_until(&mut sim, &mut player, |sim, _| !sim.is_busy());
+        assert_eq!(unsaved(&mut sim), 0);
+        sim.stop().unwrap();
+    }
+
+    /// The disk has nothing of them, as it fails, but the server does.
+    #[test]
+    fn who_comes_back_in_the_tick_they_leave_has_what_they_had() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, faults) = faulty(dir.path());
+        let mut sim = sim(TransportKind::Local, store);
+        let mut player = Player::join(&mut sim);
+        settle(&mut sim, &mut player);
+        faults.fail_writes(true);
+        let position = DVec3::new(6.5, 90.0, 7.5);
+        player.move_to(position, 0.5);
+        player.transport.send(ClientMsg::Goodbye).unwrap();
+        let mut again = Player::join(&mut sim);
+        settle(&mut sim, &mut again);
+        assert_eq!(again.welcome.map(|w| (w.0, w.1)), Some((position, 0.5)));
+        faults.fail_writes(false);
+        sim.stop().unwrap();
+    }
+
+    #[test]
+    fn items_that_nothing_is_known_about_wait_on_the_ground() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sim = sim(TransportKind::Local, open(dir.path()));
+        let mut player = Player::join(&mut sim);
+        settle(&mut sim, &mut player);
+        let coal = content().items.id("coal").unwrap();
+        let [strange, known] = [ItemId(60_000), coal].map(|item| PendingItem {
+            stack: ItemStack::new(item, 3).unwrap(),
+            position: HERE.min_corner(),
+            velocity: DVec3::ZERO,
+            left: 5,
+        });
+        let mut chunks = sim.world_mut().resource_mut::<Chunks>();
+        chunks.updates.items.load(&[strange, known]);
+        (0..10).for_each(|_| sim.tick());
+        assert_eq!(sim.dropped(), [strange.stack]);
     }
 
     /// Every block in the 3×3 columns around the origin that is not as the generator makes it.

@@ -3,7 +3,7 @@
 
 mod common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -13,13 +13,14 @@ use outcrop_client::{Action, ActionState, Client, ViewDistance};
 use outcrop_content::Content;
 use outcrop_jobs::JobPool;
 use outcrop_protocol::{
-    ClientMsg, ClientTransport, ColumnGenerator, ContainerId, HOTBAR_SLOTS, InventoryAction, Slot,
-    SlotRule,
+    ClientMsg, ClientTransport, ColumnGenerator, ContainerId, HOTBAR_SLOTS, InventoryAction,
+    PROTOCOL_VERSION, ServerMsg, Slot, SlotRule,
 };
 use outcrop_sim::inventory::{Container, ContainerKey, Slots};
 use outcrop_sim::{ServerConfig, Sim, TransportKind};
 use outcrop_types::{
-    BlockPos, ColumnPos, Direction, GameMode, ItemStack, TICK_SECONDS, TICKS_PER_SECOND,
+    BlockPos, ColumnPos, Direction, GameMode, ItemStack, PlayerId, Result, TICK_SECONDS,
+    TICKS_PER_SECOND, WorldTime,
 };
 use outcrop_world::{Column, ColumnStage};
 use proptest::prelude::*;
@@ -258,7 +259,8 @@ impl Game {
     }
 }
 
-const KINDS: [&str; 4] = ["stone", "planks", "coal", "iron_axe"];
+/// One of them gives way to the others.
+const KINDS: [&str; 5] = ["stone", "planks", "coal", "iron_axe", "fern"];
 
 fn stack(name: &str, count: u8) -> ItemStack {
     ItemStack::new(content().items.id(name).unwrap(), count).unwrap()
@@ -357,6 +359,82 @@ fn look_on(client: &mut Client, pos: BlockPos) {
     client
         .player
         .look(way.x.atan2(-way.z) as f32, way.y.asin() as f32);
+}
+
+#[test]
+fn a_button_held_down_on_a_plant_uses_up_one() {
+    each(GameMode::Survival, |mut game, delay| {
+        assert_eq!(game.give(0, stack("fern", 9)), None);
+        game.rest(delay);
+        look_on(&mut game.players[0].client, SPOT);
+        let mut actions = ActionState::default();
+        actions.press(Action::Place);
+        for _ in 0..3 * TICKS_PER_SECOND {
+            game.step_with([&actions, &ActionState::default()]);
+            actions.end_frame();
+            let own = game.players[0].client.items().own();
+            assert_eq!(own.get(0), Some(stack("fern", 8)));
+        }
+        game.rest(delay);
+        game.check();
+        assert_eq!(game.players[0].client.refused_edits(), 0);
+    });
+}
+
+/// The server, as far as somebody who has just joined hears of it.
+struct Script {
+    says: Arc<Mutex<VecDeque<ServerMsg>>>,
+    heard: Arc<Mutex<Vec<ClientMsg>>>,
+}
+
+impl ClientTransport for Script {
+    fn send(&mut self, msg: ClientMsg) -> Result<()> {
+        self.heard.lock().unwrap().push(msg);
+        Ok(())
+    }
+
+    fn try_recv(&mut self) -> Result<Option<ServerMsg>> {
+        Ok(self.says.lock().unwrap().pop_front())
+    }
+}
+
+#[test]
+fn a_slot_chosen_before_the_server_says_which_it_was_stays() {
+    for (chosen, seen) in [(None, 3), (Some(5), 5), (Some(0), 0)] {
+        let says = Arc::<Mutex<VecDeque<_>>>::default();
+        let heard = Arc::<Mutex<Vec<_>>>::default();
+        let script = Script {
+            says: Arc::clone(&says),
+            heard: Arc::clone(&heard),
+        };
+        let jobs = Arc::new(JobPool::new(1).unwrap());
+        let view = ViewDistance::new(2);
+        let mut client = Client::join(Box::new(script), content(), jobs, view).unwrap();
+        let hear = |client: &mut Client, msg| {
+            says.lock().unwrap().push_back(msg);
+            client.receive(&mut Screen::default(), None).unwrap();
+        };
+        let welcome = ServerMsg::Welcome {
+            protocol: PROTOCOL_VERSION,
+            player: PlayerId(1),
+            position: DVec3::new(0.5, 64.0, 0.5),
+            yaw: 0.0,
+            pitch: 0.0,
+            time: WorldTime(0),
+            game_mode: GameMode::Survival,
+        };
+        hear(&mut client, welcome);
+        if let Some(slot) = chosen {
+            assert!(client.hold(slot).unwrap());
+            let told = |msg: &ClientMsg| matches!(msg, ClientMsg::HeldSlot(told) if *told == slot);
+            assert!(heard.lock().unwrap().iter().any(told));
+        }
+        hear(&mut client, ServerMsg::HeldSlot(3));
+        assert_eq!(client.items().own().held_slot(), seen);
+        // Later the server has a reason.
+        hear(&mut client, ServerMsg::HeldSlot(7));
+        assert_eq!(client.items().own().held_slot(), 7);
+    }
 }
 
 #[test]
@@ -477,7 +555,7 @@ fn action() -> impl Strategy<Value = InventoryAction> {
 }
 
 fn some() -> impl Strategy<Value = ItemStack> {
-    (0_usize..4, 1_u8..=64).prop_map(|(kind, count)| {
+    (0..KINDS.len(), 1_u8..=64).prop_map(|(kind, count)| {
         let one = stack(KINDS[kind], 1);
         let most = content().items.get(one.item).unwrap().max_stack.get();
         stack(KINDS[kind], count.min(most))

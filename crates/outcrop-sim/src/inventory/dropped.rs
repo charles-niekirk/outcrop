@@ -14,7 +14,7 @@ use outcrop_content::{BlockRegistry, Content, ItemRegistry};
 use outcrop_physics::{Aabb, Body, BodyState, MoveIntent, Voxels, move_box, step};
 use outcrop_protocol::{DroppedItem, DroppedItems, ServerMsg};
 use outcrop_types::{
-    BlockPos, BlockState, ColumnPos, EntityId, ItemStack, TICK_SECONDS, TICKS_PER_SECOND,
+    BlockPos, BlockState, ColumnPos, EntityId, ItemId, ItemStack, TICK_SECONDS, TICKS_PER_SECOND,
 };
 use outcrop_world::PendingItem;
 use rustc_hash::FxHashMap;
@@ -48,6 +48,10 @@ const JOIN_REACH: f64 = 0.7;
 const THROW_SPEED: f64 = 12.0;
 /// On top of that, upwards.
 const THROW_LIFT: f64 = 2.0;
+/// This many lie in one column at most, so that looking for others to join stays cheap and the
+/// column can be saved. Nobody can throw anything into a full one, and nothing slides into it. A
+/// block that is broken there takes the place of what would have vanished first.
+const MOST_IN_COLUMN: usize = 256;
 /// Clients hear nothing new of items while they have this many unread messages. What they have
 /// missed they are told later.
 const UNREAD: usize = 64;
@@ -109,10 +113,38 @@ impl Ground {
         });
     }
 
+    /// How many stacks lie in a column.
+    fn count_in(&self, pos: ColumnPos) -> usize {
+        self.columns().filter(|column| *column == pos).count()
+    }
+
+    /// Makes sure that one more can lie in a column.
+    fn make_room(&mut self, pos: ColumnPos) {
+        if self.count_in(pos) >= MOST_IN_COLUMN {
+            let there = self.items.iter().enumerate();
+            let there = there.filter(|(_, item)| item.column() == pos);
+            if let Some((first, _)) = there.min_by_key(|(_, item)| item.left) {
+                self.items.remove(first);
+            }
+        }
+    }
+
     /// A column has come back with these.
     pub fn load(&mut self, items: &[PendingItem]) {
         for &item in items {
             self.put(item, 0);
+        }
+    }
+
+    /// Puts an item that has just moved back to where it was, `before` in `column`, if it has come
+    /// into another column that is full. Then it falls on this side.
+    fn keep_out(&mut self, i: usize, before: DVec3, column: ColumnPos) {
+        let now = self.items[i].column();
+        // It counts there already.
+        if now != column && self.count_in(now) > MOST_IN_COLUMN {
+            let body = &mut self.items[i].body;
+            body.position = before;
+            (body.velocity.x, body.velocity.z) = (0.0, 0.0);
         }
     }
 
@@ -138,14 +170,19 @@ impl Ground {
         self.items.retain(|item| item.column() != pos);
     }
 
+    pub fn stacks(&self) -> impl Iterator<Item = ItemStack> {
+        self.items.iter().map(|item| item.stack)
+    }
+
     /// How many items there are, counting each of a stack.
     pub fn count(&self, stack: impl Fn(ItemStack) -> bool) -> u64 {
         let found = self.items.iter().filter(|item| stack(item.stack));
         found.map(|item| u64::from(item.stack.count.get())).sum()
     }
 
-    /// Joins items that lie close to each other, as far as one stack holds them.
-    fn join(&mut self, items: &ItemRegistry) {
+    /// Joins items that lie close to each other, as far as one stack holds them. `most` says how
+    /// many that are, if anything is known about the item.
+    fn join(&mut self, most: impl Fn(ItemId) -> Option<u8>) {
         let Self {
             items: all, order, ..
         } = self;
@@ -163,13 +200,9 @@ impl Ground {
                 let (start, end) = all.split_at_mut(second);
                 let (first, second) = (&mut start[first], &mut end[0]);
                 let way = (first.body.position - second.body.position).abs();
-                let count = first
-                    .stack
-                    .count
-                    .get()
-                    .saturating_add(second.stack.count.get());
+                let count = (first.stack.count.get()).checked_add(second.stack.count.get());
                 let fits = |stack: ItemStack| {
-                    (items.get(stack.item)).is_some_and(|props| count <= props.max_stack.get())
+                    count.is_some_and(|count| most(stack.item).is_some_and(|most| count <= most))
                 };
                 if first.left == 0
                     || second.left == 0
@@ -218,13 +251,14 @@ impl Chunks {
             velocity: DVec3::new(part(40), 2.5, part(52)),
             left: LIFETIME,
         };
+        self.updates.items.make_room(pos.column());
         self.updates.items.put(item, WAIT);
     }
 
     /// Whether anything can be thrown there.
     pub fn has_ground(&self, pose: &Pose) -> bool {
         let column = BlockPos::containing(pose.position).column();
-        self.get(column).is_some()
+        self.get(column).is_some() && self.updates.items.count_in(column) < MOST_IN_COLUMN
     }
 
     /// Has a player throw something the way they look. Returns it if there is nowhere to go.
@@ -259,13 +293,20 @@ pub(crate) fn update(
     // Taken out, as they look at the world.
     let mut ground = std::mem::take(&mut chunks.updates.items);
     ground.clock = ground.clock.wrapping_add(1);
-    for item in &mut ground.items {
+    for i in 0..ground.items.len() {
+        let item = &mut ground.items[i];
+        // Nobody can see or have what the packs do not know. It waits for them to know it again.
+        if items.get(item.stack.item).is_none() {
+            continue;
+        }
         item.left = item.left.saturating_sub(1);
         item.wait = item.wait.saturating_sub(1);
         if item.left == 0 {
             continue;
         }
+        let (before, column) = (item.body.position, item.column());
         if item.wait == 0 && be_drawn(item, &chunks, blocks, items, &mut players) {
+            ground.keep_out(i, before, column);
             continue;
         }
         let looks = ground
@@ -275,7 +316,6 @@ pub(crate) fn update(
         if item.still && !looks {
             continue;
         }
-        let before = item.body.position;
         let voxels = Voxels::new(blocks, |pos| Some(chunks.get(pos.column())?.get(pos)));
         step(
             &mut item.body,
@@ -287,10 +327,11 @@ pub(crate) fn update(
         if item.body.position != before {
             item.version += 1;
         }
+        ground.keep_out(i, before, column);
     }
     ground.items.retain(|item| item.left > 0);
     if ground.clock.is_multiple_of(JOIN_EVERY) {
-        ground.join(items);
+        ground.join(|item| Some(items.get(item)?.max_stack.get()));
     }
     chunks.updates.items = ground;
 }
@@ -394,5 +435,55 @@ pub(crate) fn send(chunks: Res<Chunks>, mut players: Query<(&mut Client, &View, 
             }
         }
         lists[0] = Some(list);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lying(stacks: &[(u16, u8, u16)]) -> Ground {
+        let mut ground = Ground::default();
+        for &(item, count, damage) in stacks {
+            let mut stack = ItemStack::new(ItemId(item), count).unwrap();
+            stack.damage = damage;
+            let item = PendingItem {
+                stack,
+                position: DVec3::new(0.5, 64.0, 0.5),
+                velocity: DVec3::ZERO,
+                left: LIFETIME,
+            };
+            ground.put(item, 0);
+        }
+        ground
+    }
+
+    fn left(ground: &Ground) -> Vec<(u16, u8, u16)> {
+        let stacks = ground.stacks();
+        let stacks = stacks.map(|stack| (stack.item.0, stack.count.get(), stack.damage));
+        stacks.collect()
+    }
+
+    #[test]
+    fn stacks_join_up_to_the_most_that_a_count_can_be() {
+        let mut ground = lying(&[(1, 200, 0), (1, 100, 0), (1, 55, 0)]);
+        ground.join(|_| Some(255));
+        assert_eq!(left(&ground), [(1, 255, 0), (1, 100, 0)]);
+    }
+
+    #[test]
+    fn only_what_is_alike_and_known_joins() {
+        let stacks = [
+            (1, 2, 0),
+            (1, 3, 5),
+            (2, 4, 0),
+            (3, 1, 0),
+            (1, 6, 5),
+            (3, 1, 0),
+        ];
+        let mut ground = lying(&stacks);
+        ground.join(|item| (item != ItemId(3)).then_some(64));
+        let expected = [(1, 2, 0), (1, 9, 5), (2, 4, 0), (3, 1, 0), (3, 1, 0)];
+        assert_eq!(left(&ground), expected);
     }
 }

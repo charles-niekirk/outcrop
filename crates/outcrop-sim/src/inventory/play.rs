@@ -5,14 +5,21 @@ use outcrop_content::ItemRegistry;
 use outcrop_protocol::{ClientMsg, InventoryAction, InventorySlots, PlayerItems, ServerMsg};
 use outcrop_types::ItemStack;
 
-use super::{Container, Containers, Inventory, Reach, Viewing, transact};
+use super::{Container, Containers, Inventory, Reach, SLOTS, Viewing, transact};
 use crate::chunks::Chunks;
 use crate::session::{Client, Pose};
+
+/// Stacks that a player can throw per tick and go on like that. More than anyone needs.
+const THROWS_PER_TICK: f32 = 1.0;
+/// This many at once: all that somebody can carry.
+const MOST_THROWS: f32 = (SLOTS + 1) as f32;
 
 /// What a player has, and what their client believes that to be.
 #[derive(Component)]
 pub(crate) struct Carrier {
     pub inventory: Inventory,
+    /// How many more stacks they can throw now.
+    throws: f32,
     /// The number of the last action or edit that used items, or tried to.
     answered: u32,
     /// The client has to hear what is in the slots.
@@ -32,12 +39,18 @@ impl Carrier {
         }
         Self {
             inventory,
+            throws: MOST_THROWS,
             answered: 0,
             owed: true,
             revision: 0,
             own: PlayerItems::default(),
             open: Vec::new(),
         }
+    }
+
+    /// A tick has passed.
+    pub fn rest(&mut self) {
+        self.throws = (self.throws + THROWS_PER_TICK).min(MOST_THROWS);
     }
 
     /// Something that the client has done with its items is decided, one way or the other.
@@ -75,7 +88,7 @@ impl Hands<'_> {
                     return;
                 }
                 // Otherwise it would be gone.
-                if matches!(action, InventoryAction::Drop { .. }) && !chunks.has_ground(self.pose) {
+                if matches!(action, InventoryAction::Drop { .. }) && !self.can_throw(chunks) {
                     return;
                 }
                 let open = self.viewing.opened();
@@ -87,22 +100,39 @@ impl Hands<'_> {
                 };
                 let done = transact(&mut reach, action, items, self.creative);
                 if let Ok(Some(thrown)) = done {
-                    chunks.throw(thrown, self.pose);
+                    self.throw(thrown, chunks);
                 }
             }
             _ => {}
         }
     }
 
+    /// Whether the player may throw one more stack, and there is somewhere for it to go.
+    fn can_throw(&self, chunks: &Chunks) -> bool {
+        self.carrier.throws >= 1.0 && chunks.has_ground(self.pose)
+    }
+
+    /// Returns what cannot be thrown.
+    fn throw(&mut self, stack: ItemStack, chunks: &mut Chunks) -> Option<ItemStack> {
+        if !self.can_throw(chunks) {
+            return Some(stack);
+        }
+        self.carrier.throws -= 1.0;
+        chunks.throw(stack, self.pose)
+    }
+
     /// Leaves whatever is open. What hangs on the pointer goes back to the slots, or to the ground
-    /// if there is no room. If there is no ground either it stays, and is saved like that.
+    /// if there is no room. If it cannot be thrown either it stays, and is saved like that.
     pub fn close(&mut self, chunks: &mut Chunks, items: &ItemRegistry) {
         self.viewing.close();
-        let own = &mut self.carrier.inventory;
-        if let Some(stack) = own.cursor() {
-            own.set_cursor(None);
-            let left = own.add(stack, items);
-            own.set_cursor(left.and_then(|left| chunks.throw(left, self.pose)));
+        let mut reach = Reach {
+            own: &mut self.carrier.inventory,
+            open: None,
+        };
+        let left = transact(&mut reach, &InventoryAction::Close, items, self.creative);
+        if let Ok(Some(left)) = left {
+            let kept = self.throw(left, chunks);
+            self.carrier.inventory.set_cursor(kept);
         }
     }
 }
@@ -148,6 +178,7 @@ pub(crate) fn send(
             revision,
             own,
             open,
+            throws: _,
         } = &mut *carrier;
         if own != inventory.items() {
             *own = *inventory.items();

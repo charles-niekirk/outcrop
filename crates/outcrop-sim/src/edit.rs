@@ -198,13 +198,22 @@ pub(crate) fn apply(
                     let state = placed_state(blocks, |pos| get(chunks, pos), pos, state);
                     (pos, state)
                 })
+                // Nothing would come of it but one item less.
+                .filter(|&(pos, state)| get(chunks, pos) != Some(state))
                 .filter(|&(pos, state)| {
                     let props = blocks.props(state);
                     let mut bodies = feet.iter().map(|feet| Body::PLAYER.bounds(*feet));
                     !bodies.any(|body| is_in_the_way(props, pos, &body))
                 });
+            let before = into.and_then(|(pos, _)| get(chunks, pos));
             let accepted = into.is_some_and(|(pos, state)| set(chunks, blocks, pos, state));
             if !*creative {
+                // What had to give way is not lost, unless nobody could have had it.
+                if let (Some((pos, _)), Some(before)) = (into.filter(|_| accepted), before)
+                    && is_breakable(blocks.props(before))
+                {
+                    chunks.drop_loot(content, pos, before);
+                }
                 if let Some(held) = held.filter(|_| accepted) {
                     let slot = carrier.inventory.held_slot();
                     carrier.inventory.use_one(slot, held.item);

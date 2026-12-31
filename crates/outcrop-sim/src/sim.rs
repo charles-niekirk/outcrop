@@ -187,6 +187,12 @@ impl Sim {
         chunks.updates.items.count(|stack| stack.item == item)
     }
 
+    /// Everything that lies on the ground of the loaded world.
+    pub fn dropped(&self) -> Vec<ItemStack> {
+        let chunks = self.world.resource::<Chunks>();
+        chunks.updates.items.stacks().collect()
+    }
+
     /// The world's time.
     pub fn time(&self) -> WorldTime {
         self.world.resource::<WorldInfo>().0.time

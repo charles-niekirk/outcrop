@@ -175,7 +175,7 @@ impl Client {
         if !self.joined || usize::from(slot) >= HOTBAR_SLOTS {
             return Ok(false);
         }
-        if slot == self.items.own().held_slot() {
+        if self.items.is_held(slot) {
             return Ok(true);
         }
         let sent = self.tell(ClientMsg::HeldSlot(slot))?;
@@ -314,7 +314,7 @@ impl Client {
                 self.falling.hear(blocks);
             }
             ServerMsg::InventorySlots(slots) => self.items.hear(&slots, &self.content),
-            ServerMsg::HeldSlot(slot) => self.items.hold(slot),
+            ServerMsg::HeldSlot(slot) => self.items.hear_slot(slot),
             ServerMsg::ContainerOpened { container, rules } => {
                 (self.items).hear_open(Some((container, rules)), &self.content);
             }

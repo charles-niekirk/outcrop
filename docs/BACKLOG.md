@@ -98,7 +98,8 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - In a world from before PR-303, all explored land that was never edited gets trees, plants and ruins when it is loaded again, as only edited columns are saved. Edited ones stay bare, and crowns and boulders can end at their border (`outcrop-sim/src/chunks.rs`, `outcrop-worldgen`, review of PR-303).
 - Two kinds of ruins with a different `every` can be put into the same column, one through the other. The base pack has only one `every` (`outcrop-worldgen/src/features/ruin.rs`, review of PR-303).
 - If no good start is found, the one at (0, 0) ignores features and may be inside a tree or a boulder (`spawn_within` in `outcrop-worldgen/src/lib.rs`, review of PR-303).
-- Plants that are built over or washed away leave no item, only blocks that somebody breaks and falling ones that shatter do (`Chunks::drop_loot` in `outcrop-sim/src/inventory/dropped.rs`, PR-401; PR-404 may settle it with the loot tables).
+- Plants that water or falling blocks take the place of leave no item (`outcrop-sim/src/blocks/`, PR-401; PR-404 may settle it with the loot tables).
 - Picking up and throwing items makes no sound (`outcrop-client/src/sound.rs`, PR-401).
 - The server checks that a placed block is the one in the hand, but takes any state of it that the client asks for (`is_placeable` in `outcrop-sim/src/edit.rs`, PR-401). PR-405 has to look at this before a state can hold anything of worth.
 - Something thrown straight down lies within reach and comes back after two seconds (`outcrop-sim/src/inventory/dropped.rs`, PR-401).
+- A connection that is dead but not closed holds its player's name, so they cannot come back until it ends. The first network transport needs a timeout, or has to let the new connection take over (`receive` in `outcrop-sim/src/session.rs`, review of PR-401).

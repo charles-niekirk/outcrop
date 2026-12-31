@@ -136,7 +136,7 @@ impl Edit {
     }
 
     /// `None` if the block cannot be fixed there, or if the server would refuse, as it does if the
-    /// block would be inside the player, whose box is `body`.
+    /// same is there already, or if the block would be inside the player, whose box is `body`.
     pub fn placing(
         world: &ClientWorld,
         blocks: &BlockRegistry,
@@ -154,7 +154,8 @@ impl Edit {
         };
         let state = turned(blocks, block, face, aim)?;
         let state = placed_state(blocks, |pos| world.block(pos), pos, state);
-        (!is_in_the_way(blocks.props(state), pos, body)).then_some(Self {
+        let is_there = world.block(pos) == Some(state);
+        (!is_there && !is_in_the_way(blocks.props(state), pos, body)).then_some(Self {
             pos,
             state,
             ask: Ask::Place {

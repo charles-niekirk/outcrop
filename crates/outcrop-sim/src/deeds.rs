@@ -49,6 +49,7 @@ pub(crate) fn apply(
         let (mut client, mut pose, mut steps, mut editor, mut carrier, mut viewing) = player;
         let mut judge = Judge::new(&mut steps, lost, creative);
         editor.rest();
+        carrier.rest();
         // Taken out, because corrections go to the same client.
         let inbox = std::mem::take(&mut client.inbox);
         for msg in &inbox {

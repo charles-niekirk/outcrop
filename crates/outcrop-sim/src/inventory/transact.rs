@@ -84,6 +84,8 @@ pub fn transact(
         }
         InventoryAction::Drop { from, count } => {
             let stack = reach.get(from)?.ok_or(Refused)?;
+            // On the ground nobody could see it, or pick it up.
+            props(stack, items)?;
             let left = stack.count.get().checked_sub(count).ok_or(Refused)?;
             let thrown = of(stack, count).ok_or(Refused)?;
             reach.set(from, of(stack, left));
@@ -172,7 +174,13 @@ pub fn transact(
                 return Ok(None);
             };
             reach.own.set_cursor(None);
-            return Ok(reach.own.add(stack, items));
+            let left = reach.own.add(stack, items);
+            if props(stack, items).is_err() {
+                // Without room it stays on the pointer.
+                reach.own.set_cursor(left);
+                return Ok(None);
+            }
+            return Ok(left);
         }
         // Newer than this server.
         _ => return Err(Refused),
