@@ -151,6 +151,8 @@ pub struct Shell {
     audio: Option<AudioEngine>,
     /// Which of [`Action::REBINDABLE`] waits for a button.
     capture: Option<usize>,
+    /// Whether the inventory has been opened and the server not yet told that it is closed.
+    inventory: bool,
     shift: bool,
     /// The command key, or the one with the system's logo. Not Control, which some keyboards
     /// report while AltGr types a character, and whose shortcuts give no characters anyway.
@@ -226,6 +228,7 @@ impl Shell {
             input: Input::default(),
             audio: Some(audio),
             capture: None,
+            inventory: false,
             shift: false,
             command: false,
             pointer: None,
@@ -288,7 +291,12 @@ impl Shell {
 
     pub fn key(&mut self, key: KeyCode, is_down: bool, repeat: bool, text: Option<&str>) {
         match key {
-            KeyCode::ShiftLeft | KeyCode::ShiftRight => self.shift = is_down,
+            KeyCode::ShiftLeft | KeyCode::ShiftRight => {
+                self.shift = is_down;
+                if self.in_menu() {
+                    self.ui.push(UiEvent::Shift(is_down));
+                }
+            }
             KeyCode::SuperLeft | KeyCode::SuperRight => self.command = is_down,
             _ => {}
         }
@@ -311,7 +319,17 @@ impl Shell {
             return;
         }
         let typing = self.ui.text_area().is_some();
-        if let Some(action) = MenuAction::of(key, self.shift, typing) {
+        let action = MenuAction::of(key, self.shift, typing);
+        // The keys of the menus come first, but for the two that only item slots know.
+        if matches!(
+            action,
+            None | Some(MenuAction::Alternate | MenuAction::Mark)
+        ) && !typing
+            && self.inventory_button(Button::Key(key), repeat)
+        {
+            return;
+        }
+        if let Some(action) = action {
             if repeat && !action.repeats() {
                 return;
             }
@@ -358,7 +376,12 @@ impl Shell {
         let button = match button {
             MouseButton::Left => PointerButton::Primary,
             MouseButton::Right => PointerButton::Secondary,
-            _ => return,
+            other => {
+                if is_down {
+                    self.inventory_button(Button::Mouse(other), false);
+                }
+                return;
+            }
         };
         self.ui.push(if is_down {
             UiEvent::Press(button)
@@ -407,6 +430,7 @@ impl Shell {
     pub fn focus_lost(&mut self) {
         self.input.release_all();
         (self.shift, self.command) = (false, false);
+        self.ui.push(UiEvent::Shift(false));
         if self.state == State::Playing && self.screens.is_empty() {
             self.open_pause();
         }
@@ -439,6 +463,7 @@ impl Shell {
         {
             self.open_pause();
         }
+        self.open_inventory();
         self.run_screens(dt as f32);
         self.draw(target, dt, scale);
         self.input.end_frame();
@@ -454,7 +479,9 @@ impl Shell {
         self.ctx.menu.values = shown.clone();
         self.ui
             .resize(self.size, chosen_scale(self.settings.video.ui_scale));
+        self.fill_items();
         self.screens.frame(&mut self.ui, &mut self.ctx);
+        self.use_items();
         if self.ctx.menu.values != shown {
             self.take_values(&shown);
         }
@@ -476,6 +503,7 @@ impl Shell {
 
     /// What the player sees besides the world while they are in it.
     fn show_hud(&mut self) {
+        self.name_items();
         let Some(Running { game, title: false }) = &mut self.running else {
             return;
         };
@@ -492,6 +520,9 @@ impl Shell {
                 selected: i == own.held_slot(),
             };
         }
+        let item = own.held().map(|held| held.item);
+        let name = item.map_or("", |item| self.ctx.items.catalog.name(item));
+        (self.hud.held_name).update(own.held_slot(), item, name, self.ctx.elapsed);
         self.hud.draw(&mut self.ui);
     }
 
@@ -876,6 +907,7 @@ impl Shell {
             game.set_audio(audio);
         }
         self.screens.clear(&mut self.ui);
+        self.hud.held_name.clear();
         self.running = Some(Running { game, title: false });
         self.input.release_all();
         self.wants_mouse = false;
@@ -922,6 +954,8 @@ impl Shell {
 
     /// Leaves the world that is being played. It is saved before anything else happens.
     fn leave(&mut self, quit: bool) {
+        self.close_inventory();
+        self.inventory = false;
         let Some(running) = self.running.take() else {
             return;
         };
@@ -1089,6 +1123,7 @@ impl Shell {
     /// Saves everything and ends. Waits for it.
     pub fn close(mut self) -> Result<()> {
         let mut failure = self.failure.take();
+        self.close_inventory();
         if let Some(running) = self.running.take()
             && let Err(error) = running.game.close()
         {
@@ -1166,6 +1201,8 @@ fn event(action: MenuAction, repeat: bool) -> UiEvent {
         MenuAction::Previous => UiEvent::Previous,
         MenuAction::Confirm => UiEvent::Confirm,
         MenuAction::Cancel => UiEvent::Cancel,
+        MenuAction::Alternate => UiEvent::Alternate,
+        MenuAction::Mark => UiEvent::Mark,
         MenuAction::Backspace => UiEvent::Edit(EditKey::Backspace),
         MenuAction::Delete => UiEvent::Edit(EditKey::Delete),
         MenuAction::Home => UiEvent::Edit(EditKey::Home),
@@ -1221,5 +1258,6 @@ fn tilde(path: &Path, home: Option<OsString>) -> String {
     }
 }
 
+mod inventory;
 #[cfg(test)]
 mod tests;

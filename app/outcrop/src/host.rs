@@ -47,6 +47,15 @@ impl Host {
         }
     }
 
+    /// The server of a stepped game, for tests to hear from it what it believes.
+    #[cfg(test)]
+    pub fn sim(&mut self) -> Option<&mut Sim> {
+        match self {
+            Self::Live(_) => None,
+            Self::Stepped(stepped) => Some(&mut stepped.sim),
+        }
+    }
+
     /// A twentieth of a second has passed. A live server has its own clock.
     pub fn tick(&mut self) {
         match self {

@@ -7,7 +7,7 @@ use bytemuck::Zeroable as _;
 use rustc_hash::{FxHashSet, FxHasher};
 
 use crate::{
-    Anchor, Art, DrawList, Lang, PointerButton, Rect, Text, UiEvent, Width,
+    Anchor, Art, DrawList, Lang, PointerButton, Rect, Slot, Text, UiEvent, Width,
     art::{self, Slice},
     draw::{Colour, Quad, SLICE_QUADS, WHITE},
     focus::{Fired, Id, Kind, List, Memory, Widget, needs_reader},
@@ -45,6 +45,14 @@ pub fn scale_for(size: (u32, u32), chosen: Option<u32>) -> u32 {
     let fits = (size.0 / SMALLEST.0).min(size.1 / SMALLEST.1);
     let fits = fits.clamp(1, MAX_SCALE);
     chosen.map_or(fits, |chosen| chosen.clamp(1, fits))
+}
+
+/// A click next to all widgets: with which button, and where it went down and came up.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Missed {
+    pub button: PointerButton,
+    pub from: (i32, i32),
+    pub to: (i32, i32),
 }
 
 /// Where the next thing goes.
@@ -121,6 +129,16 @@ pub struct Ui {
     pub(crate) scroll_rest: f32,
     pub(crate) has_keyboard: bool,
     pub(crate) preedit: String,
+    /// Whether the key of [`UiEvent::Shift`] is held.
+    pub(crate) shift: bool,
+    /// Whether what the player did last was done with the pointer.
+    pub(crate) by_pointer: bool,
+    /// A click next to all widgets in this frame: the button, where it went down and came up.
+    pub(crate) outside: Option<Missed>,
+    /// A button of the pointer is down, as far as [`Self::push`] has heard.
+    button_down: bool,
+    /// What hangs on the pointer in this frame.
+    carried: Option<Slot>,
     /// Seconds since the caret last moved.
     pub(crate) caret_age: f32,
     /// Where text is being typed.
@@ -167,6 +185,11 @@ impl Ui {
             scroll_rest: 0.0,
             has_keyboard: true,
             preedit: String::new(),
+            shift: false,
+            by_pointer: true,
+            outside: None,
+            button_down: false,
+            carried: None,
             caret_age: 0.0,
             caret: None,
             memory: Memory::default(),
@@ -209,9 +232,15 @@ impl Ui {
     /// Something that the player did. It is acted on in the next frame, or in a later one if
     /// something before it has to be acted on first. Nothing gets lost.
     pub fn push(&mut self, event: UiEvent) {
-        // Mice report hundreds of places a second, and only the last one matters.
-        if let (UiEvent::Pointer { .. }, Some(last @ UiEvent::Pointer { .. })) =
-            (event, self.queue.back_mut())
+        match event {
+            UiEvent::Press(_) => self.button_down = true,
+            UiEvent::Release(_) | UiEvent::PointerGone => self.button_down = false,
+            _ => {}
+        }
+        // Mice report hundreds of places a second, and only the last one matters, unless a button
+        // is down: then every slot that is dragged over counts.
+        if let (false, UiEvent::Pointer { .. }, Some(last @ UiEvent::Pointer { .. })) =
+            (self.button_down, event, self.queue.back_mut())
         {
             *last = event;
         } else if self.queue.len() < MAX_EVENTS {
@@ -242,6 +271,11 @@ impl Ui {
         self.lang = lang;
     }
 
+    /// The texts, for whoever has to look some up before the screens do.
+    pub fn lang(&self) -> &Lang {
+        &self.lang
+    }
+
     /// Whether events wait for the next frame.
     pub fn is_busy(&self) -> bool {
         !self.queue.is_empty()
@@ -262,6 +296,8 @@ impl Ui {
         self.preedit.clear();
         self.pointer = None;
         self.scroll_rest = 0.0;
+        self.shift = false;
+        self.button_down = false;
     }
 
     pub(crate) fn is_live(&self) -> bool {
@@ -287,6 +323,8 @@ impl Ui {
         self.live = live;
         self.fired = None;
         self.cancelled = false;
+        self.outside = None;
+        self.carried = None;
         if live {
             self.memory.moved |= std::mem::take(&mut self.resized);
             self.take_input();
@@ -322,7 +360,10 @@ impl Ui {
     pub(crate) fn end(&mut self, memory: &mut Memory) {
         if self.live {
             let ended = self.memory.ended.take();
-            self.memory.used |= self.fired.is_some() || self.cancelled || ended.is_some();
+            // A drag over a slot changes nothing about which widgets there are.
+            let fired = self.fired.is_some_and(|(_, fired)| fired != Fired::Over);
+            self.memory.used |=
+                fired || self.cancelled || self.outside.is_some() || ended.is_some();
         }
         let editing = self.memory.editing.as_ref().map(|editing| editing.id);
         if let Some(id) = editing {
@@ -341,6 +382,7 @@ impl Ui {
                 self.preedit.clear();
             }
             self.mark_focus();
+            self.draw_carried();
         }
         std::mem::swap(&mut self.memory, memory);
     }
@@ -353,9 +395,55 @@ impl Ui {
         };
         let around = widget.rect.grown(art::FOCUS_REACH);
         self.list.slice(around, art::FOCUS, WHITE, widget.clip);
-        if self.has_tip {
+        if self.has_tip && self.carried.is_none() {
             self.draw_tip(widget);
         }
+    }
+
+    /// Over everything else: the stack on the pointer, at the pointer, or beside the focus for
+    /// whoever does without one.
+    fn draw_carried(&mut self) {
+        let Some(carried) = self.carried else { return };
+        let by_pointer = self.by_pointer.then(|| self.pointed()).flatten();
+        let focus = self.memory.focus.and_then(|id| self.memory.find(id));
+        let at = match (by_pointer, focus) {
+            (Some((x, y)), _) => Some((x - 8, y - 8)),
+            (None, Some(widget)) => Some((widget.rect.x + 8, widget.rect.y + 8)),
+            (None, None) => None,
+        };
+        if let Some((x, y)) = at {
+            self.clip = self.screen();
+            self.draw_stack(Rect::new(x - 2, y - 2, 20, 20), &carried);
+        }
+    }
+
+    /// Draws this stack as what hangs on the pointer, at the end of the frame.
+    pub(crate) fn carry(&mut self, stack: Slot) {
+        self.carried = Some(stack);
+    }
+
+    /// Whether the key is held that sends stacks across, see [`UiEvent::Shift`].
+    pub(crate) fn shift(&self) -> bool {
+        self.shift
+    }
+
+    /// Whether what the player did last was done with the pointer, and not with directions and
+    /// buttons.
+    pub(crate) fn by_pointer(&self) -> bool {
+        self.by_pointer
+    }
+
+    /// Whether a button of the pointer is down on a widget of this screen.
+    pub(crate) fn is_held(&self) -> bool {
+        self.live && self.memory.held.is_some()
+    }
+
+    /// The button with which the player has just clicked next to all widgets and outside of
+    /// `rect`, as far as they went down and came up there.
+    pub(crate) fn clicked_outside(&self, rect: Rect) -> Option<PointerButton> {
+        let Missed { button, from, to } = self.outside?;
+        let is_out = |(x, y): (i32, i32)| !rect.contains(x, y);
+        (is_out(from) && is_out(to)).then_some(button)
     }
 
     fn draw_tip(&mut self, of: Widget) {
@@ -748,6 +836,21 @@ impl Ui {
         let clip = self.clip;
         self.clip = clip.intersect(rect);
         let (result, _) = self.nested(Layout::new(rect), contents);
+        self.clip = clip;
+        result
+    }
+
+    /// Like [`Self::inside`], with this much kept free along each edge, where the marks of the
+    /// focus may still be drawn.
+    pub(crate) fn within<R>(
+        &mut self,
+        rect: Rect,
+        padding: i32,
+        contents: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let clip = self.clip;
+        self.clip = clip.intersect(rect);
+        let (result, _) = self.nested(Layout::new(rect.grown(-padding)), contents);
         self.clip = clip;
         result
     }

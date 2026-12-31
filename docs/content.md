@@ -198,6 +198,9 @@ plays. The frames of a fluid have the same mean colour, which the water's waves 
 
 A block that is broken becomes the item that places it, the first by name if there are several.
 
+The player reads `item.<id>` of `lang/en.ron` as the name of an item. One without such a text is
+called by its id, with spaces for underscores.
+
 ## Biomes
 
 A biome says in which climate it lies, what the ground is made of there, and which colours grass,

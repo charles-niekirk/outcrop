@@ -82,14 +82,6 @@ impl Overlay {
             player.pitch.to_degrees(),
             player.velocity.length()
         )?;
-        let items = client.items();
-        writeln!(
-            text,
-            "holding   {} of {}  (slot {})",
-            items.held().map_or(0, |held| held.count.get()),
-            client.held().unwrap_or("nothing"),
-            items.own().held_slot() + 1,
-        )?;
         writeln!(
             text,
             "columns   {} here, {} needed",
@@ -146,10 +138,11 @@ impl Overlay {
         )?;
         write!(
             text,
-            "\n{}\nleft: break  right: place  wheel, X, C: which block\n\
-             F: fly or walk  click: look  Esc: menu\nO: hide this  V: culling view  T: later",
+            // Short, or the whole would reach down to the hotbar in a window of 720 lines.
+            "\n{}\n1-9, wheel: slot  E: inventory  Q: throw  F: fly\n\
+             Esc: menu  O: hide this  V: culling view  T: later",
             if player.is_flying() {
-                "flying: WASD, Space/E up, Ctrl/Q down, Shift fast"
+                "flying: WASD, Space up, Ctrl down, Shift fast"
             } else {
                 "on foot: WASD, Space jump, Ctrl sneak, Shift sprint"
             }

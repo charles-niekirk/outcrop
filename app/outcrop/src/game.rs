@@ -447,6 +447,12 @@ impl Game {
         &mut self.client
     }
 
+    /// The server of a [`Timing::Stepped`] game.
+    #[cfg(test)]
+    pub fn sim(&mut self) -> Option<&mut outcrop_sim::Sim> {
+        self.host.sim()
+    }
+
     /// Asks for GPU times in [`FrameReport::render`]. Frames with the overlay have them anyway.
     pub fn time_gpu(&mut self, on: bool) {
         self.renderer.set_gpu_timing(on);

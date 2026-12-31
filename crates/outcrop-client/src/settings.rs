@@ -101,17 +101,35 @@ impl Default for Controls {
 
 impl Controls {
     /// The buttons of this action: the player's, or else the usual ones.
+    ///
+    /// An action that came after the player chose their keys does not take one of them away, so
+    /// it may be left without any.
     pub fn buttons(&self, action: Action) -> Vec<Button> {
-        let chosen = self.keys.get(action.name()).into_iter().flatten();
-        let chosen: Vec<_> = chosen.filter_map(|name| Button::from_name(name)).collect();
-        // Nothing may be left without a button.
+        let chosen: Vec<_> = self.chosen(action).collect();
+        // Nothing that the player had may be left without a button.
         if !chosen.is_empty() && Action::REBINDABLE.contains(&action) {
             return chosen;
         }
+        let gives_way = action == Action::Inventory
+            || action == Action::Drop
+            || Action::SLOTS.contains(&action);
         let defaults = Bindings::default().buttons.into_iter();
         defaults
             .filter_map(|(button, of)| (of == action).then_some(button))
+            .filter(|&button| !(gives_way && self.is_taken(button)))
             .collect()
+    }
+
+    /// The buttons that the player has named for an action, as far as they are known.
+    fn chosen(&self, action: Action) -> impl Iterator<Item = Button> {
+        let names = self.keys.get(action.name()).into_iter().flatten();
+        names.filter_map(|name| Button::from_name(name))
+    }
+
+    /// Whether the player has given this button to something.
+    fn is_taken(&self, button: Button) -> bool {
+        (Action::REBINDABLE.iter())
+            .any(|&action| self.chosen(action).any(|chosen| chosen == button))
     }
 
     /// Gives the action this button alone. Does nothing if either cannot be changed.
@@ -126,15 +144,10 @@ impl Controls {
     pub fn bindings(&self) -> Bindings {
         let usual = Bindings::default();
         // What the player has chosen is theirs: it no longer does what only a developer wants.
-        let chosen = |button: &Button| {
-            (Action::REBINDABLE.iter())
-                .filter(|action| self.keys.contains_key(action.name()))
-                .any(|&action| self.buttons(action).contains(button))
-        };
         let buttons = Action::ALL.into_iter().flat_map(|action| {
             let debug = matches!(action, Action::CullingView | Action::NextTimeOfDay);
             let buttons = self.buttons(action).into_iter();
-            let buttons = buttons.filter(move |button| !(debug && chosen(button)));
+            let buttons = buttons.filter(move |button| !(debug && self.is_taken(*button)));
             buttons.map(move |button| (button, action))
         });
         Bindings {
@@ -332,6 +345,32 @@ mod tests {
         controls.bind(Action::Jump, Button::Key(KeyCode::KeyT));
         assert!(has(&controls, Action::Jump));
         assert!(!has(&controls, Action::NextTimeOfDay));
+    }
+
+    #[test]
+    fn keys_that_the_player_chose_are_not_taken_by_newer_actions() {
+        let key = |code| Button::Key(code);
+        let mut controls = Controls::default();
+        // Someone who flies with E and Q keeps doing so.
+        controls.bind(Action::Rise, key(KeyCode::KeyE));
+        controls.bind(Action::Sink, key(KeyCode::KeyQ));
+        controls.bind(Action::Jump, key(KeyCode::Digit3));
+        assert_eq!(controls.buttons(Action::Rise), [key(KeyCode::KeyE)]);
+        assert_eq!(controls.buttons(Action::Inventory), [key(KeyCode::KeyI)]);
+        assert_eq!(controls.buttons(Action::Drop), []);
+        assert_eq!(controls.buttons(Action::Slot3), []);
+        assert_eq!(controls.buttons(Action::Slot4), [key(KeyCode::Digit4)]);
+        let bindings = controls.bindings().buttons;
+        assert!(!bindings.contains(&(key(KeyCode::KeyE), Action::Inventory)));
+        assert!(!bindings.contains(&(key(KeyCode::KeyQ), Action::Drop)));
+        // Once they choose a key for it, it is that.
+        controls.bind(Action::Drop, key(KeyCode::KeyG));
+        assert_eq!(controls.buttons(Action::Drop), [key(KeyCode::KeyG)]);
+        // Who chose nothing has the new keys, and no longer rises or sinks with them.
+        let usual = Controls::default();
+        assert_eq!(usual.buttons(Action::Rise), [key(KeyCode::Space)]);
+        assert_eq!(usual.buttons(Action::Sink), [key(KeyCode::ControlLeft)]);
+        assert_eq!(usual.buttons(Action::Drop), [key(KeyCode::KeyQ)]);
     }
 
     #[test]

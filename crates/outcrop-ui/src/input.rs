@@ -32,6 +32,14 @@ pub enum UiEvent {
     PointerGone,
     Press(PointerButton),
     Release(PointerButton),
+    /// Whether the key is held that makes a click or a Confirm on an item slot send its stack
+    /// across. Say so when it changes, and when a screen opens while it is down.
+    Shift(bool),
+    /// On the item slot with the focus: put it down, or take it up again, as one that the stack on
+    /// the pointer is to be dealt out to. What the pointer does by dragging.
+    Mark,
+    /// On the item slot with the focus: throw an item to the ground.
+    Throw,
     /// Notches of the wheel, positive for what lies further up. For a touchpad that counts pixels,
     /// divide them by the height of a line, about 20 pixels times the window's scale factor.
     Scroll(f32),

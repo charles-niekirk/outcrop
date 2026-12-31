@@ -5,8 +5,14 @@ mod common;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-use common::{DOWN, Full, ICON, RIGHT, UP, run, ui};
-use outcrop_ui::{Hud, PointerButton, ScreenCtx, ScreenStack, Slot, Ui, UiEvent, gallery::Gallery};
+use common::{DOWN, Full, ICON, RIGHT, UP, packs, run, ui};
+use outcrop_content::Content;
+use outcrop_types::{ItemId, ItemStack};
+use outcrop_ui::{
+    Hud, PointerButton, ScreenCtx, ScreenStack, Slot, Ui, UiEvent,
+    gallery::Gallery,
+    screens::inventory::{Catalog, Inventory},
+};
 
 thread_local! {
     /// Per thread, so that the test harness does not count.
@@ -140,4 +146,41 @@ fn picking_letters_allocates_nothing() {
     assert_eq!(round(&mut stack, &mut ui), 0);
     ui.push(UiEvent::Press(PointerButton::Primary));
     run(&mut stack, &mut ui);
+}
+
+/// The inventory in both its forms, with and without a stack on the pointer while that moves over
+/// the slots, and a name over the hotbar that comes and goes.
+#[test]
+fn the_inventory_and_the_name_over_the_hotbar_allocate_nothing() {
+    let content = Content::load(&packs()).expect("the base pack");
+    for creative in [false, true] {
+        let mut ui = ui((1280, 720));
+        let mut ctx = ScreenCtx::default();
+        ctx.items.catalog = Catalog::new(&content, ui.lang(), |_| true);
+        ctx.items.catalog.set_icons(3, |_| Some(ICON));
+        ctx.items.creative = creative;
+        let stack = ItemStack::new(ItemId(0), 7);
+        ctx.items.own.hotbar = [stack; 9];
+        let (mut screens, mut hud) = (ScreenStack::new(), Hud::default());
+        screens.push(Inventory::default());
+        let mut round = || {
+            let before = ALLOCATIONS.get();
+            for i in 0..200_u16 {
+                ctx.items.own.cursor = stack.filter(|_| i >= 100);
+                ui.push([DOWN, DOWN, RIGHT, UP, UiEvent::Next][usize::from(i % 5)]);
+                let (x, y) = (f32::from(i % 40) * 30.0, f32::from(i / 40) * 90.0 + 80.0);
+                ui.push(UiEvent::Pointer { x, y });
+                ui.push(UiEvent::Scroll(if i < 100 { -0.7 } else { 0.7 }));
+                screens.frame(&mut ui, &mut ctx);
+                let held = (i % 3) as u8;
+                let name = ctx.items.catalog.name(ItemId(u16::from(held)));
+                (hud.held_name).update(held, Some(ItemId(u16::from(held))), name, 0.02);
+                hud.draw(&mut ui);
+            }
+            ALLOCATIONS.get() - before
+        };
+        round();
+        round();
+        assert_eq!(round(), 0, "creative: {creative}");
+    }
 }

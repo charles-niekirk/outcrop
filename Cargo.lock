@@ -2521,6 +2521,8 @@ version = "0.0.1"
 dependencies = [
  "bytemuck",
  "criterion",
+ "outcrop-content",
+ "outcrop-protocol",
  "outcrop-types",
  "png",
  "proptest",

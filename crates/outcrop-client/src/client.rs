@@ -411,10 +411,10 @@ impl Client {
             let take = self.items.take(first, &self.content);
             self.follow(take)?;
         }
+        self.use_hotbar(actions)?;
         for (action, forwards) in [(Action::NextBlock, true), (Action::PreviousBlock, false)] {
             if actions.pressed(action) {
-                let take = self.items.step(forwards, &self.content);
-                self.follow(take)?;
+                self.follow(Some(self.items.step(forwards)))?;
             }
         }
         Ok(())

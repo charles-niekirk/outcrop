@@ -103,3 +103,5 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - The server checks that a placed block is the one in the hand, but takes any state of it that the client asks for (`is_placeable` in `outcrop-sim/src/edit.rs`, PR-401). PR-405 has to look at this before a state can hold anything of worth.
 - Something thrown straight down lies within reach and comes back after two seconds (`outcrop-sim/src/inventory/dropped.rs`, PR-401).
 - A connection that is dead but not closed holds its player's name, so they cannot come back until it ends. The first network transport needs a timeout, or has to let the new connection take over (`receive` in `outcrop-sim/src/session.rs`, review of PR-401).
+- The inventory screen does not show the four armour slots, which take nothing yet (`outcrop-ui/src/screens/inventory/`, PR-402).
+- The name over the hotbar is partly behind the developer overlay for its two seconds in a window of 1280×720 (`app/outcrop/src/overlay.rs`, PR-402).

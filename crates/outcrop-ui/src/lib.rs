@@ -64,4 +64,4 @@ pub use input::{EditKey, PointerButton, UiEvent, Way};
 pub use screen::{Screen, ScreenAction, ScreenCtx, ScreenStack};
 pub use text::{Arg, Lang, Text, key, raw};
 pub use ui::{Align, Response, TextStyle, Tone, Ui, scale_for};
-pub use widgets::{Icon, Slot};
+pub use widgets::{Gesture, Icon, Slot, SlotResponse};

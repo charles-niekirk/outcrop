@@ -16,6 +16,8 @@ use outcrop_world::Column;
 use super::*;
 use crate::assets;
 
+mod inventory;
+
 /// Small, so that a world is soon there. The smallest picture that the menus have to fit.
 const SIZE: (u32, u32) = (400, 240);
 
@@ -40,12 +42,25 @@ impl Harness {
         view: Option<ViewDistance>,
         start: Start,
     ) -> Self {
+        let transport = TransportKind::Local;
+        Self::over(gpu, data, size, view, start, transport)
+    }
+
+    /// Like [`Self::start`], with the messages going this way.
+    fn over(
+        gpu: &Gpu,
+        data: &Path,
+        size: (u32, u32),
+        view: Option<ViewDistance>,
+        start: Start,
+        transport: TransportKind,
+    ) -> Self {
         let packs = assets::packs(None).unwrap();
         let options = Options {
             content: Content::load(&packs).unwrap(),
             packs,
             folders: Some(Folders::below(data)),
-            transport: TransportKind::Local,
+            transport,
             view,
             audio: AudioEngine::silent(),
         };
