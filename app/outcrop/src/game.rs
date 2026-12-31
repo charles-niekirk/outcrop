@@ -616,11 +616,26 @@ mod tests {
         assert_eq!(known.sky, Some(SkyInput::at(WorldTime(18_000))));
     }
 
+    /// One frame, and waits until the GPU is done with it. A window holds back frames, but here
+    /// nothing else does: they would pile up in memory where the GPU is slower than the loop, each
+    /// with buffers of its own, until there is none left.
+    fn draw(
+        game: &mut Game,
+        target: &Offscreen,
+        actions: &ActionState,
+        dt: f64,
+    ) -> Result<FrameReport> {
+        let report = game.frame(target.view(), actions, dt, 1.0)?;
+        let device = &game.renderer.setup().gpu.device;
+        device.poll(wgpu::PollType::wait_indefinitely())?;
+        Ok(report)
+    }
+
     /// Frames until one fails.
     fn error(game: &mut Game, target: &Offscreen) -> String {
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(10) {
-            match game.frame(target.view(), &ActionState::default(), 0.05, 1.0) {
+            match draw(game, target, &ActionState::default(), 0.05) {
                 Ok(_) => std::thread::sleep(Duration::from_millis(1)),
                 Err(error) => return format!("{error:#}"),
             }
@@ -638,7 +653,7 @@ mod tests {
         let mut press = |action| {
             let mut actions = ActionState::default();
             actions.press(action);
-            game.frame(target.view(), &actions, 0.0, 1.0).unwrap();
+            draw(&mut game, &target, &actions, 0.0).unwrap();
             terrain(&mut game.renderer).culling_view()
         };
         assert_eq!(press(Action::CullingView), CullingView::On);
@@ -670,7 +685,7 @@ mod tests {
                 setup.start_time = Some(crate::script::NOON);
                 let mut game = Game::open(&gpu, Offscreen::FORMAT, SIZE, setup).unwrap();
                 let frame = |game: &mut Game, actions: &ActionState| {
-                    game.frame(target.view(), actions, 1.0 / 60.0, 1.0).unwrap();
+                    draw(game, &target, actions, 1.0 / 60.0).unwrap();
                 };
                 let still = ActionState::default();
                 let started = Instant::now();
@@ -714,8 +729,7 @@ mod tests {
         setup.transport = transport;
         let mut game = Game::open(gpu, Offscreen::FORMAT, SIZE, setup).unwrap();
         while !game.is_loaded() {
-            game.frame(target.view(), &ActionState::default(), TICK_SECONDS, 1.0)
-                .unwrap();
+            draw(&mut game, target, &ActionState::default(), TICK_SECONDS).unwrap();
         }
         game
     }
@@ -740,8 +754,7 @@ mod tests {
             terrain(&mut game.renderer).set_upload_budget(1);
             let started = Instant::now();
             while !game.client().world.is_surrounded(column) {
-                game.frame(target.view(), &still, TICK_SECONDS, 1.0)
-                    .unwrap();
+                draw(&mut game, &target, &still, TICK_SECONDS).unwrap();
                 assert!(started.elapsed() < Duration::from_secs(30));
             }
             let world = &game.client().world;
@@ -762,12 +775,12 @@ mod tests {
             let mut click = ActionState::default();
             click.press(Action::Break);
             click.release(Action::Break);
-            game.frame(target.view(), &click, 0.0, 1.0).unwrap();
+            draw(&mut game, &target, &click, 0.0).unwrap();
             assert_eq!(game.client().world.block(ground), Some(BlockState::AIR));
             let mut frames = 1;
             while !game.has_shown_edits() {
                 let before = game.terrain_stats();
-                game.frame(target.view(), &still, 0.0, 1.0).unwrap();
+                draw(&mut game, &target, &still, 0.0).unwrap();
                 let after = game.terrain_stats();
                 assert_eq!(
                     after.hurried + 1,
@@ -800,8 +813,7 @@ mod tests {
             game.client_mut().player.look(0.3, -1.5);
             let settle = |game: &mut Game| {
                 for _ in 0..10 {
-                    game.frame(target.view(), &still, TICK_SECONDS, 1.0)
-                        .unwrap();
+                    draw(game, &target, &still, TICK_SECONDS).unwrap();
                 }
                 target.read(&gpu).unwrap()
             };
@@ -813,7 +825,7 @@ mod tests {
                 click.press(action);
                 click.release(action);
                 // No time passes, so there is no answer yet.
-                game.frame(target.view(), &click, 0.0, 1.0).unwrap();
+                draw(&mut game, &target, &click, 0.0).unwrap();
                 assert_eq!(game.client().unanswered_edits(), 1);
                 let guessed = target.read(&gpu).unwrap();
                 let settled = settle(&mut game);
@@ -851,8 +863,7 @@ mod tests {
         game.client_mut().player.look(0.3, -0.9);
         assert!(game.client_mut().take("torch").unwrap());
         for _ in 0..10 {
-            game.frame(target.view(), &still, TICK_SECONDS, 1.0)
-                .unwrap();
+            draw(&mut game, &target, &still, TICK_SECONDS).unwrap();
         }
         let mut before = target.read(&gpu).unwrap();
         for action in [Action::Place, Action::Break] {
@@ -863,18 +874,17 @@ mod tests {
                 let yaw = way.x.atan2(-way.z) as f32;
                 let pitch = way.normalize().y.asin() as f32;
                 game.client_mut().player.look(yaw, pitch);
-                game.frame(target.view(), &still, 0.0, 1.0).unwrap();
+                draw(&mut game, &target, &still, 0.0).unwrap();
                 before = target.read(&gpu).unwrap();
             }
             let mut click = ActionState::default();
             click.press(action);
             click.release(action);
-            game.frame(target.view(), &click, 0.0, 1.0).unwrap();
+            draw(&mut game, &target, &click, 0.0).unwrap();
             assert_eq!(game.client().unanswered_edits(), 1);
             let mut frames = vec![target.read(&gpu).unwrap()];
             for _ in 0..10 {
-                game.frame(target.view(), &still, TICK_SECONDS, 1.0)
-                    .unwrap();
+                draw(&mut game, &target, &still, TICK_SECONDS).unwrap();
                 frames.push(target.read(&gpu).unwrap());
             }
             assert_eq!(game.client().refused_edits(), 0);
@@ -929,18 +939,11 @@ mod tests {
             // seconds do. Otherwise the client's clock is behind by however far into one the
             // loading happened to end, which goes by the machine.
             while !game.client.time().0.is_multiple_of(ticks) {
-                game.frame(target.view(), &ActionState::default(), TICK_SECONDS, 1.0)
-                    .unwrap();
+                draw(&mut game, &target, &ActionState::default(), TICK_SECONDS).unwrap();
             }
             let start = game.client.time().0;
             for frame in 0..DAY_TICKS / ticks {
-                game.frame(target.view(), &ActionState::default(), 1.0, 1.0)
-                    .unwrap();
-                // As a window or a script would: frames nothing waits for pile up in memory
-                // where the GPU is slower than the loop, until there is none left.
-                gpu.device
-                    .poll(wgpu::PollType::wait_indefinitely())
-                    .unwrap();
+                draw(&mut game, &target, &ActionState::default(), 1.0).unwrap();
                 let terrain = game.terrain_stats();
                 let now = game.client.world.stats().meshed;
                 let state = (now, terrain.uploaded, terrain.quads);
@@ -963,11 +966,10 @@ mod tests {
             for action in actions {
                 state.press(*action);
             }
-            game.frame(target.view(), &state, 0.0, 1.0).unwrap();
+            draw(&mut game, &target, &state, 0.0).unwrap();
             // The answer comes within a tick.
             for _ in 0..3 {
-                game.frame(target.view(), &ActionState::default(), TICK_SECONDS, 1.0)
-                    .unwrap();
+                draw(&mut game, &target, &ActionState::default(), TICK_SECONDS).unwrap();
             }
             game.client.time().tick_of_day()
         };
@@ -997,8 +999,7 @@ mod tests {
             };
             let (mut game, other) = (open(), open());
             while !game.client.has_joined() {
-                game.frame(target.view(), &ActionState::default(), 0.05, 1.0)
-                    .unwrap();
+                draw(&mut game, &target, &ActionState::default(), 0.05).unwrap();
             }
             // The server stops while the player is in the middle of the world.
             std::mem::replace(&mut game.host, other.host)
