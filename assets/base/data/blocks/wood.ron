@@ -5,6 +5,7 @@
         textures: ["block/log_top", "block/log_top", "block/log_side"],
         hardness: 3.0,
         material: Wood,
+        dig: (tool: Axe),
     ),
     "leaves": (
         render: Cutout,
@@ -13,13 +14,14 @@
         hardness: 0.3,
         material: Leaves,
     ),
-    "planks": (hardness: 2.5, material: Wood),
+    "planks": (hardness: 2.5, material: Wood, dig: (tool: Axe)),
     "planks_slab": (
         shape: Slab,
         properties: [Half],
         textures: ["block/planks"],
         hardness: 2.5,
         material: Wood,
+        dig: (tool: Axe),
     ),
     "planks_stairs": (
         shape: Stairs,
@@ -27,12 +29,14 @@
         textures: ["block/planks"],
         hardness: 2.5,
         material: Wood,
+        dig: (tool: Axe),
     ),
     "pine_log": (
         properties: [Axis],
         textures: ["block/pine_log_top", "block/pine_log_top", "block/pine_log_side"],
         hardness: 3.0,
         material: Wood,
+        dig: (tool: Axe),
     ),
     "pine_leaves": (
         render: Cutout,
@@ -41,13 +45,14 @@
         hardness: 0.3,
         material: Leaves,
     ),
-    "pine_planks": (hardness: 2.5, material: Wood),
+    "pine_planks": (hardness: 2.5, material: Wood, dig: (tool: Axe)),
     "pine_planks_slab": (
         shape: Slab,
         properties: [Half],
         textures: ["block/pine_planks"],
         hardness: 2.5,
         material: Wood,
+        dig: (tool: Axe),
     ),
     "pine_planks_stairs": (
         shape: Stairs,
@@ -55,5 +60,6 @@
         textures: ["block/pine_planks"],
         hardness: 2.5,
         material: Wood,
+        dig: (tool: Axe),
     ),
 }

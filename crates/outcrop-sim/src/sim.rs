@@ -14,6 +14,7 @@ use crate::chunks::{Chunks, generate_kind};
 use crate::clock::{TickStats, TickTimes};
 use crate::inventory::{Carrier, Container, ContainerKey, Containers, Inventory, Viewing};
 use crate::light::Lighting;
+use crate::mining::Elapsed;
 use crate::persistence::{Due, Storage, Unsaved, WorldInfo};
 use crate::server::ServerConfig;
 use crate::session::{Client, LastPlayer, Player, Pose};
@@ -93,14 +94,19 @@ impl Sim {
         };
 
         let mut world = World::new();
+        // The same world taken up at the same time drops the same.
+        let luck = meta.seed ^ meta.time.0;
         world.insert_resource(WorldInfo(meta));
         world.insert_resource(LastPlayer::default());
         world.insert_resource(player_move::Blocks(Arc::clone(&content)));
         world.insert_resource(player_move::Lost::default());
+        world.insert_resource(Elapsed::default());
         world.insert_resource(Containers::default());
         world.insert_resource(storage);
         let unsaved = Unsaved::new(found.columns);
-        world.insert_resource(Chunks::new(Arc::clone(&jobs), generator, unsaved));
+        let mut chunks = Chunks::new(Arc::clone(&jobs), generator, unsaved);
+        chunks.updates.items.seed(luck);
+        world.insert_resource(chunks);
         world.insert_resource(Lighting::new(jobs, content));
         Ok(Some(Self {
             world,
@@ -132,6 +138,13 @@ impl Sim {
     /// for that, but the players did not, and the next tick believes what they did meanwhile.
     pub fn lose_ticks(&mut self, ticks: u64) {
         self.world.resource_mut::<player_move::Lost>().0 += ticks;
+    }
+
+    /// Says that `ticks` more follow the next one without a wait, as their time is over already.
+    /// Players said things in all that time, which the next tick reads, so it counts that time
+    /// for what they dig.
+    pub fn catch_up(&mut self, ticks: u64) {
+        self.world.resource_mut::<Elapsed>().ahead = ticks;
     }
 
     /// Changes a block as if someone had done it at the end of the last tick, whether or not a

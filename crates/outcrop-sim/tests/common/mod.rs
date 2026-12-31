@@ -118,6 +118,38 @@ impl ColumnGenerator for Gated {
     }
 }
 
+/// The highest block of the floor of [`Flat`].
+pub const FLOOR: i32 = 63;
+
+/// Stone, two blocks thick.
+pub struct Flat;
+
+impl ColumnGenerator for Flat {
+    fn generate(&self, pos: ColumnPos) -> Column {
+        let stone = content().blocks.state("stone").unwrap();
+        let mut column = Column::empty(pos);
+        let origin = pos.section(0).origin();
+        for i in 0..32 * 32 {
+            for y in FLOOR - 1..=FLOOR {
+                column.set(
+                    BlockPos::new(origin.x + i % 32, y, origin.z + i / 32),
+                    stone,
+                );
+            }
+        }
+        column.stage = ColumnStage::Features;
+        column
+    }
+
+    fn spawn_point(&self) -> BlockPos {
+        BlockPos::new(8, FLOOR + 1, 8)
+    }
+
+    fn version(&self) -> u32 {
+        1
+    }
+}
+
 pub fn config(generator: impl ColumnGenerator + 'static, transport: TransportKind) -> ServerConfig {
     let jobs = Arc::new(JobPool::new(3).unwrap());
     let mut config = ServerConfig::new(1, content(), Arc::new(generator), jobs);

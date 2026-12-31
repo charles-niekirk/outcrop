@@ -14,6 +14,8 @@ game asks the registries for properties and never names a block, item or biome. 
     animations/*.ron
     ores/*.ron
     features/*.ron
+    tools/*.ron
+    loot/*.ron
   lang/*.ron
   textures/**/*.png
   sounds/*.wav
@@ -57,6 +59,7 @@ entry. `Some(...)` may be left out around optional values.
 | `tint` | `None`, `Grass`, `Foliage`, `Water`, `Lava` | `None` | Which colour of the surroundings the block takes on |
 | `replaceable` | `true`, `false` | `false` | Placing a block here replaces this one |
 | `hardness` | 0 or more, or `inf` | `1.0` | How hard it is to break, relative to other blocks. `inf` cannot be broken; a number too large to hold is an error, not `inf` |
+| `dig` | `(tool: ..., tier: ...)`, both optional | nothing, `0` | What digs it fast, `Pickaxe`, `Axe` or `Shovel`, and the lowest tier of that which gets anything out of it. A `tier` needs a `tool`. See [Digging](#digging) |
 | `material` | `None`, `Stone`, `Dirt`, `Grass`, `Sand`, `Gravel`, `Wood`, `Leaves`, `Glass`, `Snow`, `Water` | `Stone` | Which sounds it makes. `None` is silent |
 | `behaviour` | `falls`, `fluid(...)`, `spreads(...)` | nothing | What the block does by itself. See below |
 | `placeholder` | `true`, `false` | `false` | This block stands in for blocks that a save names and no pack defines any more. At most one block in all packs |
@@ -196,7 +199,72 @@ plays. The frames of a fluid have the same mean colour, which the water's waves 
 | `texture` | a texture name | none | The picture of the item, 16×16 with holes, drawn as a thin plate. Without one it looks like the block that it places, so an item that places nothing needs one |
 | `burns` | 0 to 65535 | `0` | Ticks that one of it burns for. What does not burn does not go into a slot for fuel |
 
-A block that is broken becomes the item that places it, the first by name if there are several.
+A block that is broken leaves what its [loot table](#loot-tables) says, and without one the item
+that places it, the first by name if there are several.
+
+## Digging
+
+Outside creative mode, breaking a block takes as long as it takes to dig it:
+
+```
+seconds = hardness × 1.25 ÷ speed × 2 (if nothing comes of it) × 3 (eyes under water) × 3 (nothing under the feet)
+```
+
+`speed` is that of the tool in the hand if it is of the block's `dig.tool`, and 1 otherwise,
+whether the hand is empty or holds something else. Nothing comes of it if the block has a
+`dig.tier` above 0 and the hand holds no tool of its kind of at least that tier. A block with a
+hardness of 0 breaks at once, and wears no tool. The server measures the time by its ticks, 20 a
+second, and forgives 2 of them: what it has forgiven comes back by one every ten ticks, so blocks
+dug one after the other are not each given 2 anew. Ticks that the server ran late or dropped count
+like any others. Another block, slot or item in the hand, a change of the block, or going out of
+reach begins it again.
+
+| Block | With | Seconds | Drops |
+| --- | --- | --- | --- |
+| `dirt` | the hand | 1.0 | yes |
+| `dirt` | wooden shovel | 0.33 | yes |
+| `log` | the hand | 3.75 | yes |
+| `log` | wooden axe | 1.25 | yes |
+| `planks` | stone pickaxe | 3.13 | yes |
+| `stone` | the hand | 10.0 | no |
+| `stone` | wooden pickaxe | 1.67 | yes |
+| `stone` | stone pickaxe | 1.0 | yes |
+| `stone` | iron pickaxe | 0.71 | yes |
+| `coal_ore` | wooden pickaxe | 2.08 | yes |
+| `iron_ore` | wooden pickaxe | 5.0 | no |
+| `iron_ore` | stone pickaxe | 1.5 | yes |
+| `gold_ore` | stone pickaxe | 3.25 | no |
+| `gold_ore` | iron pickaxe | 1.16 | yes |
+| `starstone_ore` | iron pickaxe | 1.43 | yes |
+| `basalt_glass` | starstone pickaxe | 3.75 | yes |
+
+The table is a test in `outcrop-content/src/tool.rs`.
+
+### Tools
+
+`data/tools` says what the tools can, by the name of their item, which must have a `max_stack` of 1:
+
+| Field | Value | Meaning |
+| --- | --- | --- |
+| `kind` | `Pickaxe`, `Axe`, `Shovel` | Which blocks it is fast at |
+| `tier` | 1 or more | Which blocks it gets anything out of. The base pack has 1 wood, 2 stone, 3 iron, 4 starstone |
+| `speed` | 1 or more | How many times faster than the hand it is |
+| `uses` | 1 or more | How many blocks it breaks before it is gone |
+
+### Loot tables
+
+`data/loot` says, by the name of a block, what one leaves that is broken: a list of up to 16
+entries, each drawn by itself. An empty list leaves nothing.
+
+| Field | Value | Default | Meaning |
+| --- | --- | --- | --- |
+| `item` | an item name | needed | What comes |
+| `count` | `(min: ..., max: ...)`, with 1 ≤ min ≤ max ≤ the item's `max_stack` | `(min: 1, max: 1)` | How many, each number as likely |
+| `chance` | above 0, at most 1 | `1.0` | How often it comes at all |
+| `with` | `(tool: ..., tier: ...)` | nothing | Only with a tool of this kind, of at least this tier |
+
+The server draws them from a generator that it seeds itself, so a client cannot tell what will come.
+Whether a tool gets anything out of a block at all is the block's `dig.tier`, before any table.
 
 ## Biomes
 

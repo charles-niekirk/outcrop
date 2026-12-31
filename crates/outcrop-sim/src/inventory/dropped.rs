@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use bevy_ecs::prelude::*;
 use glam::DVec3;
-use outcrop_content::{BlockRegistry, Content, ItemRegistry};
+use outcrop_content::{BlockRegistry, Content, Dice, ItemRegistry, ToolProps, harvests};
 use outcrop_physics::{Aabb, Body, BodyState, MoveIntent, Voxels, move_box, step};
 use outcrop_protocol::{DroppedItem, DroppedItems, ServerMsg};
 use outcrop_types::{
@@ -90,6 +90,8 @@ impl Dropped {
 pub(crate) struct Ground {
     /// By id, as new ones only come to the end.
     items: Vec<Dropped>,
+    /// For what broken blocks leave.
+    dice: Dice,
     /// The last id that was given away.
     last: u64,
     clock: u32,
@@ -98,6 +100,11 @@ pub(crate) struct Ground {
 }
 
 impl Ground {
+    /// The drops to come follow from this.
+    pub fn seed(&mut self, seed: u64) {
+        self.dice = Dice::new(seed);
+    }
+
     fn put(&mut self, item: PendingItem, wait: u32) {
         self.last += 1;
         let mut body = BodyState::new(BODY, item.position);
@@ -229,18 +236,42 @@ impl Ground {
     }
 }
 
-/// What a broken block leaves behind.
-pub(crate) fn loot(content: &Content, state: BlockState) -> Option<ItemStack> {
-    let item = content.items.placing(content.blocks.block_of(state))?;
-    ItemStack::new(item, 1)
-}
-
 impl Chunks {
-    /// Puts what a broken block leaves behind where it was, in a column that is loaded.
+    /// Puts what a block leaves behind that broke by itself, or that was built over, where it was,
+    /// in a column that is loaded.
     pub fn drop_loot(&mut self, content: &Content, pos: BlockPos, state: BlockState) {
-        let Some(stack) = loot(content, state) else {
-            return;
-        };
+        self.spill(content, pos, state, None);
+    }
+
+    /// The same for a block that a player has dug with `tool`, `None` for the hand. Nothing comes
+    /// of it if the tool is not good enough for the block.
+    pub fn drop_mined(
+        &mut self,
+        content: &Content,
+        pos: BlockPos,
+        state: BlockState,
+        tool: Option<&ToolProps>,
+    ) {
+        if harvests(content.blocks.digging(state), tool) {
+            self.spill(content, pos, state, tool);
+        }
+    }
+
+    fn spill(
+        &mut self,
+        content: &Content,
+        pos: BlockPos,
+        state: BlockState,
+        tool: Option<&ToolProps>,
+    ) {
+        let block = content.blocks.block_of(state);
+        let mut dice = self.updates.items.dice;
+        (content.loot).draw(block, tool, &mut dice, |stack| self.lay(pos, stack));
+        self.updates.items.dice = dice;
+    }
+
+    /// Lets an item come out of the block that was at `pos`.
+    fn lay(&mut self, pos: BlockPos, stack: ItemStack) {
         // A little hop to some side. Which one follows from the number, so that a run is like
         // the one before.
         let dice = (self.updates.items.last + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);

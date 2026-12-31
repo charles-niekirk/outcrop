@@ -2,10 +2,10 @@
 //! them, so an edit is only refused for what the client could not know.
 
 use glam::DVec3;
-use outcrop_content::{BlockRegistry, Shape, StateProps};
+use outcrop_content::{BlockRegistry, Footing, Shape, StateProps};
 use outcrop_types::{BlockPos, BlockState, Direction};
 
-use crate::{Aabb, FULL, boxes_of};
+use crate::{Aabb, Body, CollisionWorld, EYE_HEIGHT, FULL, boxes_of, is_supported};
 
 /// How far from the eye a player can break blocks and place against them.
 pub const REACH: f64 = 5.0;
@@ -123,6 +123,16 @@ pub fn outline_of(props: &StateProps) -> Aabb {
     parts.reduce(around).unwrap_or(FULL[0])
 }
 
+/// What slows somebody who digs while their feet are here. Worked out the same way on both
+/// sides, rather than taken from what the client says about itself.
+pub fn footing(world: &impl CollisionWorld, feet: DVec3) -> Footing {
+    let eye = BlockPos::containing(feet + DVec3::Y * EYE_HEIGHT);
+    Footing {
+        submerged: world.cell(eye).fluid,
+        airborne: !is_supported(world, &Body::PLAYER.bounds(feet), 0.05),
+    }
+}
+
 /// Where a ray from `origin` first meets a box: how far that is, in lengths of `dir`, and the side
 /// it comes in through. Inside the box that is at once, through the side that most faces back
 /// along the ray.
@@ -176,6 +186,36 @@ mod tests {
     use crate::Body;
 
     const HERE: BlockPos = BlockPos::new(0, 64, 0);
+
+    #[test]
+    fn whose_eyes_are_in_water_or_whose_feet_are_on_nothing_is_slowed() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/base");
+        let content = Content::load(&[pack]).unwrap();
+        let blocks = &content.blocks;
+        let [stone, slab, water] =
+            ["stone", "cobble_slab", "water"].map(|name| blocks.state(name).unwrap());
+        // A floor, and `what` at this height above it.
+        let at = |what: BlockState, height: i32, feet: f64| {
+            let world = crate::Voxels::new(blocks, |pos: BlockPos| {
+                Some(match pos.y - HERE.y {
+                    0 => stone,
+                    above if above == height => what,
+                    _ => BlockState::AIR,
+                })
+            });
+            let found = footing(&world, DVec3::new(0.5, f64::from(HERE.y) + feet, 0.5));
+            (found.submerged, found.airborne)
+        };
+        let air = BlockState::AIR;
+        assert_eq!(at(air, 1, 1.0), (false, false));
+        assert_eq!(at(air, 1, 1.5), (false, true));
+        // On a slab.
+        assert_eq!(at(slab, 1, 1.5), (false, false));
+        // Water about the feet does not slow, about the eyes it does.
+        assert_eq!(at(water, 1, 1.0), (false, false));
+        assert_eq!(at(water, 2, 1.0), (true, false));
+        assert_eq!(at(water, 2, 1.25), (true, true));
+    }
 
     #[test]
     fn a_block_goes_next_to_a_solid_one_and_in_place_of_what_gives_way() {

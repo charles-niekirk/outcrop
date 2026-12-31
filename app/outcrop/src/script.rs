@@ -33,6 +33,8 @@ const REAL_FRAME: Duration = Duration::from_nanos(8_333_333);
 const STUCK: Duration = Duration::from_secs(60);
 /// More than this is a mistake in the script.
 const LONGEST: f64 = 3600.0;
+/// Longer than any block takes to dig, in seconds.
+const LONGEST_DIG: f64 = 120.0;
 /// Where a new world starts in a script, unless it asks otherwise with [`Step::SetTime`], so
 /// that pictures are taken by daylight and by the same light every time.
 pub const NOON: WorldTime = WorldTime(DAY_TICKS / 4);
@@ -75,6 +77,9 @@ pub enum Step {
     /// Breaks the block that the player looks at. The picture shows what they point at from here
     /// on, as the window does.
     Break,
+    /// Holds the button until the block that the player looks at is gone, which in survival
+    /// takes as long as digging it does.
+    Mine,
     /// Places the block in the hand against the one that the player looks at.
     Place,
     /// Until everything within the view distance is on the screen.
@@ -156,6 +161,7 @@ fn parse(text: &str) -> Result<Vec<Step>> {
             ),
             Step::Take(_)
             | Step::Break
+            | Step::Mine
             | Step::Place
             | Step::SetTime(_)
             | Step::WaitLoaded
@@ -355,6 +361,7 @@ impl<'a> Player<'a> {
                 ensure!(client.take(name)?, "no item of that name can be had");
             }
             Step::Break => self.click(Action::Break)?,
+            Step::Mine => self.mine()?,
             Step::Place => self.click(Action::Place)?,
             Step::WaitLoaded => self.wait_loaded()?,
             Step::WaitTicks(ticks) => {
@@ -377,6 +384,24 @@ impl<'a> Player<'a> {
         self.actions.press(action);
         self.actions.release(action);
         self.frame()?;
+        Ok(())
+    }
+
+    fn mine(&mut self) -> Result<()> {
+        self.game.show_aim(true);
+        let client = self.game.client();
+        let pos = client.target().context("there is nothing to dig")?.pos;
+        let before = client.world.block(pos);
+        self.actions.press(Action::Break);
+        let mut left = LONGEST_DIG;
+        while self.game.client().world.block(pos) == before {
+            ensure!(
+                left > 0.0,
+                "the block is still there after {LONGEST_DIG} seconds"
+            );
+            left -= self.frame()?;
+        }
+        self.actions.release(Action::Break);
         Ok(())
     }
 

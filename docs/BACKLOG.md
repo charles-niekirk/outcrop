@@ -103,3 +103,8 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - The server checks that a placed block is the one in the hand, but takes any state of it that the client asks for (`is_placeable` in `outcrop-sim/src/edit.rs`, PR-401). PR-405 has to look at this before a state can hold anything of worth.
 - Something thrown straight down lies within reach and comes back after two seconds (`outcrop-sim/src/inventory/dropped.rs`, PR-401).
 - A connection that is dead but not closed holds its player's name, so they cannot come back until it ends. The first network transport needs a timeout, or has to let the new connection take over (`receive` in `outcrop-sim/src/session.rs`, review of PR-401).
+- Stone drops itself. Whether it should leave cobble is one line in `assets/base/data/loot`, for PR-403 to decide (PR-404).
+- Grass blocks drop themselves and not dirt, and dead bushes themselves and not sticks (`assets/base/data/loot`, PR-404).
+- Only the digger hears the taps of digging, and no particles fly off (`outcrop-client/src/mining.rs`, PR-404).
+- Nothing shows how worn a tool is. PR-402 draws no bar, and it would go into `Ui::draw_stack` (`outcrop-ui/src/widgets.rs`, PR-404).
+- A slot changed and changed back within one tick, or a block broken and put back within one, does not begin a dig again on the server (`outcrop-sim/src/mining.rs`, PR-404).

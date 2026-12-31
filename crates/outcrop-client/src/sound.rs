@@ -74,6 +74,15 @@ impl Noises {
         }
     }
 
+    /// The player is digging at the block at `pos`, which is `state`.
+    pub fn dig(&mut self, blocks: &BlockRegistry, pos: BlockPos, state: BlockState) {
+        let id = SoundId::Step(blocks.props(state).material);
+        if let Some(free) = self.0.iter_mut().find(|noise| noise.is_none()) {
+            let at = pos.min_corner() + DVec3::splat(0.5);
+            *free = Some(Noise { id, at });
+        }
+    }
+
     fn take(&mut self) -> impl Iterator<Item = Noise> {
         std::mem::take(&mut self.0).into_iter().flatten()
     }
