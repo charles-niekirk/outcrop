@@ -692,7 +692,7 @@ impl Ui {
             self.list.slice(thumb, art::THUMB, WHITE, self.clip);
         }
         self.lists.push(list);
-        if self.enabled && needs_reader(&self.lists, &self.widgets[first..], &list) {
+        if self.enabled && needs_reader(&self.widgets[first..], &list) {
             self.register(id, rect, Kind::Reader);
         }
         self.close(height);
