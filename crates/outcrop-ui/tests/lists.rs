@@ -4,8 +4,8 @@
 mod common;
 
 use std::{
-    cell::Cell,
-    collections::{BTreeMap, BTreeSet},
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     rc::Rc,
 };
 
@@ -306,35 +306,37 @@ impl Line {
         }
     }
 
-    fn draw(&self, ui: &mut Ui, id: &mut usize, next: &mut usize, focus: &Cell<Option<usize>>) {
+    fn draw(&self, ui: &mut Ui, id: &mut usize, next: &mut usize, seen: &mut State) {
         *id += 1;
-        // No two texts are the same, so that the picture tells how far each list has moved.
+        // No two texts are the same, so that the picture tells what shows of each list.
         let part = *id;
         let text = |ui: &mut Ui, i: usize| ui.label(raw(&format!("{part}, {i}")));
-        let card = |ui: &mut Ui, number: usize| {
+        let card = |ui: &mut Ui, number: usize, seen: &mut State| {
             if ui.card(&number.to_string(), 20, false, |_| ()).focused {
-                focus.set(Some(number));
+                seen.focus = Some(number);
             }
         };
         match self {
-            Self::Button => card(ui, *next),
+            Self::Button => card(ui, *next, seen),
             Self::Disabled => {
                 ui.enabled(false, |ui| ui.button(raw("off")));
             }
             Self::Text(lines) => (0..*lines).for_each(|i| text(ui, i)),
             Self::Row(count) => ui.row(&[Width::Share(1); 4][..*count], |ui| {
-                (0..*count).for_each(|i| card(ui, *next + i));
+                (0..*count).for_each(|i| card(ui, *next + i, seen));
             }),
             Self::Scroll(lines) => {
                 ui.scroll("scroll", 70, |ui| {
-                    lines.iter().for_each(|line| line.draw(ui, id, next, focus));
+                    seen.places.push((0, ui.area().y));
+                    lines.iter().for_each(|line| line.draw(ui, id, next, seen));
                 });
                 return;
             }
             Self::List(lines) => ui.list("list", 60, lines.len(), 20, |ui, i| {
+                seen.places.push((i, ui.area().y));
                 if lines[i] {
                     let before = lines[..i].iter().filter(|is_on| **is_on);
-                    card(ui, *next + before.count());
+                    card(ui, *next + before.count(), seen);
                 } else {
                     text(ui, i);
                 }
@@ -344,62 +346,192 @@ impl Line {
     }
 }
 
+/// Everything that decides what a direction does next. Lists that are out of sight keep their
+/// place, which matters again when the focus comes back to them, so a picture is not enough.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct State {
+    focus: Option<usize>,
+    /// The lines of all lists that were called, and where. That is how far each list has moved.
+    places: Vec<(usize, i32)>,
+    /// Tells which list has the focus, if it is on none of the numbers.
+    picture: String,
+}
+
+const WAYS: [UiEvent; 4] = [DOWN, UP, LEFT, RIGHT];
+
+/// All that directions lead to from the beginning.
+#[derive(Default)]
+struct States {
+    numbers: BTreeMap<State, usize>,
+    focus: Vec<Option<usize>>,
+    /// Which state each of `WAYS` leads to, as far as it was tried.
+    to: Vec<[Option<usize>; 4]>,
+}
+
+impl States {
+    fn number(&mut self, state: State) -> usize {
+        let focus = state.focus;
+        let number = *self.numbers.entry(state).or_insert(self.to.len());
+        if number == self.to.len() {
+            self.focus.push(focus);
+            self.to.push([None; 4]);
+        }
+        number
+    }
+
+    /// The shortest way over what is known to something that was not tried yet.
+    fn way_to_new(&self, start: usize) -> Option<Vec<usize>> {
+        let mut came = BTreeMap::from([(start, None)]);
+        let mut open = VecDeque::from([start]);
+        while let Some(at) = open.pop_front() {
+            if let Some(new) = self.to[at].iter().position(Option::is_none) {
+                let before = std::iter::successors(came[&at], |(state, _)| came[state]);
+                let mut ways: Vec<usize> = before.map(|(_, way)| way).collect();
+                ways.reverse();
+                ways.push(new);
+                return Some(ways);
+            }
+            for (way, to) in self.to[at].iter().enumerate() {
+                let to = to.expect("all were tried");
+                came.entry(to).or_insert_with(|| {
+                    open.push_back(to);
+                    Some((at, way))
+                });
+            }
+        }
+        None
+    }
+}
+
+/// As without lists: from everywhere, the four directions lead everywhere.
+fn reaches_everything(lines: &[Line]) -> Result<(), TestCaseError> {
+    let count: usize = lines.iter().map(Line::count).sum();
+    let seen = Rc::new(RefCell::new(State::default()));
+    let table = || {
+        let (lines, seen) = (lines.to_vec(), Rc::clone(&seen));
+        let mut table = Table::new(move |ui, _| {
+            let mut state = State::default();
+            ui.place(Anchor::Top, 300, |ui| {
+                let (mut id, mut next) = (0, 0);
+                for line in &lines {
+                    line.draw(ui, &mut id, &mut next, &mut state);
+                }
+            });
+            seen.replace(state);
+            ScreenAction::Stay
+        });
+        table.ui.resize((400, 2000), Some(1));
+        table.run();
+        table
+    };
+    let look = |table: &Table| State {
+        picture: format!("{:?}", table.ui.draw_list().quads()),
+        ..seen.take()
+    };
+
+    let mut states = States::default();
+    let mut on = table();
+    let mut at = states.number(look(&on));
+    loop {
+        let Some(ways) = states.way_to_new(at) else {
+            if at == 0 {
+                break;
+            }
+            // Something may still be new for who begins again.
+            on = table();
+            at = states.number(look(&on));
+            prop_assert_eq!(at, 0, "it does not always begin in the same way");
+            continue;
+        };
+        for way in ways {
+            on.after([WAYS[way]]);
+            let to = states.number(look(&on));
+            let known = *states.to[at][way].get_or_insert(to);
+            prop_assert_eq!(known, to, "something else decides where a direction leads");
+            at = to;
+        }
+        prop_assert!(states.to.len() < 5000, "too many states for this test");
+    }
+
+    let mut from = vec![vec![]; states.to.len()];
+    for (at, to) in states.to.iter().enumerate() {
+        to.iter().flatten().for_each(|to| from[*to].push(at));
+    }
+    for wanted in 0..count {
+        let mut open: Vec<usize> = (0..from.len())
+            .filter(|state| states.focus[*state] == Some(wanted))
+            .collect();
+        let mut seen: BTreeSet<usize> = open.iter().copied().collect();
+        while let Some(state) = open.pop() {
+            open.extend(from[state].iter().filter(|state| seen.insert(**state)));
+        }
+        prop_assert_eq!(
+            seen.len(),
+            from.len(),
+            "{} is not reached from everywhere",
+            wanted
+        );
+    }
+    Ok(())
+}
+
+/// Where something shows in the list that it is in, but the one around that cuts it off, the focus
+/// neither passes it over nor is left on a list from which the inner one cannot be moved.
+#[test]
+fn what_an_outer_list_cuts_off_is_reached() {
+    use Line::{Button, Disabled, List, Scroll, Text};
+    let last_is_on = || List(vec![false, true]);
+    let second_is_on = |count| List((0..count).map(|i| i == 1).collect());
+    let long = || Scroll(vec![Button, Disabled, Disabled, second_is_on(4)]);
+    for lines in [
+        vec![Scroll(vec![Disabled, last_is_on()]), Button, Text(1)],
+        vec![Text(1), Button, Scroll(vec![second_is_on(3), Disabled])],
+        vec![long(), Button],
+        vec![Button, long(), Button],
+    ] {
+        reaches_everything(&[Scroll(lines)]).unwrap();
+    }
+}
+
+/// Here the lists move while everything looks the same, but for which line has the focus: what
+/// would tell them apart is cut off.
+#[test]
+fn states_that_look_the_same_are_told_apart() {
+    let usable = [1, 3, 4, 5];
+    let list = Line::List((0..10).map(|i| usable.contains(&i)).collect());
+    let lines = [Line::Scroll(vec![Line::Scroll(vec![list, Line::Text(2)])])];
+    reaches_everything(&lines).unwrap();
+}
+
+/// Lists that each keep their own place make hundreds of states together.
+#[test]
+fn everything_in_many_lists_is_reached() {
+    use Line::{Button, List, Row, Scroll, Text};
+    let lines = [
+        Scroll(vec![
+            List(vec![false]),
+            Scroll(vec![Text(3), Button]),
+            Button,
+            Button,
+        ]),
+        Scroll(vec![
+            Scroll(vec![
+                Row(2),
+                List(vec![true, true, true, false]),
+                List(vec![false]),
+            ]),
+            List(vec![false, true, false, false, false, true]),
+            Scroll(vec![Text(5), Row(3), Row(2)]),
+        ]),
+    ];
+    reaches_everything(&lines).unwrap();
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(100))]
 
-    /// As without lists: from everywhere, the four directions lead everywhere.
     #[test]
     fn directions_reach_everything_in_lists(lines in prop::collection::vec(Line::any(), 1..4)) {
-        let count: usize = lines.iter().map(Line::count).sum();
-        let focus = Rc::new(Cell::new(None));
-        let table = || {
-            let (lines, focus) = (lines.clone(), Rc::clone(&focus));
-            let mut table = Table::new(move |ui, _| {
-                focus.set(None);
-                ui.place(Anchor::Top, 300, |ui| {
-                    let (mut id, mut next) = (0, 0);
-                    for line in &lines {
-                        line.draw(ui, &mut id, &mut next, &focus);
-                    }
-                });
-                ScreenAction::Stay
-            });
-            table.ui.resize((400, 2000), Some(1));
-            table.run();
-            table
-        };
-        // Every state that directions lead to, by what is seen, with what leads there.
-        let look = |table: &Table| format!("{:?}", table.ui.draw_list().quads());
-        let start = table();
-        let mut numbers = BTreeMap::from([(look(&start), 0)]);
-        let mut states = vec![(vec![], focus.get())];
-        let mut from: Vec<Vec<usize>> = vec![vec![]];
-        let mut at = 0;
-        while at < states.len() {
-            for way in [DOWN, UP, LEFT, RIGHT] {
-                let mut events = states[at].0.clone();
-                events.push(way);
-                let mut table = table();
-                table.after(events.iter().copied());
-                let number = *numbers.entry(look(&table)).or_insert(states.len());
-                if number == states.len() {
-                    states.push((events, focus.get()));
-                    from.push(vec![]);
-                }
-                from[number].push(at);
-            }
-            at += 1;
-            prop_assert!(at < 400, "too many states for this test");
-        }
-        for wanted in 0..count {
-            let mut open: Vec<usize> = (0..states.len())
-                .filter(|state| states[*state].1 == Some(wanted))
-                .collect();
-            let mut seen: BTreeSet<usize> = open.iter().copied().collect();
-            while let Some(state) = open.pop() {
-                open.extend(from[state].iter().filter(|state| seen.insert(**state)));
-            }
-            prop_assert_eq!(seen.len(), states.len(), "{} is not reached from everywhere", wanted);
-        }
+        reaches_everything(&lines)?;
     }
 }

@@ -32,7 +32,9 @@ pub(crate) enum Kind {
         more: bool,
     },
     Field,
-    /// A list that shows no widget at the moment, and so has the focus itself in order to be read.
+    /// A list of which no widget can be seen at the moment, and so has the focus itself in order to
+    /// be read. Where lists are in each other that is the innermost one that can be seen, as only
+    /// from there all of them move.
     Reader,
 }
 
@@ -108,17 +110,22 @@ fn chain(lists: &[List], from: Option<Id>) -> impl Iterator<Item = &List> {
     std::iter::successors(from.and_then(find), move |list| list.parent.and_then(find))
 }
 
+/// What a widget is cut off at by the lists that it is in, up to but without `common`.
+fn clip_below(lists: &[List], widget: &Widget, common: Option<Id>) -> Rect {
+    let inner = chain(lists, widget.list).take_while(|list| Some(list.id) != common);
+    inner.fold(Rect::EVERYTHING, |clip, list| clip.intersect(list.window))
+}
+
 /// Whether a widget shows in the lists that it is in, up to but without `common`. What is around
 /// that may have to move first.
 fn shows_below(lists: &[List], widget: &Widget, common: Option<Id>) -> bool {
-    let inner = chain(lists, widget.list).take_while(|list| Some(list.id) != common);
-    let clip = inner.fold(Rect::EVERYTHING, |clip, list| clip.intersect(list.window));
-    shows(widget.rect, clip)
+    shows(widget.rect, clip_below(lists, widget, common))
 }
 
-/// Whether nothing in this list can have the focus unless it moves. `widgets` are those in it.
-pub(crate) fn needs_reader(lists: &[List], widgets: &[Widget], list: &List) -> bool {
-    list.furthest() > 0 && !widgets.iter().any(|w| shows_below(lists, w, list.parent))
+/// Whether nothing in this list can have the focus unless it moves, or one around it. `widgets` are
+/// those in it.
+pub(crate) fn needs_reader(widgets: &[Widget], list: &List) -> bool {
+    list.furthest() > 0 && !widgets.iter().any(Widget::is_shown)
 }
 
 /// What happened to the widget with the focus.
@@ -220,7 +227,9 @@ impl Memory {
     /// is around that one.
     fn scroll_for(&self, widget: Id, rect: Rect, list: Id) -> Option<(i32, Option<Id>)> {
         let list = self.lists.iter().find(|l| l.id == list)?;
-        let inside = || self.widgets.iter().filter(|w| self.is_in(w, list.id));
+        // A list comes after what is in it, but is not something of its own to go to.
+        let counts = |w: &&Widget| w.kind != Kind::Reader || w.id == widget;
+        let inside = || (self.widgets.iter().filter(counts)).filter(|w| self.is_in(w, list.id));
         let is_first = inside().next().is_some_and(|w| w.id == widget);
         let is_last = inside().next_back().is_some_and(|w| w.id == widget);
         let top = rect.y - list.view.y + list.offset;
@@ -285,21 +294,35 @@ impl Memory {
         let inside = self.widgets.iter().filter(|w| w.layer == top);
         inside
             .filter(|w| self.is_in(w, list.id) && shows_below(&self.lists, w, list.parent))
+            .filter(|w| !self.has_shown(w, chain(&self.lists, w.list).next().map(|l| l.id)))
             .filter(is_coming)
             .min_by_key(|w| if step > 0 { w.rect.y } else { -w.rect.bottom() })
             .copied()
     }
 
+    /// Whether this is a list with a widget in it that shows up to `common`. Then the focus goes to
+    /// that one instead.
+    fn has_shown(&self, list: &Widget, common: Option<Id>) -> bool {
+        let is_widget = |w: &&Widget| w.kind != Kind::Reader && self.is_in(w, list.id);
+        let mut inside = self.widgets.iter().filter(is_widget);
+        list.kind == Kind::Reader && inside.any(|w| shows_below(&self.lists, w, common))
+    }
+
+    /// The innermost list that moves when the focus goes on from `from` and that `to` is in.
+    fn common(&self, from: &Widget, to: &Widget) -> Option<Id> {
+        let mut own = chain(&self.lists, from.moves());
+        own.find(|list| self.is_in(to, list.id)).map(|list| list.id)
+    }
+
     /// The widgets that the focus can go to from `from`: those that show, and those that would if
     /// a list moved that `from` is in as well.
     fn reachable(&self, from: Widget) -> impl Iterator<Item = Widget> + use<'_> {
-        let own = move || chain(&self.lists, from.moves());
-        let shows = move |to: &Widget| {
-            let common = own().find(|list| self.is_in(to, list.id));
-            common.map_or_else(
-                || to.is_shown(),
-                |common| shows_below(&self.lists, to, Some(common.id)),
-            )
+        let shows = move |to: &Widget| match self.common(&from, to) {
+            Some(common) => {
+                let common = Some(common);
+                shows_below(&self.lists, to, common) && !self.has_shown(to, common)
+            }
+            None => to.is_shown(),
         };
         self.widgets
             .iter()
@@ -308,11 +331,23 @@ impl Memory {
     }
 
     fn nearest(
+        &self,
         from: &Widget,
         way: Way,
         candidates: impl Iterator<Item = Widget>,
     ) -> Option<Widget> {
-        let scored = candidates.filter_map(|to| Some((distance(from.rect, to.rect, way)?, to)));
+        let scored = candidates.filter_map(|to| {
+            let distance = if from.kind == Kind::Reader && self.is_in(&to, from.id) {
+                // Its edge may show already, at the end of the list to which it is on the way.
+                distance(middle(from.seen()), middle(to.rect), way)
+            } else {
+                // What sticks out of a list, unseen, may lie beside or behind the other one.
+                let common = self.common(from, &to);
+                let seen = |w: &Widget| w.rect.intersect(clip_below(&self.lists, w, common));
+                distance(seen(from), seen(&to), way)
+            };
+            Some((distance?, to))
+        });
         scored.min_by_key(|(score, _)| *score).map(|(_, to)| to)
     }
 
@@ -325,15 +360,15 @@ impl Memory {
             Way::Left | Way::Right => {
                 let shown = self.reachable(from).filter(Widget::is_shown);
                 let hidden = self.reachable(from).filter(|to| self.is_near(*to));
-                let to = Self::nearest(&from, way, shown);
-                let to = to.or_else(|| Self::nearest(&from, way, hidden));
+                let to = self.nearest(&from, way, shown);
+                let to = to.or_else(|| self.nearest(&from, way, hidden));
                 return to.is_some_and(|to| self.focus_on(to));
             }
         };
         let mut next = from.moves();
         while let Some(list) = next {
             let inside = self.reachable(from).filter(|to| self.is_in(to, list));
-            if let Some(to) = Self::nearest(&from, way, inside)
+            if let Some(to) = self.nearest(&from, way, inside)
                 && self.is_near(to)
             {
                 return self.focus_on(to);
@@ -348,7 +383,7 @@ impl Memory {
             }
             next = chain(&self.lists, Some(list)).nth(1).map(|list| list.id);
         }
-        let to = Self::nearest(&from, way, self.reachable(from));
+        let to = self.nearest(&from, way, self.reachable(from));
         to.is_some_and(|to| self.focus_on(to))
     }
 
@@ -367,8 +402,7 @@ impl Memory {
             let is_ahead = |to: &Widget| {
                 if from.kind == Kind::Reader && self.is_in(to, from.id) {
                     // It is called after everything in it, but nothing of that shows now.
-                    let middle = from.rect.y + from.rect.h / 2;
-                    (to.rect.y > middle) == forward
+                    (middle(to.rect).y > middle(from.seen()).y) == forward
                 } else {
                     (self.place_of(to) > start) == forward
                 }
@@ -455,6 +489,11 @@ impl Memory {
             self.editing = None;
         }
     }
+}
+
+/// The line across a rectangle at half its height.
+fn middle(rect: Rect) -> Rect {
+    Rect::new(rect.x, rect.y + rect.h / 2, rect.w, 0)
 }
 
 /// How far `to` is from `from` for somebody who goes this way. None if it does not lie there. What
