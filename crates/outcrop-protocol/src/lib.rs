@@ -4,9 +4,14 @@
 //! [`ClientMsg`] or a [`ServerMsg`], so a real network can replace the in-process transport.
 //! Like `outcrop-types`, changes here are **additive only**: append enum variants at the end.
 
+mod inventory;
 mod messages;
 mod traits;
 
+pub use inventory::{
+    ARMOUR_SLOTS, ContainerId, DroppedItem, DroppedItems, HOTBAR_SLOTS, InventoryAction,
+    InventorySlots, MAIN_SLOTS, PlayerItems, Slot, SlotRule,
+};
 pub use messages::{ClientMsg, FallingBlock, MoveInput, PROTOCOL_VERSION, ServerMsg};
 pub use traits::{
     ClientTransport, ColumnGenerator, PlayerData, ServerTransport, WorldMeta, WorldStore,

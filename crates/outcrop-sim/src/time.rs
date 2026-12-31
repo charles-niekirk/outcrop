@@ -80,12 +80,12 @@ mod tests {
     struct Listener(Box<dyn ClientTransport>);
 
     impl Listener {
-        fn join(sim: &mut Sim) -> Self {
+        fn join(sim: &mut Sim, name: &str) -> Self {
             let mut transport = sim.connect();
             transport
                 .send(ClientMsg::Hello {
                     protocol: PROTOCOL_VERSION,
-                    name: "tester".into(),
+                    name: name.into(),
                     view_distance: 1,
                 })
                 .unwrap();
@@ -129,7 +129,7 @@ mod tests {
     fn time_passes_and_is_told_once_a_second() {
         for transport in [TransportKind::Local, TransportKind::Serialized] {
             let mut sim = sim(transport, WorldTime(DAY_TICKS - 30));
-            let mut client = Listener::join(&mut sim);
+            let mut client = Listener::join(&mut sim, "first");
             for _ in 0..100 {
                 sim.tick();
             }
@@ -154,7 +154,7 @@ mod tests {
     fn whoever_stops_reading_hears_the_time_as_soon_as_they_read_again() {
         for transport in [TransportKind::Local, TransportKind::Serialized] {
             let mut sim = sim(transport, WorldTime(0));
-            let mut client = Listener::join(&mut sim);
+            let mut client = Listener::join(&mut sim, "first");
             sim.tick();
             client.heard();
             // A hundred seconds with nobody reading, as behind a hidden window.
@@ -178,8 +178,8 @@ mod tests {
     fn a_player_in_creative_mode_sets_the_time() {
         for transport in [TransportKind::Local, TransportKind::Serialized] {
             let mut sim = sim(transport, WorldTime(0));
-            let mut first = Listener::join(&mut sim);
-            let mut second = Listener::join(&mut sim);
+            let mut first = Listener::join(&mut sim, "first");
+            let mut second = Listener::join(&mut sim, "second");
             sim.tick();
             first.heard();
             second.heard();
@@ -200,8 +200,8 @@ mod tests {
     fn in_survival_nobody_sets_the_time_but_the_one_who_asks_is_answered() {
         let mut sim = sim(TransportKind::Local, WorldTime(0));
         sim.world_mut().resource_mut::<WorldInfo>().0.game_mode = GameMode::Survival;
-        let mut first = Listener::join(&mut sim);
-        let mut second = Listener::join(&mut sim);
+        let mut first = Listener::join(&mut sim, "first");
+        let mut second = Listener::join(&mut sim, "second");
         sim.tick();
         first.heard();
         second.heard();

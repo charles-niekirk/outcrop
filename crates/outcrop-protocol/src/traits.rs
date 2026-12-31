@@ -5,7 +5,7 @@ use outcrop_types::{BlockPos, ColumnPos, GameMode, Result, WorldTime};
 use outcrop_world::Column;
 use serde::{Deserialize, Serialize};
 
-use crate::{ClientMsg, ServerMsg};
+use crate::{ClientMsg, PlayerItems, ServerMsg};
 
 /// The client's end of a connection. Never blocks: `send` fails with `Error::Full` instead.
 pub trait ClientTransport: Send {
@@ -39,7 +39,7 @@ pub struct WorldMeta {
     pub generator_version: u32,
 }
 
-/// Where a player was when last seen. Kept by name, as a [`PlayerId`](outcrop_types::PlayerId)
+/// Where a player was when last seen, and what they had. Kept by name, as a [`PlayerId`](outcrop_types::PlayerId)
 /// only lasts as long as the server.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -51,16 +51,22 @@ pub struct PlayerData {
     pub pitch: f32,
     /// Whether they were flying.
     pub flying: bool,
+    /// What they carried.
+    pub items: PlayerItems,
+    /// The slot of the hotbar that they held.
+    pub held: u8,
 }
 
 impl PlayerData {
-    /// Of a player on foot.
+    /// Of a player on foot who carries nothing.
     pub fn new(position: DVec3, yaw: f32, pitch: f32) -> Self {
         Self {
             position,
             yaw,
             pitch,
             flying: false,
+            items: PlayerItems::default(),
+            held: 0,
         }
     }
 }

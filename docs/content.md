@@ -193,6 +193,10 @@ plays. The frames of a fluid have the same mean colour, which the water's waves 
 | --- | --- | --- | --- |
 | `max_stack` | 1 to 255 | `64` | The most one slot holds |
 | `places` | a block state string | nothing | What using the item places |
+| `texture` | a texture name | none | The picture of the item, 16×16 with holes, drawn as a thin plate. Without one it looks like the block that it places, so an item that places nothing needs one |
+| `burns` | 0 to 65535 | `0` | Ticks that one of it burns for. What does not burn does not go into a slot for fuel |
+
+A block that is broken becomes the item that places it, the first by name if there are several.
 
 ## Biomes
 

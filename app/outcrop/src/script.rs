@@ -70,7 +70,7 @@ pub enum Step {
         #[serde(default)]
         jump: bool,
     },
-    /// Takes the item of this name in the hand, to be placed.
+    /// Takes the item of this name in the hand, to be placed. In survival it has to be there.
     Take(String),
     /// Breaks the block that the player looks at. The picture shows what they point at from here
     /// on, as the window does.
@@ -85,8 +85,8 @@ pub enum Step {
     SetTime(WorldTime),
     /// Waits like `WaitLoaded`, then saves the picture under this name, without `.png`.
     Screenshot(String),
-    /// Quits, which saves the world, and opens it again. The hand holds what it does in a new
-    /// game. Needs a world that is kept, see [`reloads`].
+    /// Quits, which saves the world, and opens it again. The hand holds what it did. Needs
+    /// a world that is kept, see [`reloads`].
     Reload,
     /// Fails the script unless this holds.
     Expect(Expectation),
@@ -352,7 +352,7 @@ impl<'a> Player<'a> {
             }
             Step::Take(name) => {
                 let client = self.game.client_mut();
-                ensure!(client.take(name), "no item of that name can be placed");
+                ensure!(client.take(name)?, "no item of that name can be had");
             }
             Step::Break => self.click(Action::Break)?,
             Step::Place => self.click(Action::Place)?,

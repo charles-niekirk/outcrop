@@ -14,8 +14,13 @@ use outcrop_client::{
 };
 use outcrop_jobs::JobPool;
 use outcrop_mesh::{FaceLinks, SectionMesh};
-use outcrop_protocol::{ClientMsg, ClientTransport, PROTOCOL_VERSION, ServerMsg};
-use outcrop_types::{BlockState, GameMode, LocalPos, PlayerId, Result, SectionPos, WorldTime};
+use outcrop_protocol::{
+    ClientMsg, ClientTransport, DroppedItem, DroppedItems, PROTOCOL_VERSION, ServerMsg,
+};
+use outcrop_types::{
+    BlockState, EntityId, GameMode, ItemId, ItemStack, LocalPos, PlayerId, Result, SectionPos,
+    WorldTime,
+};
 
 thread_local! {
     /// Per thread: this is about the main thread.
@@ -181,4 +186,34 @@ fn walking_and_telling_the_server_allocate_nothing() {
     let end = walk(300);
     assert_eq!(ALLOCATIONS.get() - before, 0);
     assert_ne!(start, end);
+}
+
+#[test]
+fn items_at_rest_allocate_nothing() {
+    let content = content();
+    let jobs = Arc::new(JobPool::new(1).unwrap());
+    let items = (0..200_u16).map(|i| DroppedItem {
+        id: EntityId(u64::from(i) + 1),
+        stack: ItemStack::new(ItemId(i % 50), 3).unwrap(),
+        position: DVec3::new(f64::from(i % 20), 90.0, f64::from(i / 20)),
+    });
+    let news = DroppedItems {
+        seen: items.collect(),
+        gone: Vec::new(),
+    };
+    let transport = Box::new(Sink(Some(ServerMsg::DroppedItems(Arc::new(news)))));
+    let view = ViewDistance::new(2);
+    let mut client = Client::join(transport, content, jobs, view).unwrap();
+    client.receive(&mut Counter(0), None).unwrap();
+    let mut frames = |count: u32| {
+        for _ in 0..count {
+            client.receive(&mut Counter(0), None).unwrap();
+            client.advance_time(1.0 / 60.0);
+            assert_eq!(client.lying().filter(|item| item.count == 3).count(), 200);
+        }
+    };
+    frames(2);
+    let before = ALLOCATIONS.get();
+    frames(100);
+    assert_eq!(ALLOCATIONS.get() - before, 0);
 }

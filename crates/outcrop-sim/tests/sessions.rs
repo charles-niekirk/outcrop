@@ -2,9 +2,12 @@
 
 mod common;
 
-use common::{BOTH, TestClient, settle, sim};
+use common::{BOTH, Markers, TestClient, config, content, settle, sim};
 use glam::{DVec3, Vec3};
 use outcrop_protocol::{ClientMsg, PROTOCOL_VERSION, ServerMsg};
+use outcrop_save::RedbStore;
+use outcrop_sim::Sim;
+use outcrop_types::ItemStack;
 
 #[test]
 fn a_player_leaves_with_or_without_a_goodbye() {
@@ -112,4 +115,40 @@ fn a_flood_of_messages_is_read_over_several_ticks() {
         room += 1;
     }
     assert!(room > 0 && room < sent, "{room} of {sent}");
+}
+
+#[test]
+fn who_comes_back_in_the_tick_they_leave_finds_their_name_free() {
+    for transport in BOTH {
+        for (kept, joined) in [(false, true), (true, true), (true, false)] {
+            let folder = tempfile::tempdir().unwrap();
+            let mut config = config(Markers, transport);
+            if kept {
+                let store = RedbStore::open(folder.path(), &content()).unwrap();
+                config.store = Some(Box::new(store));
+            }
+            let mut sim = Sim::new(config).unwrap();
+            let mut first = TestClient::join(&mut sim, 1);
+            if joined {
+                settle(&mut sim, &mut first);
+            } else {
+                // Still waits for what was saved of them.
+                sim.tick();
+                assert_eq!(sim.players(), 0);
+            }
+            let stone = ItemStack::new(content().items.id("stone").unwrap(), 7).unwrap();
+            assert_eq!(sim.give(&first.name, stone).is_none(), joined);
+            first.send(ClientMsg::Goodbye);
+            let mut second = TestClient::new(sim.connect());
+            second.name.clone_from(&first.name);
+            second.hello(1);
+            settle(&mut sim, &mut second);
+            assert!(!second.gone);
+            assert_eq!(sim.players(), 1);
+            if kept && joined {
+                let own = sim.inventory(&second.name).unwrap();
+                assert_eq!(own.held(), Some(stone));
+            }
+        }
+    }
 }

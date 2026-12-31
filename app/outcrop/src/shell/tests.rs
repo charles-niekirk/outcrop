@@ -3,10 +3,10 @@
 
 use std::{fs, time::Instant};
 
-use outcrop_protocol::{WorldMeta, WorldStore};
+use outcrop_protocol::{InventoryAction, Slot, WorldMeta, WorldStore};
 use outcrop_render::{Offscreen, testing};
 use outcrop_save::RedbStore;
-use outcrop_types::{ColumnPos, Error};
+use outcrop_types::{ColumnPos, Error, ItemStack};
 use outcrop_ui::screens::menu::{
     Audio, Capture, ConfirmDelete, Controls as ControlsScreen, CreateWorld, Keys, SettingsMenu,
     Video,
@@ -131,7 +131,7 @@ impl Harness {
         };
         self.frame();
         let (width, height) = self.size;
-        let file = format!("pr-306-{name}-{width}x{height}.png");
+        let file = format!("{name}-{width}x{height}.png");
         let image = self.target.read(&self.gpu).unwrap();
         image.save_png(Path::new(&folder).join(file)).unwrap();
     }
@@ -282,6 +282,88 @@ fn quitting_from_a_world_saves_it() {
     game.close();
     let listed = outcrop_save::list_worlds(&data.path().join("worlds")).unwrap();
     assert!(listed[0].problem.is_none(), "closed properly");
+}
+
+/// What the player carries is at the bottom of the screen while they play, and there again when
+/// they come back.
+#[test]
+fn the_hotbar_shows_what_is_carried_and_it_is_kept() {
+    let Some(gpu) = testing::gpu() else { return };
+    let size = match std::env::var_os("OUTCROP_SHOTS") {
+        Some(_) => (1280, 720),
+        None => SIZE,
+    };
+    let data = tempfile::tempdir().unwrap();
+    short_sighted(data.path());
+    let mut game = Harness::new(&gpu, data.path(), size);
+    game.menu(1);
+    game.choose(0);
+    game.menu(2);
+    game.choose(0);
+    game.menu(3);
+    game.choose(4);
+    game.playing();
+
+    let things = [
+        ("grass_block", 64),
+        ("planks", 17),
+        ("torch", 5),
+        ("cobble_stairs", 32),
+        ("iron_pickaxe", 1),
+        ("coal", 9),
+        ("starstone", 2),
+    ];
+    let running = game.shell.running.as_mut().unwrap();
+    let mut expected = [None; 9];
+    for (i, (name, count)) in (0..).zip(things) {
+        let item = running.game.content().items.id(name).unwrap();
+        let stack = ItemStack::new(item, count);
+        let to = Slot::own(i);
+        let done = running
+            .game
+            .client_mut()
+            .act(InventoryAction::Create { to, stack });
+        assert!(done.unwrap());
+        expected[usize::from(i)] = stack;
+    }
+    assert!(running.game.client_mut().hold(3).unwrap());
+    game.until("the answer", |shell| {
+        let game = &shell.running.as_ref().unwrap().game;
+        game.client().items().unanswered() == 0
+    });
+    game.shell
+        .running
+        .as_mut()
+        .unwrap()
+        .game
+        .show_overlay(false);
+    game.frame();
+    game.shot("hotbar");
+    let shown = &game.shell.hud.hotbar;
+    for (i, (slot, (_, count))) in shown.iter().zip(things).enumerate() {
+        assert!(slot.icon.is_some(), "{i}");
+        assert_eq!((slot.count, slot.selected), (count.into(), i == 3));
+    }
+    assert!(shown[7].icon.is_none());
+    game.press(KeyCode::Escape);
+    game.choose(3);
+    game.until("the end", Shell::wants_exit);
+    game.close();
+
+    let mut game = Harness::new(&gpu, data.path(), size);
+    game.menu(1);
+    game.choose(0);
+    game.menu(2);
+    game.choose(0);
+    game.playing();
+    game.until("the items", |shell| {
+        let items = shell.running.as_ref().unwrap().game.client().items();
+        !items.own().has_nothing()
+    });
+    let items = game.game().client().items();
+    assert_eq!(items.hotbar(), &expected);
+    assert_eq!(items.own().held_slot(), 3);
+    game.close();
 }
 
 #[test]

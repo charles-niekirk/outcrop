@@ -8,13 +8,13 @@ use std::sync::Arc;
 
 use glam::DVec3;
 use outcrop_content::Content;
-use outcrop_protocol::{PlayerData, WorldMeta, WorldStore};
+use outcrop_protocol::{PlayerData, PlayerItems, WorldMeta, WorldStore};
 use outcrop_save::{FILE_NAME, FORMAT, MAX_COLUMN_BYTES, RedbStore};
 use outcrop_types::{
-    BiomeId, BlockPos, BlockState, ColumnPos, Error, GameMode, MAX_Y, MIN_Y, Result,
-    SECTION_VOLUME, SECTIONS_PER_COLUMN, WorldTime,
+    BiomeId, BlockPos, BlockState, ColumnPos, Error, GameMode, ItemId, ItemStack, MAX_Y, MIN_Y,
+    Result, SECTION_VOLUME, SECTIONS_PER_COLUMN, WorldTime,
 };
-use outcrop_world::{Column, ColumnStage, Pending, PendingFall, PendingTick, Section};
+use outcrop_world::{Column, ColumnStage, Pending, PendingFall, PendingItem, PendingTick, Section};
 use proptest::prelude::*;
 use redb::{Database, TableDefinition};
 
@@ -22,6 +22,7 @@ use common::{base_pack, column, content};
 
 const BLOCKS: TableDefinition<u16, &str> = TableDefinition::new("blocks");
 const BIOMES: TableDefinition<u8, &str> = TableDefinition::new("biomes");
+const ITEMS: TableDefinition<u16, &str> = TableDefinition::new("items");
 const COLUMNS: TableDefinition<(i32, i32), &[u8]> = TableDefinition::new("columns");
 const DAMAGED: TableDefinition<(i32, i32), &[u8]> = TableDefinition::new("damaged");
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
@@ -367,9 +368,11 @@ fn newer_formats_are_refused_by_name() {
     drop(store);
 
     // A value of a newer version, in a file of this one.
-    tamper(dir.path(), COLUMNS, (1, -1), &[4, 0, 0]);
+    tamper(dir.path(), COLUMNS, (1, -1), &[5, 0, 0]);
     tamper(dir.path(), META, "world", &[2]);
+    tamper(dir.path(), PLAYERS, "Player", &[3]);
     let mut store = open(dir.path());
+    assert!(too_new(store.load_player("Player")));
     assert!(too_new(store.load_column(pos)));
     assert!(too_new(store.load_meta()));
     drop(store);
@@ -424,6 +427,16 @@ fn damaged_values_are_refused_and_kept_aside() {
         let numbers = numbers.into_iter().flat_map(f64::to_le_bytes);
         [0, 0, 1, 0].into_iter().chain(numbers).collect::<Vec<_>>()
     };
+    let on_ground = |raw: &[u8]| framed_as(4, &[&empty[..], &[0; 3], raw].concat());
+    let lie = |position: [f64; 3], speed: f64, [item, count]: [u8; 2]| {
+        let numbers = [position[0], position[1], position[2], 0.0, speed, 0.0];
+        let numbers = numbers.into_iter().flat_map(f64::to_le_bytes);
+        let stack = [1, item, count, 0].into_iter();
+        stack.chain(numbers).chain([100]).collect::<Vec<_>>()
+    };
+    let lies = on_ground(&lie([1.0, 2.0, 3.0], 0.0, [1, 1]));
+    tamper(dir.path(), COLUMNS, (0, 0), &lies);
+    assert!(open(dir.path()).load_column(pos).unwrap().is_some());
     // The bytes above are right, so that the ones below fail for what is wrong with them.
     // A block may also be on its way through the highest and the lowest place there is.
     let (top, bottom) = (f64::from(MAX_Y) - 1.0, f64::from(MIN_Y) - 1e-7);
@@ -458,6 +471,14 @@ fn damaged_values_are_refused_and_kept_aside() {
         pending(&fall([1.0, 2.0, 3.0], f64::INFINITY)),
         // Without what is pending.
         framed_as(2, &empty),
+        // Items outside of the column, that fly nowhere, that are none, and without a name.
+        on_ground(&lie([33.0, 2.0, 3.0], 0.0, [1, 1])),
+        on_ground(&lie([1.0, f64::NAN, 3.0], 0.0, [1, 1])),
+        on_ground(&lie([1.0, 2.0, 3.0], f64::INFINITY, [1, 1])),
+        on_ground(&lie([1.0, 2.0, 3.0], 0.0, [1, 0])),
+        on_ground(&lie([1.0, 2.0, 3.0], 0.0, [127, 1])),
+        on_ground(&[0xFF; 9]),
+        framed_as(4, &[&empty[..], &[0; 3]].concat()),
     ];
     for bytes in &bad {
         tamper(dir.path(), COLUMNS, (0, 0), bytes);
@@ -647,6 +668,13 @@ fn from_an_old_world(format: u32, biomes: Option<&[&str]>, value: &[u8]) -> Colu
                 table.insert(number as u8, *name).unwrap();
             }
         }
+        transaction.delete_table(ITEMS).unwrap();
+        if format >= 4 {
+            let mut table = transaction.open_table(ITEMS).unwrap();
+            for (number, name) in VERSION_4_ITEMS.iter().enumerate() {
+                table.insert(number as u16, *name).unwrap();
+            }
+        }
         transaction.commit().unwrap();
     }
     tamper(dir.path(), COLUMNS, (0, 0), value);
@@ -781,7 +809,135 @@ fn pending(pos: ColumnPos, state: BlockState) -> Pending {
             position: at(5, 80, 6).min_corner() + DVec3::new(0.5, 0.25, 0.5),
             speed: -3.5,
         }],
+        items: Vec::new(),
     }
+}
+
+fn stack(name: &str, count: u8, damage: u16) -> ItemStack {
+    let item = content().items.id(name).unwrap();
+    let stack = ItemStack::new(item, count).unwrap();
+    ItemStack { damage, ..stack }
+}
+
+/// Two kinds of items on the ground, one of them in flight above the world.
+fn items(pos: ColumnPos) -> Vec<PendingItem> {
+    let origin = pos.section(0).origin().min_corner();
+    vec![
+        PendingItem {
+            stack: stack("sand", 12, 0),
+            position: DVec3::new(origin.x + 5.25, 70.0, origin.z + 31.5),
+            velocity: DVec3::ZERO,
+            left: 5999,
+        },
+        PendingItem {
+            stack: stack("iron_axe", 1, 77),
+            position: DVec3::new(origin.x + 0.5, f64::from(MAX_Y) + 900.5, origin.z + 0.5),
+            velocity: DVec3::new(1.0, -20.5, 0.25),
+            left: 1,
+        },
+    ]
+}
+
+/// Something in the first and the last slot of each kind.
+fn carried() -> PlayerItems {
+    let mut items = PlayerItems::default();
+    (items.hotbar[0], items.hotbar[8]) = (Some(stack("stone", 64, 0)), Some(stack("coal", 3, 0)));
+    (items.main[0], items.main[26]) = (Some(stack("sand", 1, 0)), Some(stack("wood_axe", 1, 9)));
+    items.armour[3] = Some(stack("berries", 255, u16::MAX));
+    items.cursor = Some(stack("stick", 5, 0));
+    items
+}
+
+#[test]
+fn items_are_saved_with_players_and_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut player = PlayerData::new(DVec3::new(1.0, 70.0, 2.0), 0.5, 0.25);
+    player.items = carried();
+    player.held = 8;
+    let pos = ColumnPos::new(-3, 7);
+    let mut column = column(&content(), pos, 0);
+    column.pending = Some(Arc::new(Pending {
+        items: items(pos),
+        ..Pending::default()
+    }));
+    let mut store = open(dir.path());
+    let players = [("Player".to_owned(), player)];
+    (store.save_together(&meta(), &players, &[Arc::new(column.clone())])).unwrap();
+    drop(store);
+    let mut store = open(dir.path());
+    assert_eq!(store.load_player("Player").unwrap(), Some(player));
+    let loaded = store.load_column(pos).unwrap().unwrap();
+    assert_eq!(loaded.pending, column.pending);
+}
+
+/// Items of a pack that is not there cannot be used, and are what they were once it is back.
+#[test]
+fn items_keep_their_names_when_content_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let content = content();
+    let mut player = PlayerData::new(DVec3::ZERO, 0.0, 0.0);
+    player.items = carried();
+    let mut store = open(dir.path());
+    store.save_player("Player", &player).unwrap();
+    drop(store);
+
+    rename(dir.path(), ITEMS, "stone", "slate");
+    rename(dir.path(), ITEMS, "coal", "peat");
+    for _ in 0..2 {
+        let mut store = open(dir.path());
+        let without = store.load_player("Player").unwrap().unwrap();
+        let [slate, peat] = [0, 8].map(|slot| without.items.hotbar[slot].unwrap());
+        assert_eq!((slate.count.get(), peat.count.get()), (64, 3));
+        assert_ne!(slate.item, peat.item);
+        assert_eq!(content.items.get(slate.item), None);
+        assert_eq!(content.items.get(peat.item), None);
+        assert_eq!(without.items.main, player.items.main);
+        store.save_player("Player", &without).unwrap();
+    }
+
+    // The names that the content has in the meantime are others in the table.
+    rename(dir.path(), ITEMS, "stone", "marble");
+    rename(dir.path(), ITEMS, "slate", "stone");
+    rename(dir.path(), ITEMS, "coal", "lignite");
+    rename(dir.path(), ITEMS, "peat", "coal");
+    let mut store = open(dir.path());
+    assert_eq!(store.load_player("Player").unwrap(), Some(player));
+
+    // An item that was never anywhere is not in the game, so it is not saved.
+    let mut odd = player;
+    odd.items.cursor = ItemStack::new(ItemId(u16::MAX), 1);
+    store.save_player("Player", &odd).unwrap();
+    odd.items.cursor = None;
+    assert_eq!(store.load_player("Player").unwrap(), Some(odd));
+}
+
+/// A world of the format before there were items, with a player in it.
+#[test]
+fn players_of_the_third_format_carry_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(open(dir.path()));
+    {
+        let db = Database::open(dir.path().join(FILE_NAME)).unwrap();
+        let transaction = db.begin_write().unwrap();
+        transaction.delete_table(ITEMS).unwrap();
+        transaction.commit().unwrap();
+    }
+    // As version 1 wrote it.
+    let mut value = vec![1];
+    value.extend([-3.25, 70.0, 1.0e7].into_iter().flat_map(f64::to_le_bytes));
+    value.extend([1.5, -0.25].into_iter().flat_map(f32::to_le_bytes));
+    value.push(1);
+    tamper(dir.path(), PLAYERS, "Player", &value);
+    tamper(dir.path(), META, "format", &3_u32.to_le_bytes());
+
+    let mut expected = PlayerData::new(DVec3::new(-3.25, 70.0, 1.0e7), 1.5, -0.25);
+    expected.flying = true;
+    let mut store = open(dir.path());
+    assert_eq!(store.load_player("Player").unwrap(), Some(expected));
+    // And can carry something from then on.
+    expected.items = carried();
+    store.save_player("Player", &expected).unwrap();
+    assert_eq!(store.load_player("Player").unwrap(), Some(expected));
 }
 
 #[test]
@@ -804,6 +960,39 @@ fn what_is_pending_is_saved_with_the_column() {
         store.save_columns(&[Arc::new(column)]).unwrap();
         assert_eq!(store.load_column(pos).unwrap().unwrap().pending, None);
     }
+}
+
+const VERSION_4_ITEMS: [&str; 3] = ["iron_axe", "gone", "sand"];
+
+/// The same column as version 4 wrote it, with [`pending`] and [`items`]. See [`VERSION_1`].
+#[rustfmt::skip]
+const VERSION_4: &[u8] = &[
+    0x04, 0x28, 0xb5, 0x2f, 0xfd, 0x64, 0xd5, 0x2b, 0x9d, 0x04, 0x00, 0x34,
+    0x05, 0x02, 0x01, 0x01, 0x00, 0x02, 0x00, 0x02, 0x80, 0x20, 0x00, 0x02,
+    0x00, 0x01, 0x02, 0x00, 0x03, 0x08, 0x80, 0x08, 0xff, 0x01, 0x0d, 0x80,
+    0x08, 0xff, 0xff, 0x02, 0x00, 0xff, 0xff, 0x1f, 0x02, 0xe3, 0x81, 0x0c,
+    0x00, 0x01, 0xa4, 0xfa, 0x07, 0xb0, 0x09, 0x00, 0x01, 0x16, 0x40, 0x10,
+    0x54, 0x40, 0x1a, 0x40, 0x0c, 0xc0, 0x02, 0x02, 0x0c, 0x15, 0x40, 0x80,
+    0x51, 0x40, 0x80, 0x3f, 0x40, 0xef, 0x2e, 0x00, 0x01, 0x4d, 0xe0, 0x3f,
+    0x12, 0x94, 0x40, 0x00, 0xf0, 0x3f, 0x80, 0x34, 0xc0, 0xd0, 0x3f, 0x01,
+    0x18, 0x00, 0x60, 0x06, 0xb8, 0x33, 0x33, 0x03, 0x30, 0x03, 0x5c, 0x0c,
+    0x06, 0x0d, 0xc0, 0x00, 0x32, 0xc0, 0xc5, 0x20, 0x6b, 0x30, 0x30, 0x98,
+    0x01, 0x2e, 0xc6, 0x83, 0x6a, 0x16, 0xf6, 0x83, 0x2a, 0xd3, 0x07, 0x3f,
+    0x58, 0xde, 0xcd, 0xbd, 0xc4, 0x18, 0x07, 0xd3, 0x2b, 0x1c, 0xf0, 0xc3,
+    0x01, 0x2f, 0x70, 0xfe, 0xa9, 0x7b, 0xee, 0xfc, 0x80, 0x8f, 0x09, 0xf8,
+    0x01, 0x12, 0x58, 0x0c, 0x0e, 0x3c,
+];
+
+#[test]
+fn the_fourth_format_still_reads() {
+    let loaded = from_an_old_world(4, Some(&VERSION_3_BIOMES), VERSION_4);
+    assert_saved(&loaded, &with_heights(&content(), version_1_column()));
+    let sand = content().blocks.state("sand").unwrap();
+    let expected = Pending {
+        items: items(loaded.pos),
+        ..pending(loaded.pos, sand)
+    };
+    assert_eq!(loaded.pending, Some(Arc::new(expected)));
 }
 
 /// Any blocks, stored in any of the three ways.

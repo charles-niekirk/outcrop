@@ -135,6 +135,8 @@ impl Land {
         let content = content();
         let wrong = (self.sim.world_mut()).resource_scope(|world, mut chunks: Mut<'_, Chunks>| {
             let world = Surroundings {
+                content: &content,
+                drops: false,
                 chunks: &mut chunks,
                 blocks: &content.blocks,
                 lighting: world.resource::<Lighting>(),

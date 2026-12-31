@@ -160,7 +160,7 @@ impl Soundscape {
             velocity: player.velocity,
             on_ground: player.on_ground(),
             flying: player.is_flying(),
-            held: client.hand.item(),
+            held: client.items().held().map(|held| held.item),
         };
         self.hear(&client.world, ears, dt, out);
     }

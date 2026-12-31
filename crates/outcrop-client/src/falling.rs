@@ -53,7 +53,7 @@ impl Falling {
 
 /// The light around a falling block. It is where a solid one was a moment ago, or will be, and
 /// that is dark inside, so what is above counts too.
-fn light(world: &ClientWorld, position: DVec3) -> (u8, u8) {
+pub(crate) fn light(world: &ClientWorld, position: DVec3) -> (u8, u8) {
     // Rounded one by one: the server may say any position, and the block above the highest that
     // there can be is no block.
     let at = |up| {

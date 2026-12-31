@@ -1,0 +1,13 @@
+// What is found, dug up and smelted. Burning is in ticks, 20 of them a second.
+{
+    "stick": (texture: "item/stick", burns: 100),
+    "coal": (texture: "item/coal", burns: 1600),
+    "raw_iron": (texture: "item/raw_iron"),
+    "raw_copper": (texture: "item/raw_copper"),
+    "raw_gold": (texture: "item/raw_gold"),
+    "iron_ingot": (texture: "item/iron_ingot"),
+    "copper_ingot": (texture: "item/copper_ingot"),
+    "gold_ingot": (texture: "item/gold_ingot"),
+    "starstone": (texture: "item/starstone"),
+    "berries": (texture: "item/berries"),
+}

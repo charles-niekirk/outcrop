@@ -4,10 +4,12 @@ use bevy_ecs::prelude::*;
 use glam::DVec3;
 use outcrop_protocol::{ClientMsg, PROTOCOL_VERSION, ServerMsg};
 use outcrop_types::{Error, GameMode, PlayerId, Result};
+use rustc_hash::FxHashSet;
 
 use crate::edit::Editor;
+use crate::inventory::{Carrier, Inventory, SeenItems, Viewing};
 use crate::persistence::{Storage, WorldInfo};
-use crate::player_move::{self, Steps};
+use crate::player_move::{self, Blocks, Steps};
 use crate::transport::ServerEnd;
 use crate::view::View;
 
@@ -104,12 +106,18 @@ pub(crate) fn receive(
     mut clients: Query<(Entity, &mut Client, Option<&Player>, Option<&Joining>)>,
     mut last: ResMut<LastPlayer>,
     info: Res<WorldInfo>,
+    content: Res<Blocks>,
     mut storage: ResMut<Storage>,
 ) {
+    // Whoever leaves goes before anybody comes, or those who come back at once would find their
+    // own name taken.
+    let mut hellos = Vec::new();
+    let mut left = FxHashSet::default();
     for (entity, mut client, player, joining) in &mut clients {
         client.inbox.clear();
-        let hello = match read(&mut client, player.is_some() || joining.is_some()) {
-            Ok(hello) => hello,
+        match read(&mut client, player.is_some() || joining.is_some()) {
+            Ok(None) if joining.is_none() => {}
+            Ok(hello) => hellos.push((entity, hello)),
             Err(leave) => {
                 match leave {
                     Leave::Gone => tracing::info!(?player, "client left"),
@@ -118,6 +126,7 @@ pub(crate) fn receive(
                         client.dismiss(&reason);
                     }
                 }
+                left.insert(entity);
                 if player.is_some() {
                     // Saved at the end of the tick, after their last moves. Without a view they
                     // hold on to no columns in the meantime.
@@ -126,9 +135,31 @@ pub(crate) fn receive(
                     storage.take_player(entity);
                     commands.entity(entity).despawn();
                 }
-                continue;
             }
+        }
+    }
+    if hellos.is_empty() {
+        return;
+    }
+    let here = clients.iter().filter(|(entity, ..)| !left.contains(entity));
+    let here = here.filter_map(|(_, _, player, joining)| {
+        let name = player.map(|player| &player.name);
+        name.or(joining.map(|joining| &joining.name)).cloned()
+    });
+    let mut names: FxHashSet<String> = here.collect();
+    for (entity, hello) in hellos {
+        let Ok((_, mut client, _, joining)) = clients.get_mut(entity) else {
+            continue;
         };
+        if let Some((name, _)) = &hello
+            && !names.insert(name.clone())
+        {
+            // They would have everything twice.
+            tracing::warn!(name, "client dismissed: the name is taken");
+            client.dismiss("a player of this name is here already");
+            commands.entity(entity).despawn();
+            continue;
+        }
         let (name, view_distance, saved) = match (hello, joining) {
             (Some((name, view_distance)), _) if storage.keeps() => {
                 storage.load_player(entity, &name);
@@ -152,6 +183,10 @@ pub(crate) fn receive(
 
         last.0 += 1;
         let id = PlayerId(last.0);
+        // Whatever is wrong with the rest.
+        let inventory = saved.map_or_else(Inventory::default, |saved| {
+            Inventory::new(saved.items, saved.held)
+        });
         // Where they were, unless that is nowhere a player could be.
         let saved = saved.filter(|saved| {
             player_move::is_possible(saved.position)
@@ -186,6 +221,7 @@ pub(crate) fn receive(
         if pose.flying && info.0.game_mode == GameMode::Creative {
             let _ = client.send(ServerMsg::SetFlying(true));
         }
+        let _ = client.send(ServerMsg::HeldSlot(inventory.held_slot()));
         storage.joined(&name);
         let player = Player { id, name };
         tracing::info!(?player, "client joined");
@@ -195,6 +231,9 @@ pub(crate) fn receive(
             View::new(view_distance),
             Editor::new(&pose),
             Steps::default(),
+            Carrier::new(inventory, &content.0.items),
+            Viewing::default(),
+            SeenItems::default(),
         ));
     }
 }

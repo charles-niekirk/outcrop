@@ -77,9 +77,62 @@ pub(super) fn load(
     if strips.is_empty() {
         strips.push(Strip::STILL);
     }
+    Ok((upload(gpu, "block textures", levels, layers), strips))
+}
+
+/// Textures that are no blocks', one layer for each, and whether each of their pixels is there.
+/// At least one layer in all.
+pub(crate) fn load_sprites(
+    gpu: &Gpu,
+    names: &[&str],
+    packs: &[PathBuf],
+) -> Result<(wgpu::TextureView, Vec<Strip>, Vec<Outline>)> {
+    let limit = gpu.device.limits().max_texture_array_layers as usize;
+    if names.len() > limit {
+        return Err(Error::Graphics(format!(
+            "the packs have {} pictures of items, but {} takes at most {limit}",
+            names.len(),
+            gpu.describe(),
+        )));
+    }
+    let mut levels = Levels::default();
+    let mut outlines = Vec::with_capacity(names.len());
+    for name in names {
+        let pixels = read(&find(packs, name)?, false)?;
+        outlines.push(outline(&pixels));
+        for (level, bytes) in levels.iter_mut().zip(mip_levels(&pixels, Alpha::Cutout)) {
+            level.extend(bytes);
+        }
+    }
+    let view = upload(gpu, "item textures", levels, names.len());
+    Ok((view, vec![Strip::STILL; names.len().max(1)], outlines))
+}
+
+/// Which pixels of a texture there are, row by row from the top, a bit for each from the left.
+pub(crate) type Outline = [u16; SIZE];
+
+/// The same for a texture of a block, in its first frame.
+pub(crate) fn outline_of(content: &Content, id: TextureId, packs: &[PathBuf]) -> Result<Outline> {
+    let Some(name) = content.textures().get(id.index()) else {
+        return Ok([0; SIZE]);
+    };
+    let animated = content.animation(id).is_some();
+    Ok(outline(&read(&find(packs, name)?, animated)?))
+}
+
+fn outline(pixels: &[Pixel]) -> Outline {
+    std::array::from_fn(|row| {
+        let row = &pixels[row * SIZE..][..SIZE];
+        let bits = (0..SIZE).filter(|&x| row[x][3] >= 0.5);
+        bits.fold(0, |bits, x| bits | 1 << x)
+    })
+}
+
+/// Makes an array of so many layers, or of one if there are none.
+fn upload(gpu: &Gpu, label: &str, mut levels: Levels, layers: usize) -> wgpu::TextureView {
     let layers = layers.max(1);
     let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("block textures"),
+        label: Some(label),
         size: wgpu::Extent3d {
             width: SIZE as u32,
             height: SIZE as u32,
@@ -113,12 +166,11 @@ pub(super) fn load(
             },
         );
     }
-    let view = texture.create_view(&wgpu::TextureViewDescriptor {
+    texture.create_view(&wgpu::TextureViewDescriptor {
         // One layer alone would not be seen as an array.
         dimension: Some(wgpu::TextureViewDimension::D2Array),
         ..Default::default()
-    });
-    Ok((view, strips))
+    })
 }
 
 /// The file of a texture. Names are unique across packs, but a pack may use the textures of

@@ -82,11 +82,13 @@ impl Overlay {
             player.pitch.to_degrees(),
             player.velocity.length()
         )?;
-        let (at, count) = client.hand.place();
+        let items = client.items();
         writeln!(
             text,
-            "placing   {}  ({at} of {count})",
-            client.held().unwrap_or("nothing")
+            "holding   {} of {}  (slot {})",
+            items.held().map_or(0, |held| held.count.get()),
+            client.held().unwrap_or("nothing"),
+            items.own().held_slot() + 1,
         )?;
         writeln!(
             text,

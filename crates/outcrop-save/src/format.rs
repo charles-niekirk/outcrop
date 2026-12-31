@@ -5,20 +5,23 @@
 //! checked. The types here are the file format: they change only with their version.
 //!
 //! Columns are saved without light, which the server makes again from the blocks, and no further
-//! than stage `Features`. What was going to happen in them is saved with them.
+//! than stage `Features`. What was going to happen in them and what lies on the ground is saved
+//! with them.
 
 use std::sync::Arc;
 
 use glam::DVec3;
-use outcrop_protocol::{PlayerData, WorldMeta};
-use outcrop_types::{
-    BiomeId, BlockPos, BlockState, COLUMN_AREA, ColumnPos, Error, GameMode, MAX_Y, MIN_Y, Result,
-    SECTION_VOLUME, SECTIONS_PER_COLUMN, WorldTime, column_index,
+use outcrop_protocol::{
+    ARMOUR_SLOTS, HOTBAR_SLOTS, MAIN_SLOTS, PlayerData, PlayerItems, WorldMeta,
 };
-use outcrop_world::{Column, ColumnStage, Pending, PendingFall, PendingTick, Section};
+use outcrop_types::{
+    BiomeId, BlockPos, BlockState, COLUMN_AREA, ColumnPos, Error, GameMode, ItemStack, MAX_Y,
+    MIN_Y, Result, SECTION_VOLUME, SECTIONS_PER_COLUMN, WorldTime, column_index,
+};
+use outcrop_world::{Column, ColumnStage, Pending, PendingFall, PendingItem, PendingTick, Section};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::names::{BiomeNames, Names};
+use crate::names::{BiomeNames, ItemNames, Names};
 use crate::store::FORMAT;
 
 /// The version of each kind of value.
@@ -49,6 +52,12 @@ const VERSIONS: [Versions; FORMAT as usize] = [
         player: 1,
         column: 3,
     },
+    // Items, as numbers of a table: what players carry, and what lies on the ground.
+    Versions {
+        meta: 1,
+        player: 2,
+        column: 4,
+    },
 ];
 const NOW: &Versions = &VERSIONS[VERSIONS.len() - 1];
 pub(crate) const META_VERSION: u8 = NOW.meta;
@@ -57,6 +66,10 @@ pub(crate) const COLUMN_VERSION: u8 = NOW.column;
 
 /// The first version of a column that says which biomes it has.
 const WITH_BIOMES: u8 = 3;
+/// The first version of a column that says what lies in it.
+const WITH_ITEMS: u8 = 4;
+/// The first version of a player who carries something.
+const WITH_INVENTORY: u8 = 2;
 
 const COMPRESSION_LEVEL: i32 = 3;
 
@@ -100,6 +113,26 @@ struct ColumnV2 {
 }
 
 #[derive(Serialize, Deserialize)]
+struct ColumnV4 {
+    column: ColumnV1,
+    pending: PendingV1,
+    items: Vec<ItemV1>,
+}
+
+/// The number on disk, how many, and the damage.
+type StackV1 = (u16, u8, u16);
+
+/// Items on the ground.
+#[derive(Serialize, Deserialize)]
+struct ItemV1 {
+    stack: StackV1,
+    position: [f64; 3],
+    velocity: [f64; 3],
+    /// Ticks until it vanishes.
+    left: u32,
+}
+
+#[derive(Serialize, Deserialize)]
 struct MetaV1 {
     name: String,
     seed: u64,
@@ -117,6 +150,16 @@ struct PlayerV1 {
     flying: bool,
 }
 
+#[derive(Serialize, Deserialize)]
+struct PlayerV2 {
+    player: PlayerV1,
+    hotbar: [Option<StackV1>; HOTBAR_SLOTS],
+    main: [Option<StackV1>; MAIN_SLOTS],
+    armour: [Option<StackV1>; ARMOUR_SLOTS],
+    cursor: Option<StackV1>,
+    held: u8,
+}
+
 /// Turns columns into their bytes and back. Reuses its buffers.
 pub(crate) struct Codec {
     compressor: zstd::bulk::Compressor<'static>,
@@ -126,10 +169,18 @@ pub(crate) struct Codec {
     blocks: Box<[BlockState; SECTION_VOLUME]>,
 }
 
+/// What the numbers in a world mean.
+pub(crate) struct Tables {
+    pub names: Names,
+    pub biomes: BiomeNames,
+    pub items: ItemNames,
+}
+
 /// A column as it is on disk, with the numbers of the disk.
 pub(crate) struct Stored {
     data: ColumnV1,
     pending: PendingV1,
+    items: Vec<ItemV1>,
 }
 
 impl Codec {
@@ -147,7 +198,12 @@ impl Codec {
         })
     }
 
-    pub fn stored(&mut self, column: &Column, names: &Names, biomes: &BiomeNames) -> Stored {
+    pub fn stored(&mut self, column: &Column, tables: &Tables) -> Stored {
+        let Tables {
+            names,
+            biomes,
+            items,
+        } = tables;
         let sections = std::array::from_fn(|i| self.numbered(&column.sections[i], names));
         let origin = column.pos.section(0).origin();
         let area = || (0..32).flat_map(|z| (0..32).map(move |x| (x, z)));
@@ -164,17 +220,28 @@ impl Codec {
                 .collect(),
         };
         let pending = column.pending.as_deref();
+        let on_ground = pending.map_or(&[][..], |pending| &pending.items);
+        let on_ground = on_ground.iter().filter_map(|item| {
+            Some(ItemV1 {
+                stack: stack_to_disk(item.stack, items)?,
+                position: item.position.to_array(),
+                velocity: item.velocity.to_array(),
+                left: item.left,
+            })
+        });
         let pending = pending.map(|pending| pending_to_disk(column.pos, pending, names));
         Stored {
             data,
             pending: pending.unwrap_or_default(),
+            items: on_ground.collect(),
         }
     }
 
     pub fn encode_stored(&mut self, stored: Stored) -> Result<Vec<u8>> {
-        let raw = serialize(&ColumnV2 {
+        let raw = serialize(&ColumnV4 {
             column: stored.data,
             pending: stored.pending,
+            items: stored.items,
         })?;
         let frame = self
             .compressor
@@ -195,11 +262,15 @@ impl Codec {
         self.decompressor
             .decompress_to_buffer(frame, &mut self.raw)
             .map_err(|error| corrupt(format!("a column cannot be decompressed: {error}")))?;
-        let (mut data, pending): (ColumnV1, _) = if version == 1 {
-            (deserialize(&self.raw, "a column")?, PendingV1::default())
-        } else {
+        let (mut data, pending, items) = if version >= WITH_ITEMS {
+            let column: ColumnV4 = deserialize(&self.raw, "a column")?;
+            (column.column, column.pending, column.items)
+        } else if version > 1 {
             let ColumnV2 { column, pending } = deserialize(&self.raw, "a column")?;
-            (column, pending)
+            (column, pending, Vec::new())
+        } else {
+            let column: ColumnV1 = deserialize(&self.raw, "a column")?;
+            (column, PendingV1::default(), Vec::new())
         };
         if data.heights.len() != COLUMN_AREA || data.biomes.len() != COLUMN_AREA {
             return Err(corrupt("a column has heights or biomes of the wrong size"));
@@ -207,7 +278,11 @@ impl Codec {
         if version < WITH_BIOMES {
             data.biomes.fill(BiomeId::UNKNOWN.0);
         }
-        Ok(Stored { data, pending })
+        Ok(Stored {
+            data,
+            pending,
+            items,
+        })
     }
 
     /// Biomes that nobody has said, or that the content lacks, are [`BiomeId::UNKNOWN`].
@@ -215,12 +290,21 @@ impl Codec {
         &mut self,
         pos: ColumnPos,
         value: &[u8],
-        names: &Names,
-        biomes: &BiomeNames,
+        tables: &Tables,
     ) -> Result<Column> {
-        let Stored { data, pending } = self.read_column(value)?;
+        let Tables {
+            names,
+            biomes,
+            items,
+        } = tables;
+        let stored = self.read_column(value)?;
+        let data = stored.data;
         let mut column = Column::empty(pos);
-        let pending = pending_from_disk(pos, pending, names)?;
+        let mut pending = pending_from_disk(pos, stored.pending, names)?;
+        let on_ground = stored.items.into_iter();
+        pending.items = on_ground
+            .map(|item| item_from_disk(pos, &item, items))
+            .collect::<Result<_>>()?;
         column.pending = (!pending.is_empty()).then(|| Arc::new(pending));
         column.stage = stage_from_disk(data.stage)?;
         for (out, section) in column.sections.iter_mut().zip(data.sections) {
@@ -245,8 +329,7 @@ impl Codec {
         &mut self,
         new: &mut Stored,
         old: &Stored,
-        names: &Names,
-        biomes: &BiomeNames,
+        Tables { names, biomes, .. }: &Tables,
     ) {
         for (new, &old) in new.data.biomes.iter_mut().zip(&old.data.biomes) {
             // Nothing in the game changes biomes: what is there now is what the generator said
@@ -370,26 +453,95 @@ pub(crate) fn decode_meta(value: &[u8]) -> Result<WorldMeta> {
     })
 }
 
-pub(crate) fn encode_player(player: &PlayerData) -> Result<Vec<u8>> {
+pub(crate) fn encode_player(player: &PlayerData, items: &ItemNames) -> Result<Vec<u8>> {
+    let on_disk = |stack: Option<ItemStack>| stack_to_disk(stack?, items);
     versioned_value(
         PLAYER_VERSION,
-        &PlayerV1 {
-            position: player.position.to_array(),
-            yaw: player.yaw,
-            pitch: player.pitch,
-            flying: player.flying,
+        &PlayerV2 {
+            player: PlayerV1 {
+                position: player.position.to_array(),
+                yaw: player.yaw,
+                pitch: player.pitch,
+                flying: player.flying,
+            },
+            hotbar: player.items.hotbar.map(on_disk),
+            main: player.items.main.map(on_disk),
+            armour: player.items.armour.map(on_disk),
+            cursor: on_disk(player.items.cursor),
+            held: player.held,
         },
     )
 }
 
-pub(crate) fn decode_player(value: &[u8]) -> Result<PlayerData> {
-    let data: PlayerV1 = deserialize(versioned(value, PLAYER_VERSION, "a player")?.1, "a player")?;
+/// An item that is neither of the content nor of this world cannot be in the game.
+fn stack_to_disk(stack: ItemStack, items: &ItemNames) -> Option<StackV1> {
+    Some((items.number(stack.item)?, stack.count.get(), stack.damage))
+}
+
+/// An empty stack is none.
+fn stack_from_disk((item, count, damage): StackV1, items: &ItemNames) -> Result<Option<ItemStack>> {
+    let item = items.item(item);
+    let item =
+        item.ok_or_else(|| corrupt("an item has a number that the world has no name for"))?;
+    Ok(ItemStack::new(item, count).map(|stack| ItemStack { damage, ..stack }))
+}
+
+fn slots_from_disk<const N: usize>(
+    slots: [Option<StackV1>; N],
+    items: &ItemNames,
+) -> Result<[Option<ItemStack>; N]> {
+    let mut stacks = [None; N];
+    for (stack, slot) in stacks.iter_mut().zip(slots) {
+        if let Some(slot) = slot {
+            *stack = stack_from_disk(slot, items)?;
+        }
+    }
+    Ok(stacks)
+}
+
+fn item_from_disk(column: ColumnPos, item: &ItemV1, items: &ItemNames) -> Result<PendingItem> {
+    let position = DVec3::from_array(item.position);
+    let velocity = DVec3::from_array(item.velocity);
+    // At any height, as those who fly throw things from above the world.
+    let is_somewhere = position.is_finite()
+        && velocity.is_finite()
+        && BlockPos::containing(position).column() == column;
+    if !is_somewhere {
+        return Err(corrupt("an item lies outside of its column"));
+    }
+    let stack = stack_from_disk(item.stack, items)?;
+    Ok(PendingItem {
+        stack: stack.ok_or_else(|| corrupt("nothing lies somewhere"))?,
+        position,
+        velocity,
+        left: item.left,
+    })
+}
+
+pub(crate) fn decode_player(value: &[u8], names: &ItemNames) -> Result<PlayerData> {
+    let (version, bytes) = versioned(value, PLAYER_VERSION, "a player")?;
+    let (data, items, held) = if version < WITH_INVENTORY {
+        let data: PlayerV1 = deserialize(bytes, "a player")?;
+        (data, PlayerItems::default(), 0)
+    } else {
+        let data: PlayerV2 = deserialize(bytes, "a player")?;
+        let cursor = data.cursor.map(|stack| stack_from_disk(stack, names));
+        let items = PlayerItems {
+            hotbar: slots_from_disk(data.hotbar, names)?,
+            main: slots_from_disk(data.main, names)?,
+            armour: slots_from_disk(data.armour, names)?,
+            cursor: cursor.transpose()?.flatten(),
+        };
+        (data.player, items, data.held)
+    };
     let position = DVec3::from_array(data.position);
     if !(position.is_finite() && data.yaw.is_finite() && data.pitch.is_finite()) {
         return Err(corrupt("a player is nowhere"));
     }
     let mut player = PlayerData::new(position, data.yaw, data.pitch);
     player.flying = data.flying;
+    player.items = items;
+    player.held = held;
     Ok(player)
 }
 
@@ -473,6 +625,7 @@ fn pending_from_disk(column: ColumnPos, pending: PendingV1, names: &Names) -> Re
             .into_iter()
             .map(fall)
             .collect::<Result<_>>()?,
+        items: Vec::new(),
     })
 }
 
@@ -536,6 +689,6 @@ mod tests {
     #[test]
     fn a_published_format_does_not_change() {
         let rows = VERSIONS.map(|v| (v.meta, v.player, v.column));
-        assert_eq!(rows[..3], [(1, 1, 1), (1, 1, 2), (1, 1, 3)]);
+        assert_eq!(rows, [(1, 1, 1), (1, 1, 2), (1, 1, 3), (1, 2, 4)]);
     }
 }

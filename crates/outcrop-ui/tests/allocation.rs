@@ -6,7 +6,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use common::{DOWN, Full, ICON, RIGHT, UP, run, ui};
-use outcrop_ui::{PointerButton, ScreenCtx, ScreenStack, Ui, UiEvent, gallery::Gallery};
+use outcrop_ui::{Hud, PointerButton, ScreenCtx, ScreenStack, Slot, Ui, UiEvent, gallery::Gallery};
 
 thread_local! {
     /// Per thread, so that the test harness does not count.
@@ -81,6 +81,34 @@ fn a_warm_screen_allocates_nothing() {
         assert!(ui.draw_list().quads().len() > 500);
         assert_eq!(use_it(&mut stack, &mut ui), 0, "full: {full}");
     }
+}
+
+/// Alone on the screen, with the first slot looking like the others.
+#[test]
+fn the_view_of_the_world_shows_nine_slots_and_allocates_nothing() {
+    let mut ui = ui((1280, 720));
+    let (mut stack, mut hud) = (ScreenStack::new(), Hud::default());
+    let mut frame = |held: usize| {
+        for (i, slot) in hud.hotbar.iter_mut().enumerate() {
+            *slot = Slot {
+                icon: Some(ICON),
+                count: 64,
+                selected: i == held,
+            };
+        }
+        stack.frame(&mut ui, &mut ScreenCtx::default());
+        hud.draw(&mut ui);
+        ui.draw_list().quads().len()
+    };
+    let shown = frame(0);
+    // What an empty screen draws is gone, and nothing is added from frame to frame.
+    assert!(shown > 9 * 10);
+    frame(1);
+    let before = ALLOCATIONS.get();
+    for held in 0..9 {
+        assert_eq!(frame(held), shown);
+    }
+    assert_eq!(ALLOCATIONS.get(), before);
 }
 
 /// The panel of letters is drawn while the text of the field is at hand.

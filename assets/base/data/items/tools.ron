@@ -1,0 +1,15 @@
+// One of each to a slot, as each wears out by itself.
+{
+    "wood_pickaxe": (texture: "item/wood_pickaxe", max_stack: 1),
+    "wood_axe": (texture: "item/wood_axe", max_stack: 1),
+    "wood_shovel": (texture: "item/wood_shovel", max_stack: 1),
+    "stone_pickaxe": (texture: "item/stone_pickaxe", max_stack: 1),
+    "stone_axe": (texture: "item/stone_axe", max_stack: 1),
+    "stone_shovel": (texture: "item/stone_shovel", max_stack: 1),
+    "iron_pickaxe": (texture: "item/iron_pickaxe", max_stack: 1),
+    "iron_axe": (texture: "item/iron_axe", max_stack: 1),
+    "iron_shovel": (texture: "item/iron_shovel", max_stack: 1),
+    "starstone_pickaxe": (texture: "item/starstone_pickaxe", max_stack: 1),
+    "starstone_axe": (texture: "item/starstone_axe", max_stack: 1),
+    "starstone_shovel": (texture: "item/starstone_shovel", max_stack: 1),
+}

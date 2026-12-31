@@ -7,16 +7,20 @@ use glam::DVec3;
 use outcrop_content::Content;
 use outcrop_jobs::JobPool;
 use outcrop_physics::Voxels;
-use outcrop_protocol::{ClientMsg, ClientTransport, PROTOCOL_VERSION, ServerMsg};
-use outcrop_render::{Camera, MovingBlock};
+use outcrop_protocol::{
+    ClientMsg, ClientTransport, HOTBAR_SLOTS, InventoryAction, PROTOCOL_VERSION, ServerMsg,
+};
+use outcrop_render::{Camera, LyingItem, MovingBlock};
 use outcrop_types::{BlockPos, Error, GameMode, Result, WorldTime};
 use outcrop_world::RayHit;
 
 use crate::clock::Clock;
-use crate::edit::{Aim, Edit, Edits, Tool, look_at};
+use crate::edit::{Aim, Buttons, Edit, Edits, Tool, look_at};
 use crate::falling::Falling;
+use crate::inventory::{Carried, Take};
+use crate::items::Lying;
 use crate::sound::Noises;
-use crate::{ActionState, ClientWorld, Hand, MeshSink, Player, ViewDistance};
+use crate::{Action, ActionState, ClientWorld, MeshSink, Player, ViewDistance};
 
 /// The player, the world around them, and the connection to the server that both come from.
 pub struct Client {
@@ -24,11 +28,13 @@ pub struct Client {
     pub world: ClientWorld,
     /// Where the player is. Means nothing before [`Self::has_joined`].
     pub player: Player,
-    /// What the player places.
-    pub hand: Hand,
+    /// What the player has.
+    items: Carried,
+    buttons: Buttons,
     /// Those that the server has not answered.
     edits: Edits,
     falling: Falling,
+    lying: Lying,
     /// Of the player's edits, for [`Soundscape`](crate::Soundscape).
     pub(crate) noises: Noises,
     content: Arc<Content>,
@@ -61,9 +67,11 @@ impl Client {
             transport,
             world: ClientWorld::new(Arc::clone(&content), jobs),
             player: Player::default(),
-            hand: Hand::new(&content),
+            items: Carried::new(&content),
+            buttons: Buttons::default(),
             edits: Edits::default(),
             falling: Falling::default(),
+            lying: Lying::default(),
             noises: Noises::default(),
             content,
             view,
@@ -127,15 +135,87 @@ impl Client {
         self.edits.refused()
     }
 
-    /// The name of the item in the hand, if there is any.
-    pub fn held(&self) -> Option<&str> {
-        self.content.items.name(self.hand.item()?)
+    /// What the player has, as they see it.
+    pub fn items(&self) -> &Carried {
+        &self.items
     }
 
-    /// Takes the item of this name in the hand. Returns false if there is none that is placed.
-    pub fn take(&mut self, name: &str) -> bool {
+    /// The name of the item in the hand, if there is any.
+    pub fn held(&self) -> Option<&str> {
+        self.content.items.name(self.items.held()?.item)
+    }
+
+    /// Takes the item of this name in the hand: any in creative mode, but none that places what
+    /// could not be taken back, and otherwise one that the player has. Returns false if there is
+    /// none, or if the server cannot be told now.
+    ///
+    /// # Errors
+    /// If the message cannot be sent for another reason than that the server is busy or gone.
+    pub fn take(&mut self, name: &str) -> Result<bool> {
         let item = self.content.items.id(name);
-        item.is_some_and(|item| self.hand.take(item))
+        let take = item.and_then(|item| self.items.take(item, &self.content));
+        self.follow(take)
+    }
+
+    fn follow(&mut self, take: Option<Take>) -> Result<bool> {
+        match take {
+            Some(Take::Nothing) => Ok(true),
+            Some(Take::Hold(slot)) => self.hold(slot),
+            Some(Take::Do(action)) => self.act(action),
+            None => Ok(false),
+        }
+    }
+
+    /// Holds what is in this slot of the hotbar from now on. Returns false if there is no such
+    /// slot, or if the server cannot be told now.
+    ///
+    /// # Errors
+    /// As [`Self::take`].
+    pub fn hold(&mut self, slot: u8) -> Result<bool> {
+        if !self.joined || usize::from(slot) >= HOTBAR_SLOTS {
+            return Ok(false);
+        }
+        if self.items.is_held(slot) {
+            return Ok(true);
+        }
+        let sent = self.tell(ClientMsg::HeldSlot(slot))?;
+        if sent {
+            self.items.hold(slot);
+        }
+        Ok(sent)
+    }
+
+    /// Does something with the player's items, and shows the result at once. Returns false if it
+    /// is not possible, or if the server cannot be told now.
+    ///
+    /// # Errors
+    /// As [`Self::take`].
+    pub fn act(&mut self, action: InventoryAction) -> Result<bool> {
+        if !self.joined || !self.items.allows(&action, &self.content) {
+            return Ok(false);
+        }
+        // Things are thrown from where the player is, the way they look.
+        self.send_move()?;
+        let seq = self.edits.next();
+        let msg = ClientMsg::InventoryAction {
+            seq,
+            action: action.clone(),
+        };
+        let sent = self.tell(msg)?;
+        if sent {
+            self.edits.count();
+            self.items.act(seq, action, &self.content);
+        }
+        Ok(sent)
+    }
+
+    /// Returns false if the server is busy or gone.
+    fn tell(&mut self, msg: ClientMsg) -> Result<bool> {
+        match self.transport.send(msg) {
+            Ok(()) => Ok(true),
+            Err(Error::Full | Error::Disconnected) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     /// Why the server closed the connection, if it said so before [`Self::receive`] failed.
@@ -178,6 +258,7 @@ impl Client {
                 numbers(position.is_finite() && yaw.is_finite() && pitch.is_finite())?;
                 self.player.join(position, yaw, pitch);
                 self.player.allow_flying(game_mode == GameMode::Creative);
+                self.items.set_creative(game_mode == GameMode::Creative);
                 self.clock.set(time);
                 self.joined = true;
             }
@@ -189,6 +270,7 @@ impl Client {
             ServerMsg::SetFlying(flying) => self.player.set_flying(flying),
             ServerMsg::GameModeChanged(mode) => {
                 self.player.allow_flying(mode == GameMode::Creative);
+                self.items.set_creative(mode == GameMode::Creative);
             }
             ServerMsg::ColumnLoaded(column) => {
                 self.edits
@@ -230,6 +312,20 @@ impl Client {
                 let mut all = blocks.iter();
                 numbers(all.all(|block| block.position.is_finite() && block.moved.is_finite()))?;
                 self.falling.hear(blocks);
+            }
+            ServerMsg::InventorySlots(slots) => self.items.hear(&slots, &self.content),
+            ServerMsg::HeldSlot(slot) => self.items.hear_slot(slot),
+            ServerMsg::ContainerOpened { container, rules } => {
+                (self.items).hear_open(Some((container, rules)), &self.content);
+            }
+            ServerMsg::ContainerClosed(container) => {
+                if self.items.told_open() == Some(container) {
+                    self.items.hear_open(None, &self.content);
+                }
+            }
+            ServerMsg::DroppedItems(news) => {
+                numbers(news.seen.iter().all(|item| item.position.is_finite()))?;
+                self.lying.hear(&news);
             }
             ServerMsg::Disconnect { reason } => {
                 tracing::error!(reason, "the server closed the connection");
@@ -277,9 +373,9 @@ impl Client {
             return Ok(());
         }
         self.edits.settle(&mut self.world, dt);
-        self.hand.choose(actions);
+        self.choose(actions)?;
         for tool in Tool::ALL {
-            if !self.hand.wants(tool, actions, dt) {
+            if !self.buttons.wants(tool, actions, dt) {
                 continue;
             }
             let Some(edit) = self.plan(tool) else {
@@ -287,17 +383,38 @@ impl Client {
             };
             // The server judges the reach by where it believes the player to be.
             self.send_move()?;
-            match self.transport.send(edit.message(self.edits.next())) {
+            let seq = self.edits.next();
+            match self.transport.send(edit.message(seq)) {
                 Ok(()) => {
                     let before = self.world.block(edit.pos);
                     (self.noises).note(&self.content.blocks, edit.pos, before, edit.state);
                     self.edits
                         .predict(&mut self.world, &self.content.blocks, &edit);
-                    self.hand.acted(tool, actions);
+                    if tool == Tool::Place {
+                        self.items.place(seq, &self.content);
+                    }
+                    self.buttons.acted(tool, actions);
                 }
                 // What the server never hears of is not shown either. See `send_move`.
                 Err(Error::Full | Error::Disconnected) => {}
                 Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    /// Changes what is in the hand.
+    fn choose(&mut self, actions: &ActionState) -> Result<()> {
+        if self.items.needs_a_block()
+            && let Some(&first) = self.items.palette().first()
+        {
+            let take = self.items.take(first, &self.content);
+            self.follow(take)?;
+        }
+        for (action, forwards) in [(Action::NextBlock, true), (Action::PreviousBlock, false)] {
+            if actions.pressed(action) {
+                let take = self.items.step(forwards, &self.content);
+                self.follow(take)?;
             }
         }
         Ok(())
@@ -310,9 +427,10 @@ impl Client {
         match tool {
             Tool::Break => Edit::breaking(&self.world, blocks, &hit),
             Tool::Place => {
+                let item = self.content.items.get(self.items.held()?.item)?;
                 let body = self.player.bounds();
                 let aim = Aim::new(self.player.eye(), self.forward(), self.player.yaw, &hit);
-                Edit::placing(&self.world, blocks, &hit, self.hand.state()?, &aim, &body)
+                Edit::placing(&self.world, blocks, &hit, item.places?, &aim, &body)
             }
         }
     }
@@ -341,11 +459,17 @@ impl Client {
     pub fn advance_time(&mut self, dt: f64) {
         self.clock.advance(dt);
         self.falling.advance(dt);
+        self.lying.advance(dt);
     }
 
     /// The blocks that are falling, where they are drawn now.
     pub fn falling(&self) -> impl Iterator<Item = MovingBlock> {
         self.falling.shown(&self.world, &self.content.blocks)
+    }
+
+    /// The items on the ground, where they are drawn now.
+    pub fn lying(&self) -> impl Iterator<Item = LyingItem> {
+        self.lying.shown(&self.world)
     }
 
     /// The world's time, which means nothing before [`Self::has_joined`].

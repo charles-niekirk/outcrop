@@ -102,7 +102,7 @@ fn walking_digging_and_building_are_heard() {
 
     // Another block in the hand clicks, and sounds of itself when it is put down.
     heard.0.clear();
-    assert!(client.take("planks"));
+    assert!(client.take("planks").unwrap());
     frames(&mut client, &still, 1, &mut heard);
     assert_eq!(heard.0, [(SoundId::Click, None)]);
     heard.0.clear();

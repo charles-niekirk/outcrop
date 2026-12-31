@@ -7,6 +7,8 @@ use outcrop_types::{
 use outcrop_world::{Column, LightSection};
 use serde::{Deserialize, Serialize};
 
+use crate::inventory::{ContainerId, DroppedItems, InventoryAction, InventorySlots, SlotRule};
+
 /// Raised by any change that an older peer would misread.
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -59,6 +61,16 @@ pub enum ClientMsg {
     /// Jumps to this time of the world, for debugging and scripts. The server allows it in
     /// creative mode and answers with [`ServerMsg::TimeSet`] either way.
     SetTime(WorldTime),
+    /// Moves items about. The client already shows the result. The server answers with
+    /// [`ServerMsg::InventorySlots`], whether it did this or not.
+    InventoryAction {
+        /// Counted together with the numbers of edits, as both use up items.
+        seq: u32,
+        action: InventoryAction,
+    },
+    /// The player holds what is in this slot of the hotbar from now on. That is theirs to say, so
+    /// there is no answer. What they place after this comes out of it.
+    HeldSlot(u8),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -112,6 +124,24 @@ pub enum ServerMsg {
     /// any, and once with none after that. Takes the place of the last message of this kind.
     /// Shared, so that the server can use the list again once the client is done with it.
     FallingBlocks(Arc<Vec<FallingBlock>>),
+    /// What is in all slots that the player can reach. Sent after every tick that changed it, and
+    /// in answer to whatever the client did with its items.
+    InventorySlots(Box<InventorySlots>),
+    /// The slot of the hotbar that the player held when they were last here. Sent once, after
+    /// [`Welcome`](Self::Welcome).
+    HeldSlot(u8),
+    /// The player looks into something with slots of its own. What is in them follows as
+    /// [`InventorySlots`](Self::InventorySlots). Takes the place of any that was open.
+    ContainerOpened {
+        container: ContainerId,
+        /// One for each of its slots.
+        rules: Vec<SlotRule>,
+    },
+    /// It is not open any more, by the player's own doing or not.
+    ContainerClosed(ContainerId),
+    /// Items on the ground that came into sight, moved, changed or went away. Shared, so that the
+    /// server can use the lists again once the client is done with them.
+    DroppedItems(Arc<DroppedItems>),
 }
 
 /// A block on its way down.
