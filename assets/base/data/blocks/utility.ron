@@ -8,12 +8,13 @@
         hardness: 0.0,
         material: Wood,
     ),
-    "emberstone": (light_emission: 15, hardness: 0.8, material: Glass),
+    "emberstone": (light_emission: 15, hardness: 0.8, material: Glass, dig: (tool: Pickaxe)),
     "workbench": (
         // top, bottom, side
         textures: ["block/workbench_top", "block/planks", "block/workbench_side"],
         hardness: 2.5,
         material: Wood,
+        dig: (tool: Axe),
     ),
     "furnace": (
         properties: [Facing, Lit],
@@ -39,6 +40,7 @@
         ),
         hardness: 4.5,
         material: Stone,
+        dig: (tool: Pickaxe, tier: 1),
     ),
     "chest": (
         properties: [Facing],
@@ -53,5 +55,6 @@
         ],
         hardness: 2.5,
         material: Wood,
+        dig: (tool: Axe),
     ),
 }

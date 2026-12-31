@@ -93,6 +93,8 @@ impl Sim {
         };
 
         let mut world = World::new();
+        // The same world taken up at the same time drops the same.
+        let luck = meta.seed ^ meta.time.0;
         world.insert_resource(WorldInfo(meta));
         world.insert_resource(LastPlayer::default());
         world.insert_resource(player_move::Blocks(Arc::clone(&content)));
@@ -100,7 +102,9 @@ impl Sim {
         world.insert_resource(Containers::default());
         world.insert_resource(storage);
         let unsaved = Unsaved::new(found.columns);
-        world.insert_resource(Chunks::new(Arc::clone(&jobs), generator, unsaved));
+        let mut chunks = Chunks::new(Arc::clone(&jobs), generator, unsaved);
+        chunks.updates.items.seed(luck);
+        world.insert_resource(chunks);
         world.insert_resource(Lighting::new(jobs, content));
         Ok(Some(Self {
             world,

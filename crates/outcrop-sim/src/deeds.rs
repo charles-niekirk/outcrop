@@ -49,6 +49,7 @@ pub(crate) fn apply(
         let (mut client, mut pose, mut steps, mut editor, mut carrier, mut viewing) = player;
         let mut judge = Judge::new(&mut steps, lost, creative);
         editor.rest();
+        (editor.dig).advance(1 + lost, &carrier.inventory, &pose, chunks, content);
         carrier.rest();
         // Taken out, because corrections go to the same client.
         let inbox = std::mem::take(&mut client.inbox);
@@ -64,7 +65,7 @@ pub(crate) fn apply(
                         feet[i] = pose.position;
                     }
                 }
-                ClientMsg::BreakBlock { .. } | ClientMsg::PlaceBlock { .. } => {
+                ClientMsg::BreakBlock { .. } | ClientMsg::PlaceBlock { .. } | ClientMsg::Dig(_) => {
                     let mut builder = Builder {
                         editor: &mut editor,
                         carrier: &mut carrier,

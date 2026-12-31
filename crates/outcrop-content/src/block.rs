@@ -11,6 +11,7 @@ use serde::de::{Deserializer, Error as _};
 use crate::behaviour::{Behaviour, BehaviourDef};
 use crate::load::{Definition, Source, Sources, content_error};
 use crate::stairs::Corner;
+use crate::tool::Digging;
 
 /// The block of an empty voxel. It is built in, because [`BlockState::AIR`] is part of the
 /// contract and no pack may change what it means.
@@ -306,6 +307,8 @@ pub(crate) struct BlockDef {
     behaviour: Option<BehaviourDef>,
     /// What differs where `lit` is `true`.
     lit: Option<LitDef>,
+    /// Which tool it wants.
+    dig: Digging,
 }
 
 /// What the states of a block with [`Property::Lit`] differ in once they burn.
@@ -353,6 +356,7 @@ impl Default for BlockDef {
             placeholder: false,
             behaviour: None,
             lit: None,
+            dig: Digging::default(),
         }
     }
 }
@@ -380,6 +384,7 @@ impl Definition for BlockDef {
         if let Some(behaviour) = &self.behaviour {
             behaviour.check(self.shape, &self.properties)?;
         }
+        self.dig.check()?;
         let has_lit = self.properties.contains(&Property::Lit);
         if has_lit != self.lit.is_some() {
             return Err("the property `lit` and `lit: (...)` belong together".into());
@@ -532,6 +537,8 @@ pub struct BlockRegistry {
     placeholder: BlockState,
     /// By block.
     behaviours: Vec<Option<Behaviour>>,
+    /// By block.
+    pub(crate) digging: Vec<Digging>,
 }
 
 impl BlockRegistry {
@@ -565,6 +572,7 @@ impl BlockRegistry {
             by_name: HashMap::from([(AIR.into(), BlockId::AIR)]),
             placeholder: BlockState::AIR,
             behaviours: vec![None],
+            digging: vec![Digging::default()],
         };
         let mut unresolved = Vec::new();
         for (name, file, def, faces, lit_faces) in defs {
@@ -648,6 +656,7 @@ impl BlockRegistry {
                 ..block
             });
             registry.behaviours.push(None);
+            registry.digging.push(def.dig);
             if let Some(behaviour) = def.behaviour {
                 unresolved.push((id, file, name.clone(), behaviour));
             }

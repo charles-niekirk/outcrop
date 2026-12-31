@@ -2,10 +2,10 @@
 //! them, so an edit is only refused for what the client could not know.
 
 use glam::DVec3;
-use outcrop_content::{BlockRegistry, Shape, StateProps};
+use outcrop_content::{BlockRegistry, Footing, Shape, StateProps};
 use outcrop_types::{BlockPos, BlockState, Direction};
 
-use crate::{Aabb, FULL, boxes_of};
+use crate::{Aabb, Body, CollisionWorld, EYE_HEIGHT, FULL, boxes_of, is_supported};
 
 /// How far from the eye a player can break blocks and place against them.
 pub const REACH: f64 = 5.0;
@@ -121,6 +121,16 @@ pub fn outline_of(props: &StateProps) -> Aabb {
     let parts = looks_of(props).iter().copied();
     let around = |a: Aabb, b: Aabb| Aabb::new(a.min.min(b.min), a.max.max(b.max));
     parts.reduce(around).unwrap_or(FULL[0])
+}
+
+/// What slows somebody who digs while their feet are here. Worked out the same way on both
+/// sides, rather than taken from what the client says about itself.
+pub fn footing(world: &impl CollisionWorld, feet: DVec3) -> Footing {
+    let eye = BlockPos::containing(feet + DVec3::Y * EYE_HEIGHT);
+    Footing {
+        submerged: world.cell(eye).fluid,
+        airborne: !is_supported(world, &Body::PLAYER.bounds(feet), 0.05),
+    }
 }
 
 /// Where a ray from `origin` first meets a box: how far that is, in lengths of `dir`, and the side

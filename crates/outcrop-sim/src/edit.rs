@@ -21,6 +21,7 @@ use outcrop_types::{BlockPos, BlockState, ItemStack};
 
 use crate::chunks::Chunks;
 use crate::inventory::Carrier;
+use crate::mining::{self, Dig};
 use crate::session::{Client, Pose};
 use crate::transport::CAPACITY;
 use crate::view::View;
@@ -52,6 +53,8 @@ pub(crate) struct Editor {
     doubtful: Vec<BlockPos>,
     /// Numbers of edits and whether they were accepted, oldest first.
     answers: VecDeque<(u32, bool)>,
+    /// What they are digging, outside creative mode.
+    pub dig: Dig,
 }
 
 impl Editor {
@@ -61,6 +64,7 @@ impl Editor {
             from: pose.position,
             doubtful: Vec::new(),
             answers: VecDeque::new(),
+            dig: Dig::default(),
         }
     }
 
@@ -167,19 +171,39 @@ pub(crate) fn apply(
     match *msg {
         ClientMsg::BreakBlock { seq, pos } => {
             let near = near(editor, pos);
+            let (held, slot) = (carrier.inventory.held(), carrier.inventory.held_slot());
             let broken = (editor.take() && near && pos.in_world())
                 .then(|| get(chunks, pos))
                 .flatten()
                 .filter(|&there| is_breakable(blocks.props(there)))
+                // Outside creative mode it takes time.
+                .filter(|_| {
+                    *creative
+                        || (editor.dig).is_done(pos, &carrier.inventory, pose, chunks, content)
+                })
                 .filter(|_| set(chunks, blocks, pos, BlockState::AIR));
-            if let Some(broken) = broken.filter(|_| !*creative) {
-                chunks.drop_loot(content, pos, broken);
+            editor.dig.over(pos);
+            if !*creative {
+                if let Some(broken) = broken {
+                    chunks.drop_mined(content, pos, broken, content.tools.of(held));
+                    // What gives way at once wears nothing.
+                    if let Some(held) = held.filter(|_| blocks.props(broken).hardness > 0.0) {
+                        let inventory = &mut carrier.inventory;
+                        mining::wear_tool(inventory, slot, held.item, &content.tools);
+                    }
+                }
+                // The client has counted the wear already, and hears whether that was right.
+                carrier.answer(seq);
             }
             let accepted = broken.is_some();
             editor.answer(seq, accepted);
             if !accepted && near {
                 editor.doubt(pos);
             }
+        }
+        ClientMsg::Dig(pos) => {
+            let near = pos.is_some_and(|pos| near(editor, pos));
+            (editor.dig).start(pos, near, &carrier.inventory, pose, chunks, content);
         }
         ClientMsg::PlaceBlock {
             seq,

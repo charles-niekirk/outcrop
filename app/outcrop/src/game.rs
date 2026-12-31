@@ -18,8 +18,9 @@ use outcrop_jobs::JobPool;
 use outcrop_physics::{FULL, outline_of};
 use outcrop_protocol::{ColumnGenerator, WorldStore};
 use outcrop_render::{
-    Camera, CullingView, Fog, FrameInput, FrameStats, Gpu, Icons, Items, MovingBlocks, Outline,
-    OutlineBox, OverlayInput, Renderer, Sky, SkyInput, Terrain, TerrainStats, UiPass, wgpu,
+    Camera, Cracks, CullingView, Fog, FrameInput, FrameStats, Gpu, Icons, Items, MovingBlocks,
+    Outline, OutlineBox, OverlayInput, Renderer, Sky, SkyInput, Terrain, TerrainStats, UiPass,
+    wgpu,
 };
 use outcrop_save::RedbStore;
 use outcrop_sim::{ServerConfig, TransportKind};
@@ -235,6 +236,8 @@ impl Game {
         renderer.add(items);
         renderer.add(translucent);
         renderer.add(Sky::new(&renderer.setup()));
+        let cracks = Cracks::new(&renderer.setup(), Arc::clone(&content), &packs)?;
+        renderer.add(cracks);
         let outline = Outline::new(&renderer.setup());
         renderer.add(outline);
 
@@ -364,6 +367,7 @@ impl Game {
         outline.show_cross(aim);
         moving(&mut self.renderer).show(self.client.falling());
         items(&mut self.renderer).show(self.client.lying());
+        cracks(&mut self.renderer).show(self.client.cracks());
         let meshed = Instant::now();
         self.animation += dt;
         let mut input = FrameInput {
@@ -569,6 +573,10 @@ fn camera(player: &Player, aspect: f32, fov: f32, vantage: Option<Vantage>) -> C
         fov_y: fov.to_radians(),
         aspect,
     }
+}
+
+fn cracks(renderer: &mut Renderer) -> &mut Cracks {
+    renderer.pass_mut().expect("`open` added it")
 }
 
 fn outline(renderer: &mut Renderer) -> &mut Outline {

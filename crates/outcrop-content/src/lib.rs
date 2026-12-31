@@ -9,9 +9,11 @@ mod block;
 mod feature;
 mod item;
 mod load;
+mod loot;
 mod ore;
 mod stairs;
 mod texture;
+mod tool;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -29,9 +31,14 @@ pub use block::{
 };
 pub use feature::{Crown, Extent, FeatureProps, FeatureRegistry, FeatureShape};
 pub use item::{ItemProps, ItemRegistry};
+pub use loot::{Dice, LootRegistry};
 pub use ore::{MAX_VEIN_SIZE, OreProps, OreRegistry, VeinHeight};
 pub use stairs::Corner;
 pub use texture::{Animation, MAX_FRAME_MS, MAX_FRAMES, MIN_FRAME_MS};
+pub use tool::{
+    AIRBORNE, Digging, Footing, SECONDS_PER_HARDNESS, SUBMERGED, ToolKind, ToolProps, ToolRegistry,
+    WRONG_TOOL, break_seconds, harvests,
+};
 
 /// Everything loaded from the content packs. Immutable, so it is shared as an `Arc`.
 #[derive(Debug)]
@@ -41,6 +48,8 @@ pub struct Content {
     pub biomes: BiomeRegistry,
     pub ores: OreRegistry,
     pub features: FeatureRegistry,
+    pub tools: ToolRegistry,
+    pub loot: LootRegistry,
     textures: Vec<String>,
     /// By [`TextureId`].
     animations: Vec<Option<Animation>>,
@@ -62,12 +71,16 @@ impl Content {
         let ores = OreRegistry::build(sources.ores, &blocks)?;
         let features = FeatureRegistry::build(sources.features, &blocks, &biomes)?;
         let animations = texture::build(sources.animations, &textures)?;
+        let tools = ToolRegistry::build(sources.tools, &items)?;
+        let loot = LootRegistry::build(sources.loot, &blocks, &items)?;
         Ok(Arc::new(Self {
             blocks,
             items,
             biomes,
             ores,
             features,
+            tools,
+            loot,
             textures,
             animations,
         }))

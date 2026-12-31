@@ -1,0 +1,17 @@
+// What the tools can, by the name of their item. `speed` is how many times faster than the hand
+// they are at the blocks for their kind, `uses` the blocks that they break before they are gone.
+// A block with a `tier` gives nothing to a tool of a lower one.
+{
+    "wood_pickaxe": (kind: Pickaxe, tier: 1, speed: 3.0, uses: 64),
+    "wood_axe": (kind: Axe, tier: 1, speed: 3.0, uses: 64),
+    "wood_shovel": (kind: Shovel, tier: 1, speed: 3.0, uses: 64),
+    "stone_pickaxe": (kind: Pickaxe, tier: 2, speed: 5.0, uses: 132),
+    "stone_axe": (kind: Axe, tier: 2, speed: 5.0, uses: 132),
+    "stone_shovel": (kind: Shovel, tier: 2, speed: 5.0, uses: 132),
+    "iron_pickaxe": (kind: Pickaxe, tier: 3, speed: 7.0, uses: 320),
+    "iron_axe": (kind: Axe, tier: 3, speed: 7.0, uses: 320),
+    "iron_shovel": (kind: Shovel, tier: 3, speed: 7.0, uses: 320),
+    "starstone_pickaxe": (kind: Pickaxe, tier: 4, speed: 10.0, uses: 1280),
+    "starstone_axe": (kind: Axe, tier: 4, speed: 10.0, uses: 1280),
+    "starstone_shovel": (kind: Shovel, tier: 4, speed: 10.0, uses: 1280),
+}

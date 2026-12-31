@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use glam::DVec3;
 use outcrop_protocol::{
-    ClientMsg, ContainerId, DroppedItem, DroppedItems, InventoryAction, InventorySlots, MoveInput,
-    PROTOCOL_VERSION, PlayerItems, ServerMsg, Slot, SlotRule,
+    ClientMsg, ContainerId, Crack, DroppedItem, DroppedItems, InventoryAction, InventorySlots,
+    MoveInput, PROTOCOL_VERSION, PlayerItems, ServerMsg, Slot, SlotRule,
 };
 use outcrop_types::{
     BlockPos, BlockState, ColumnPos, Direction, EntityId, GameMode, ItemId, ItemStack, PlayerId,
@@ -58,6 +58,8 @@ fn client_messages() {
     round_trip(ClientMsg::Goodbye);
     round_trip(ClientMsg::SetTime(WorldTime(18_000)));
     round_trip(ClientMsg::HeldSlot(8));
+    round_trip(ClientMsg::Dig(Some(BlockPos::new(1, -2, 3))));
+    round_trip(ClientMsg::Dig(None));
     let (from, to) = (Slot::own(3), Slot::CURSOR);
     for action in [
         InventoryAction::Move { from, to, count: 9 },
@@ -109,6 +111,8 @@ fn server_messages() {
     round_trip(ServerMsg::Time(WorldTime(42)));
     round_trip(ServerMsg::TimeSet(WorldTime(u64::MAX)));
     round_trip(ServerMsg::HeldSlot(4));
+    let pos = BlockPos::new(-7, 80, 7);
+    round_trip(ServerMsg::Cracks(vec![Crack { pos, stage: 9 }]));
     let mut own = PlayerItems::default();
     own.main[26] = ItemStack::new(ItemId(3), 12);
     own.cursor = ItemStack::new(ItemId(9), 1);

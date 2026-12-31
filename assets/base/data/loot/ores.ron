@@ -1,0 +1,10 @@
+// Blocks without a table here leave the item that places them. An entry has an `item`, and
+// optionally `count: (min: 1, max: 3)`, a `chance` of at most 1 and `with: (tool: Shovel, tier: 2)`.
+// Whether a tool gets anything out of a block at all is the block's `dig.tier`.
+{
+    "coal_ore": [(item: "coal")],
+    "iron_ore": [(item: "raw_iron")],
+    "copper_ore": [(item: "raw_copper", count: (min: 2, max: 3))],
+    "gold_ore": [(item: "raw_gold")],
+    "starstone_ore": [(item: "starstone")],
+}
