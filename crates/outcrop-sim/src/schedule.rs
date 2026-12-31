@@ -3,7 +3,7 @@
 use bevy_ecs::prelude::*;
 use bevy_ecs::schedule::{ScheduleLabel, SingleThreadedExecutor};
 
-use crate::{blocks, chunks, deeds, edit, light, persistence, session, time, view};
+use crate::{blocks, chunks, deeds, edit, inventory, light, persistence, session, time, view};
 
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 struct Tick;
@@ -29,6 +29,7 @@ pub(crate) fn build() -> Schedule {
         chunks::update_tickets,
         chunks::collect,
         blocks::update,
+        inventory::update_dropped,
         light::update,
     )
         .chain();
@@ -37,6 +38,8 @@ pub(crate) fn build() -> Schedule {
         edit::send,
         blocks::send,
         light::send,
+        inventory::send_dropped,
+        inventory::send,
         view::stream_columns,
         persistence::save,
     )

@@ -14,13 +14,13 @@
 use std::sync::Arc;
 
 use glam::DVec3;
-use outcrop_content::{BlockRegistry, Content, Property, Shape, StateProps};
+use outcrop_content::{BlockRegistry, Property, Shape, StateProps};
 use outcrop_physics::{
     Aabb, FULL, REACH, enter, is_breakable, is_in_the_way, is_target, joined_around, looks_of,
     place_at, placed_state,
 };
 use outcrop_protocol::ClientMsg;
-use outcrop_types::{Axis, BlockPos, BlockState, Direction, ItemId, LocalPos, SectionPos};
+use outcrop_types::{Axis, BlockPos, BlockState, Direction, LocalPos, SectionPos};
 use outcrop_world::{Column, Light, LightSection, RayHit, raycast};
 
 use crate::{Action, ActionState, ClientWorld};
@@ -47,67 +47,14 @@ impl Tool {
     }
 }
 
-/// Which block the player places, and when their buttons act.
-///
-/// Until there is an inventory, everything that some item places can be placed without end.
-#[derive(Debug)]
-pub struct Hand {
-    /// In the order of the items.
-    palette: Vec<(ItemId, BlockState)>,
-    at: usize,
+/// When the buttons of the player act.
+#[derive(Debug, Default)]
+pub(crate) struct Buttons {
     /// Seconds until a button that is held acts again, by [`Tool`].
     wait: [f64; Tool::ALL.len()],
 }
 
-impl Hand {
-    pub(crate) fn new(content: &Content) -> Self {
-        let items = (0..content.items.len()).map(|i| ItemId(i as u16));
-        let palette = items
-            .filter_map(|item| Some((item, content.items.get(item)?.places?)))
-            // What can neither be broken nor built over could never be taken back.
-            .filter(|(_, state)| {
-                let props = content.blocks.props(*state);
-                is_breakable(props) || props.replaceable
-            });
-        Self {
-            palette: palette.collect(),
-            at: 0,
-            wait: [0.0; Tool::ALL.len()],
-        }
-    }
-
-    /// The item whose block is placed. `None` if no item places any.
-    pub fn item(&self) -> Option<ItemId> {
-        self.palette.get(self.at).map(|(item, _)| *item)
-    }
-
-    /// The place of [`Self::item`] in the palette, from 1, and how many there are.
-    pub fn place(&self) -> (usize, usize) {
-        let count = self.palette.len();
-        (count.min(self.at + 1), count)
-    }
-
-    /// Takes an item in the hand. Returns false if it is not in the palette.
-    pub fn take(&mut self, item: ItemId) -> bool {
-        let found = self.palette.iter().position(|(other, _)| *other == item);
-        self.at = found.unwrap_or(self.at);
-        found.is_some()
-    }
-
-    pub(crate) fn state(&self) -> Option<BlockState> {
-        self.palette.get(self.at).map(|(_, state)| *state)
-    }
-
-    pub(crate) fn choose(&mut self, actions: &ActionState) {
-        let count = self.palette.len().max(1);
-        if actions.pressed(Action::NextBlock) {
-            self.at = (self.at + 1) % count;
-        }
-        if actions.pressed(Action::PreviousBlock) {
-            self.at = (self.at + count - 1) % count;
-        }
-    }
-
+impl Buttons {
     /// Whether the player wants this in this frame. If something comes of it, say so with
     /// [`Self::acted`]; until then a button that is held keeps trying.
     pub(crate) fn wants(&mut self, tool: Tool, actions: &ActionState, dt: f64) -> bool {
@@ -383,6 +330,12 @@ impl Edits {
         self.seq + 1
     }
 
+    /// Gives this number to something else that the server is told and answers.
+    pub fn count(&mut self) -> u32 {
+        self.seq += 1;
+        self.seq
+    }
+
     /// How many places the server has not agreed to yet.
     pub fn len(&self) -> usize {
         self.places.len()
@@ -611,6 +564,8 @@ fn guess_light(world: &ClientWorld, blocks: &BlockRegistry, place: &Place) -> Li
 mod tests {
     use std::path::Path;
 
+    use outcrop_content::Content;
+
     use super::*;
 
     fn content() -> Arc<Content> {
@@ -734,53 +689,23 @@ mod tests {
         actions
     }
 
-    #[test]
-    fn the_hand_goes_round_all_that_can_be_placed_and_taken_back() {
-        let content = content();
-        let mut hand = Hand::new(&content);
-        let (_, count) = hand.place();
-        assert!(count > 5);
-        let first = hand.item();
-        let mut seen = Vec::new();
-        for _ in 0..count {
-            // The next block takes the place of what cannot be broken, such as water.
-            let props = content.blocks.props(hand.state().unwrap());
-            assert!(is_breakable(props) || props.replaceable);
-            seen.push(hand.item().unwrap());
-            hand.choose(&press(Action::NextBlock));
-        }
-        assert_eq!(hand.item(), first);
-        seen.sort_unstable_by_key(|item| item.0);
-        seen.dedup();
-        assert_eq!(seen.len(), count);
-        hand.choose(&press(Action::PreviousBlock));
-        assert_eq!(hand.place(), (count, count));
-
-        let planks = content.items.id("planks").unwrap();
-        assert!(hand.take(planks) && hand.item() == Some(planks));
-        // It stays as it was if there is no such thing.
-        assert!(!hand.take(content.items.id("bedrock").unwrap()));
-        assert_eq!(hand.item(), Some(planks));
-    }
-
     /// The times at which a button that is held for a second acts, if each time something comes
     /// of it.
     #[test]
     fn a_button_that_is_held_acts_again_and_again() {
-        let content = content();
-        let mut hand = Hand::new(&content);
+        let mut buttons = Buttons::default();
         let mut actions = press(Action::Break);
         let mut acts = Vec::new();
         for frame in 0..64 {
-            if hand.wants(Tool::Break, &actions, 1.0 / 64.0) {
-                hand.acted(Tool::Break, &actions);
+            if buttons.wants(Tool::Break, &actions, 1.0 / 64.0) {
+                buttons.acted(Tool::Break, &actions);
                 acts.push(frame);
             }
-            assert!(!hand.wants(Tool::Place, &actions, 1.0 / 64.0));
+            assert!(!buttons.wants(Tool::Place, &actions, 1.0 / 64.0));
             actions.end_frame();
         }
         assert_eq!(acts, [0, 16, 29, 42, 55]);
         actions.release(Action::Break);
-        assert!(!hand.wants(Tool::Break, &actions, 9.0));
+        assert!(!buttons.wants(Tool::Break, &actions, 9.0));
     }
 }

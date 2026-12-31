@@ -13,12 +13,13 @@ use outcrop_world::Column;
 use redb::{Builder, Database, ReadableDatabase, ReadableTable, TableDefinition, WriteTransaction};
 use rustc_hash::FxHashSet;
 
-use crate::format::{self, Codec, corrupt};
-use crate::names::{BiomeNames, Names};
+use crate::format::{self, Codec, Tables, corrupt};
+use crate::names::{BiomeNames, ItemNames, Names};
 
 const META: TableDefinition<&str, &[u8]> = TableDefinition::new("meta");
 const BLOCKS: TableDefinition<u16, &str> = TableDefinition::new("blocks");
 const BIOMES: TableDefinition<u8, &str> = TableDefinition::new("biomes");
+const ITEMS: TableDefinition<u16, &str> = TableDefinition::new("items");
 const COLUMNS: TableDefinition<(i32, i32), &[u8]> = TableDefinition::new("columns");
 const PLAYERS: TableDefinition<&str, &[u8]> = TableDefinition::new("players");
 const DAMAGED: TableDefinition<(i32, i32), &[u8]> = TableDefinition::new("damaged");
@@ -31,7 +32,7 @@ const WORLD_KEY: &str = "world";
 pub const FILE_NAME: &str = "world.redb";
 /// The version of the file as a whole. A newer value of any kind needs a newer file: see
 /// `VERSIONS` in `format.rs`.
-pub const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 4;
 /// Locked as long as the world is open. redb locks its file too, but lets go of it while the
 /// store opens the file again after an error.
 pub(crate) const LOCK_NAME: &str = "world.lock";
@@ -54,8 +55,7 @@ pub struct RedbStore {
     db: Option<Database>,
     open: Opener,
     path: PathBuf,
-    names: Names,
-    biomes: BiomeNames,
+    tables: Tables,
     codec: Codec,
     /// Columns that could not be read. Their bytes are kept aside before they are overwritten.
     damaged: FxHashSet<ColumnPos>,
@@ -64,7 +64,7 @@ pub struct RedbStore {
 
 impl RedbStore {
     /// Opens the world in `dir`, or makes an empty one there. `content` says what the numbers
-    /// of the blocks and biomes mean.
+    /// of the blocks, biomes and items mean.
     ///
     /// Reads and checks the whole file, which takes longer the larger the world is.
     ///
@@ -95,14 +95,16 @@ impl RedbStore {
             }
             let db = open(&path)?;
             check_format(&db, &path)?;
-            let names = load_names(&db, &path, content)?;
-            let biomes = load_biome_names(&db, &path, content)?;
+            let tables = Tables {
+                names: load_names(&db, &path, content)?,
+                biomes: load_biome_names(&db, &path, content)?,
+                items: load_item_names(&db, &path, content)?,
+            };
             Ok(Self {
                 db: Some(db),
                 open,
                 path: path.clone(),
-                names,
-                biomes,
+                tables,
                 codec: Codec::new()?,
                 damaged: FxHashSet::default(),
                 _lock: lock,
@@ -182,18 +184,17 @@ impl RedbStore {
             .open_table(COLUMNS)
             .map_err(|e| error(e.into()))?;
         // Only needed where content lacks something of the world, or a column could not be read.
-        let look_back = self.names.has_inexact() || self.biomes.has_missing();
+        let look_back = self.tables.names.has_inexact() || self.tables.biomes.has_missing();
         for column in columns {
             let key = (column.pos.x, column.pos.z);
             let damaged = self.damaged.contains(&column.pos);
-            let mut stored = self.codec.stored(column, &self.names, &self.biomes);
+            let mut stored = self.codec.stored(column, &self.tables);
             if damaged || look_back {
                 let old = table.get(key).map_err(|e| error(e.into()))?;
                 if let Some(old) = old.map(|old| old.value().to_vec()) {
                     match self.codec.read_column(&old) {
                         Ok(old) if look_back => {
-                            let (names, biomes) = (&self.names, &self.biomes);
-                            self.codec.keep_inexact(&mut stored, &old, names, biomes);
+                            self.codec.keep_inexact(&mut stored, &old, &self.tables);
                         }
                         Ok(_) => {}
                         Err(reason) => {
@@ -226,7 +227,7 @@ impl RedbStore {
             .map_err(|e| error(e.into()))?;
         let old = table.insert(name, value).map_err(|e| error(e.into()))?;
         if let Some(old) = old
-            && let Err(reason) = format::decode_player(old.value())
+            && let Err(reason) = format::decode_player(old.value(), &self.tables.items)
         {
             tracing::warn!(name, "keeping a player that cannot be read: {reason}");
             let mut aside = transaction
@@ -261,7 +262,10 @@ impl RedbStore {
         for (name, player) in players {
             // Refusing all that comes with it would keep the whole world from being saved.
             match player_name_fits(name) {
-                Ok(()) => encoded.push((name.as_str(), format::encode_player(player)?)),
+                Ok(()) => encoded.push((
+                    name.as_str(),
+                    format::encode_player(player, &self.tables.items)?,
+                )),
                 Err(error) => tracing::warn!("{error}"),
             }
         }
@@ -299,10 +303,7 @@ impl WorldStore for RedbStore {
         let Some(value) = value else {
             return Ok(None);
         };
-        let column = guard(|| {
-            let (names, biomes) = (&self.names, &self.biomes);
-            self.codec.decode_column(pos, &value, names, biomes)
-        });
+        let column = guard(|| self.codec.decode_column(pos, &value, &self.tables));
         if column.is_err() {
             self.damaged.insert(pos);
         }
@@ -335,12 +336,17 @@ impl WorldStore for RedbStore {
 
     fn load_player(&mut self, name: &str) -> Result<Option<PlayerData>> {
         let value = self.value(PLAYERS, name).map_err(unreadable)?;
-        guard(|| value.map(|value| format::decode_player(&value)).transpose())
+        let items = &self.tables.items;
+        guard(|| {
+            value
+                .map(|value| format::decode_player(&value, items))
+                .transpose()
+        })
     }
 
     fn save_player(&mut self, name: &str, player: &PlayerData) -> Result<()> {
         player_name_fits(name)?;
-        let value = format::encode_player(player)?;
+        let value = format::encode_player(player, &self.tables.items)?;
         self.write(|store, transaction| store.put_player(transaction, name, &value))
     }
 
@@ -439,6 +445,7 @@ pub(crate) fn create_with(path: &Path, make: impl FnOnce(&Path) -> Result<Databa
     transaction
         .open_table(BIOMES)
         .map_err(|e| error(e.into()))?;
+    transaction.open_table(ITEMS).map_err(|e| error(e.into()))?;
     transaction
         .open_table(COLUMNS)
         .map_err(|e| error(e.into()))?;
@@ -495,10 +502,11 @@ fn check_format(db: &Database, path: &Path) -> Result<()> {
             table
                 .insert(FORMAT_KEY, FORMAT.to_le_bytes().as_slice())
                 .map_err(|e| error(e.into()))?;
-            // Those of the first two formats have none.
+            // Older worlds lack these: biomes came with format 3, items with format 4.
             transaction
                 .open_table(BIOMES)
                 .map_err(|e| error(e.into()))?;
+            transaction.open_table(ITEMS).map_err(|e| error(e.into()))?;
         }
         transaction.commit().map_err(|e| error(e.into()))?;
     }
@@ -518,6 +526,14 @@ fn load_biome_names(db: &Database, path: &Path, content: &Content) -> Result<Bio
     let saved = read_names(db, path, BIOMES)?;
     let (names, added) = BiomeNames::new(&saved, &content.biomes);
     add_names(db, path, BIOMES, saved.len(), &added)?;
+    Ok(names)
+}
+
+/// The same for items.
+fn load_item_names(db: &Database, path: &Path, content: &Content) -> Result<ItemNames> {
+    let saved = read_names(db, path, ITEMS)?;
+    let (names, added) = ItemNames::new(&saved, &content.items)?;
+    add_names(db, path, ITEMS, saved.len(), &added)?;
     Ok(names)
 }
 

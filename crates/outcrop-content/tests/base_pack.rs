@@ -1,6 +1,6 @@
 //! The shipped pack in `assets/base`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use outcrop_content::{
@@ -432,8 +432,59 @@ fn items_place_their_blocks() {
         let props = content.items.get(item).unwrap();
         assert_eq!(props.places, content.blocks.state(name));
         assert_eq!(props.max_stack.get(), 64);
+        assert_eq!(content.items.texture(item), None);
+        let block = content.blocks.block_of(props.places.unwrap());
+        assert_eq!(content.items.placing(block), Some(item));
     }
-    assert_eq!(content.items.len(), 63);
+    let placing = (0..content.items.len())
+        .filter_map(|i| content.items.get(ItemId(i as u16)))
+        .filter(|props| props.places.is_some());
+    assert_eq!(placing.count(), 63);
+}
+
+#[test]
+fn items_that_place_nothing_have_pictures() {
+    let content = base();
+    let materials = [
+        "stick",
+        "coal",
+        "raw_iron",
+        "raw_copper",
+        "raw_gold",
+        "iron_ingot",
+        "copper_ingot",
+        "gold_ingot",
+        "starstone",
+        "berries",
+    ];
+    let tools = ["wood", "stone", "iron", "starstone"]
+        .into_iter()
+        .flat_map(|of| ["pickaxe", "axe", "shovel"].map(|kind| (format!("{of}_{kind}"), 1)));
+    let all = materials.map(|name| (name.to_owned(), 64));
+    let mut count = 0;
+    for (name, most) in all.into_iter().chain(tools) {
+        let item = content.items.id(&name).expect(&name);
+        let props = content.items.get(item).unwrap();
+        assert_eq!(
+            (props.places, props.max_stack.get()),
+            (None, most),
+            "{name}"
+        );
+        let texture = content.items.texture(item).unwrap();
+        assert_eq!(texture, format!("item/{name}"));
+        let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/base/textures")
+            .join(format!("{texture}.png"));
+        assert!(file.is_file(), "{}", file.display());
+        count += 1;
+    }
+    assert_eq!(content.items.len(), 63 + count);
+    let burns = |name| {
+        let item = content.items.id(name).unwrap();
+        content.items.get(item).unwrap().burns
+    };
+    assert!(burns("coal") > burns("stick") && burns("stick") > 0);
+    assert_eq!(burns("stone"), 0);
 }
 
 #[test]

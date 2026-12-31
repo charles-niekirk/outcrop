@@ -3,7 +3,7 @@ use std::fs;
 use std::io::Cursor;
 
 use outcrop_content::{Content, RenderLayer, Tint};
-use outcrop_types::BlockState;
+use outcrop_types::{BlockState, ItemId};
 
 use super::*;
 
@@ -53,9 +53,13 @@ fn painted_textures_are_exactly_those_the_content_names() {
     let folder = base_pack().join("textures");
     let on_disk: BTreeSet<PathBuf> = files(&folder).unwrap().into_iter().collect();
     let interface = outcrop_ui::art::FILES.map(|file| file.name);
-    let wanted: BTreeSet<PathBuf> = (named.iter().copied().chain(interface))
-        .map(|name| file(&folder, name))
+    let items: BTreeSet<&str> = (0..content.items.len())
+        .filter_map(|i| content.items.texture(ItemId(i as u16)))
         .collect();
+    let painters: BTreeSet<&str> = items::PAINTERS.iter().map(|(name, _)| *name).collect();
+    assert_eq!(painters, items);
+    let all = named.iter().copied().chain(items).chain(interface);
+    let wanted: BTreeSet<PathBuf> = all.map(|name| file(&folder, name)).collect();
     assert_eq!(on_disk, wanted);
 }
 
@@ -163,6 +167,20 @@ fn alpha_and_grey_follow_how_each_texture_is_drawn() {
     }
 }
 
+/// The renderer makes a plate of an item's picture, one pixel for one part of it.
+#[test]
+fn items_are_shapes_with_holes_around_them() {
+    let mut seen = Vec::new();
+    for (name, paint) in items::PAINTERS {
+        let canvas = paint();
+        assert!(pixels(&canvas).all(|p| matches!(p[3], 0 | 255)), "{name}");
+        let full = pixels(&canvas).filter(|p| p[3] == 255).count();
+        assert!((30..200).contains(&full), "{name}: {full} pixels");
+        assert!(!seen.contains(&canvas), "{name} looks like another");
+        seen.push(canvas);
+    }
+}
+
 #[test]
 fn grass_block_takes_its_tint_where_it_should() {
     let (top, side, dirt) = (
@@ -212,7 +230,8 @@ fn noise_has_no_seam_across_the_edges() {
 #[test]
 fn check_names_changed_missing_and_stray_files() {
     let folder = tempfile::tempdir().unwrap();
-    let count = PAINTERS.len() + ANIMATED.len() + outcrop_ui::art::FILES.len();
+    let count =
+        PAINTERS.len() + ANIMATED.len() + items::PAINTERS.len() + outcrop_ui::art::FILES.len();
     assert_eq!(write(folder.path()).unwrap(), count);
     assert_eq!(write(folder.path()).unwrap(), 0, "nothing left to write");
     check(folder.path()).unwrap();

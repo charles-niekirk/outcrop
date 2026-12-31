@@ -95,7 +95,10 @@ fn duplicate_name() {
     assert_mentions(&message, &["block `stone`", "already defined", "a.ron"]);
 
     let message = refuse(
-        &[("items/a.ron", r#"{ "pick": (), "pick": () }"#)],
+        &[(
+            "items/a.ron",
+            r#"{ "pick": (texture: "a"), "pick": (texture: "a") }"#,
+        )],
         "items/a.ron",
     );
     assert_mentions(&message, &["item `pick`", "already defined"]);
@@ -173,6 +176,19 @@ fn bad_values() {
         "items/a.ron",
     );
     assert_mentions(&message, &["item `pick`"]);
+    // Nobody could see it.
+    let message = refuse(&[("items/a.ron", r#"{ "pick": () }"#)], "items/a.ron");
+    assert_mentions(&message, &["item `pick`", "texture"]);
+    for texture in ["", "item/Pick", "../pick", "item//pick"] {
+        let message = refuse(
+            &[(
+                "items/a.ron",
+                &format!(r#"{{ "pick": (texture: "{texture}") }}"#),
+            )],
+            "items/a.ron",
+        );
+        assert_mentions(&message, &["item `pick`", "texture"]);
+    }
 }
 
 #[test]

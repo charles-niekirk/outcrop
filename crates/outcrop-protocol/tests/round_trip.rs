@@ -3,9 +3,13 @@
 use std::sync::Arc;
 
 use glam::DVec3;
-use outcrop_protocol::{ClientMsg, MoveInput, PROTOCOL_VERSION, ServerMsg};
+use outcrop_protocol::{
+    ClientMsg, ContainerId, DroppedItem, DroppedItems, InventoryAction, InventorySlots, MoveInput,
+    PROTOCOL_VERSION, PlayerItems, ServerMsg, Slot, SlotRule,
+};
 use outcrop_types::{
-    BlockPos, BlockState, ColumnPos, Direction, GameMode, PlayerId, SectionPos, WorldTime,
+    BlockPos, BlockState, ColumnPos, Direction, EntityId, GameMode, ItemId, ItemStack, PlayerId,
+    SectionPos, WorldTime,
 };
 use outcrop_world::{Column, Light, LightSection};
 use serde::{Serialize, de::DeserializeOwned};
@@ -53,6 +57,28 @@ fn client_messages() {
     });
     round_trip(ClientMsg::Goodbye);
     round_trip(ClientMsg::SetTime(WorldTime(18_000)));
+    round_trip(ClientMsg::HeldSlot(8));
+    let (from, to) = (Slot::own(3), Slot::CURSOR);
+    for action in [
+        InventoryAction::Move { from, to, count: 9 },
+        InventoryAction::Split { from, to },
+        InventoryAction::Swap { a: from, b: to },
+        InventoryAction::QuickMove { from },
+        InventoryAction::Drop { from, count: 1 },
+        InventoryAction::Collect { to },
+        InventoryAction::Spread {
+            from: to,
+            to: vec![from, Slot::new(ContainerId(7), 26)],
+            one_each: true,
+        },
+        InventoryAction::Create {
+            to,
+            stack: ItemStack::new(ItemId(12), 64),
+        },
+        InventoryAction::Close,
+    ] {
+        round_trip(ClientMsg::InventoryAction { seq: 77, action });
+    }
 }
 
 #[test]
@@ -82,6 +108,29 @@ fn server_messages() {
     round_trip(ServerMsg::SetFlying(true));
     round_trip(ServerMsg::Time(WorldTime(42)));
     round_trip(ServerMsg::TimeSet(WorldTime(u64::MAX)));
+    round_trip(ServerMsg::HeldSlot(4));
+    let mut own = PlayerItems::default();
+    own.main[26] = ItemStack::new(ItemId(3), 12);
+    own.cursor = ItemStack::new(ItemId(9), 1);
+    round_trip(ServerMsg::InventorySlots(Box::new(InventorySlots {
+        revision: 5,
+        answered: 1_000,
+        own,
+        open: Some((ContainerId(4), vec![None, ItemStack::new(ItemId(1), 64)])),
+    })));
+    round_trip(ServerMsg::ContainerOpened {
+        container: ContainerId(1),
+        rules: vec![SlotRule::Any, SlotRule::Fuel, SlotRule::Output],
+    });
+    round_trip(ServerMsg::ContainerClosed(ContainerId(1)));
+    round_trip(ServerMsg::DroppedItems(Arc::new(DroppedItems {
+        seen: vec![DroppedItem {
+            id: EntityId(9),
+            stack: ItemStack::new(ItemId(3), 12).unwrap(),
+            position: DVec3::new(0.5, 80.0, 0.5),
+        }],
+        gone: vec![EntityId(u64::MAX)],
+    })));
 }
 
 #[test]

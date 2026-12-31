@@ -17,9 +17,10 @@ use outcrop_physics::{
     placed_state,
 };
 use outcrop_protocol::{ClientMsg, ServerMsg};
-use outcrop_types::{BlockPos, BlockState, ItemId};
+use outcrop_types::{BlockPos, BlockState, ItemStack};
 
 use crate::chunks::Chunks;
+use crate::inventory::Carrier;
 use crate::session::{Client, Pose};
 use crate::transport::CAPACITY;
 use crate::view::View;
@@ -108,18 +109,16 @@ fn reaches(from: DVec3, to: DVec3, pos: BlockPos) -> bool {
     distance_to(nearest, pos) <= REACH + SLACK
 }
 
-/// Whether a client may ask for this state: some item places its block. Which of the block's
-/// states it is depends on where the player looked, which is the client's to say.
-fn is_placeable(content: &Content, state: BlockState) -> bool {
-    let (blocks, items) = (&content.blocks, &content.items);
-    let block = blocks.block_of(state);
+/// Whether the item in the hand places the block of this state. Which of the block's states it is
+/// depends on where the player looked, which is the client's to say.
+fn is_placeable(content: &Content, held: Option<ItemStack>, state: BlockState) -> bool {
+    let blocks = &content.blocks;
+    let item = held.and_then(|held| content.items.get(held.item));
+    let places = item.and_then(|item| item.places);
     // A number that no block has reads as air.
-    let mut placed = (0..items.len())
-        .filter_map(|i| items.get(ItemId(i as u16)))
-        .filter_map(|item| item.places);
     state.index() < blocks.len()
         && !state.is_air()
-        && placed.any(|places| blocks.block_of(places) == block)
+        && places.is_some_and(|places| blocks.block_of(places) == blocks.block_of(state))
 }
 
 /// Puts a block where a player wants it, and lets the stairs next to it join it or let go. In the
@@ -136,16 +135,30 @@ fn set(chunks: &mut Chunks, blocks: &BlockRegistry, pos: BlockPos, state: BlockS
     true
 }
 
+/// A player who breaks and places blocks.
+pub(crate) struct Builder<'a> {
+    pub editor: &'a mut Editor,
+    pub carrier: &'a mut Carrier,
+    pub pose: &'a Pose,
+    /// Blocks are free: none are used up, and none are left behind.
+    pub creative: bool,
+}
+
 /// Does what a player asks, if it is possible. `feet` says where all players stand, this one
 /// included.
 pub(crate) fn apply(
     msg: &ClientMsg,
-    editor: &mut Editor,
-    pose: &Pose,
+    builder: &mut Builder,
     feet: &[DVec3],
     chunks: &mut Chunks,
     content: &Content,
 ) {
+    let Builder {
+        editor,
+        carrier,
+        pose,
+        creative,
+    } = builder;
     let blocks = &content.blocks;
     let get = |chunks: &Chunks, pos: BlockPos| Some(chunks.get(pos.column())?.get(pos));
     let eye = DVec3::Y * EYE_HEIGHT;
@@ -154,11 +167,15 @@ pub(crate) fn apply(
     match *msg {
         ClientMsg::BreakBlock { seq, pos } => {
             let near = near(editor, pos);
-            let accepted = editor.take()
-                && near
-                && pos.in_world()
-                && get(chunks, pos).is_some_and(|there| is_breakable(blocks.props(there)))
-                && set(chunks, blocks, pos, BlockState::AIR);
+            let broken = (editor.take() && near && pos.in_world())
+                .then(|| get(chunks, pos))
+                .flatten()
+                .filter(|&there| is_breakable(blocks.props(there)))
+                .filter(|_| set(chunks, blocks, pos, BlockState::AIR));
+            if let Some(broken) = broken.filter(|_| !*creative) {
+                chunks.drop_loot(content, pos, broken);
+            }
+            let accepted = broken.is_some();
             editor.answer(seq, accepted);
             if !accepted && near {
                 editor.doubt(pos);
@@ -171,10 +188,11 @@ pub(crate) fn apply(
             state,
         } => {
             let near = near(editor, against);
+            let held = carrier.inventory.held();
             let into = (editor.take() && near)
                 .then(|| place_at(blocks, |pos| get(chunks, pos), against, face))
                 .flatten()
-                .filter(|_| is_placeable(content, state))
+                .filter(|_| is_placeable(content, held, state))
                 // Which corner it is follows from what is there. The client only guessed.
                 .map(|pos| {
                     let state = placed_state(blocks, |pos| get(chunks, pos), pos, state);
@@ -186,6 +204,14 @@ pub(crate) fn apply(
                     !bodies.any(|body| is_in_the_way(props, pos, &body))
                 });
             let accepted = into.is_some_and(|(pos, state)| set(chunks, blocks, pos, state));
+            if !*creative {
+                if let Some(held) = held.filter(|_| accepted) {
+                    let slot = carrier.inventory.held_slot();
+                    carrier.inventory.use_one(slot, held.item);
+                }
+                // Also if not: the client has used one up already and gets it back.
+                carrier.answer(seq);
+            }
             editor.answer(seq, accepted);
             if !accepted && near {
                 editor.doubt(against);

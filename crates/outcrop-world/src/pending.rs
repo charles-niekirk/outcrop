@@ -1,5 +1,5 @@
 use glam::DVec3;
-use outcrop_types::{BlockPos, BlockState};
+use outcrop_types::{BlockPos, BlockState, ItemStack};
 
 /// What was still going to happen in a [`Column`](crate::Column) when it was put away.
 ///
@@ -12,6 +12,7 @@ pub struct Pending {
     /// Each place at most once, those that are due first at the front.
     pub ticks: Vec<PendingTick>,
     pub falling: Vec<PendingFall>,
+    pub items: Vec<PendingItem>,
 }
 
 /// A block that is to do something after a while.
@@ -34,8 +35,23 @@ pub struct PendingFall {
     pub speed: f64,
 }
 
+/// Items on the ground, or on their way there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PendingItem {
+    pub stack: ItemStack,
+    /// The middle of its underside.
+    pub position: DVec3,
+    /// Blocks per second.
+    pub velocity: DVec3,
+    /// Ticks until it vanishes.
+    pub left: u32,
+}
+
 impl Pending {
     pub fn is_empty(&self) -> bool {
-        self.changed.is_empty() && self.ticks.is_empty() && self.falling.is_empty()
+        self.changed.is_empty()
+            && self.ticks.is_empty()
+            && self.falling.is_empty()
+            && self.items.is_empty()
     }
 }

@@ -13,6 +13,7 @@ mod chunks;
 mod clock;
 mod deeds;
 mod edit;
+pub mod inventory;
 mod light;
 mod persistence;
 mod player_move;

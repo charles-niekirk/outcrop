@@ -158,7 +158,7 @@ pub(super) fn fall(
 
 /// Makes it a block again. It takes the lowest place that gives way, above whatever solid has got
 /// there first, so that nothing is lost where two land on each other. In something that neither
-/// gives way nor holds, such as a torch, it breaks.
+/// gives way nor holds, such as a torch, it breaks, and lies there as an item.
 fn land(world: &mut Surroundings, falling: &Falling) {
     // A bit higher than the feet, which can be a hair below the floor.
     let mut place = BlockPos::containing(falling.body.position + DVec3::Y * 0.25);
@@ -168,6 +168,9 @@ fn land(world: &mut Surroundings, falling: &Falling) {
             return;
         }
         if !world.blocks.props(there).collision {
+            if world.drops {
+                world.chunks.drop_loot(world.content, place, falling.state);
+            }
             return;
         }
         place = place.step(Direction::Up);

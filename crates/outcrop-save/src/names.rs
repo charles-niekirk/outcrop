@@ -1,13 +1,13 @@
 //! Numbers on disk and numbers in memory.
 //!
-//! A [`BlockState`] or a [`BiomeId`] means something only in the registry that it came from, so a
-//! world has its own tables of names. A number in it is never given to another name. When content changes, the
-//! numbers in memory move, and this maps between the two.
+//! A [`BlockState`], a [`BiomeId`] or an [`ItemId`] means something only in the registry that it
+//! came from, so a world has its own tables of names. A number in it is never given to another
+//! name. When content changes, the numbers in memory move, and this maps between the two.
 
 use std::collections::HashMap;
 
-use outcrop_content::{BiomeRegistry, BlockRegistry};
-use outcrop_types::{BiomeId, BlockState, Error, Result};
+use outcrop_content::{BiomeRegistry, BlockRegistry, ItemRegistry};
+use outcrop_types::{BiomeId, BlockState, Error, ItemId, Result};
 
 /// The most names a world can have: a number on disk is a `u16`.
 const MAX_NAMES: usize = 1 << 16;
@@ -193,8 +193,60 @@ impl BiomeNames {
     }
 }
 
+/// The same for items. One that the content lacks has a number in memory too, after those of the
+/// registry, so nothing in the game can use it, but wherever it goes it stays what it is.
+#[derive(Debug)]
+pub(crate) struct ItemNames {
+    /// By number on disk.
+    from_disk: Vec<ItemId>,
+    /// By id in memory.
+    to_disk: Vec<u16>,
+}
+
+impl ItemNames {
+    /// As [`Names::new`].
+    pub fn new(saved: &[String], items: &ItemRegistry) -> Result<(Self, Vec<String>)> {
+        let ids = (0..items.len()).map(|i| ItemId(i as u16));
+        let known: HashMap<&str, usize> = (saved.iter().enumerate())
+            .map(|(number, name)| (name.as_str(), number))
+            .collect();
+        let new = ids.filter_map(|id| items.name(id).filter(|name| !known.contains_key(name)));
+        let added: Vec<String> = new.map(String::from).collect();
+
+        let mut to_disk = vec![0; items.len()];
+        let mut from_disk = Vec::with_capacity(saved.len() + added.len());
+        for (number, name) in saved.iter().chain(&added).enumerate() {
+            let number = u16::try_from(number).map_err(|_| too_many())?;
+            let id = match items.id(name) {
+                Some(id) => {
+                    to_disk[id.index()] = number;
+                    id
+                }
+                None => {
+                    to_disk.push(number);
+                    ItemId(u16::try_from(to_disk.len() - 1).map_err(|_| too_many())?)
+                }
+            };
+            from_disk.push(id);
+        }
+        Ok((Self { from_disk, to_disk }, added))
+    }
+
+    /// `None` if the table has no such number.
+    pub fn item(&self, number: u16) -> Option<ItemId> {
+        self.from_disk.get(usize::from(number)).copied()
+    }
+
+    /// The number on disk. `None` for an id that is neither of the registry nor of this world.
+    pub fn number(&self, item: ItemId) -> Option<u16> {
+        self.to_disk.get(item.index()).copied()
+    }
+}
+
 fn too_many() -> Error {
-    Error::Storage(format!("a world can have at most {MAX_NAMES} block states"))
+    Error::Storage(format!(
+        "a world can have at most {MAX_NAMES} block states, and as many items"
+    ))
 }
 
 #[cfg(test)]
@@ -252,5 +304,30 @@ mod tests {
             blocks.len() - 2
         });
         assert_eq!(names.state(BlockState(u16::MAX)), None);
+    }
+
+    #[test]
+    fn an_item_that_is_gone_keeps_its_name() {
+        let pack = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/base");
+        let content = Content::load(&[pack]).unwrap();
+        let items = &content.items;
+        let (_, table) = ItemNames::new(&[], items).unwrap();
+        assert_eq!(table.len(), items.len());
+
+        let old = ["was_here", "stone", "gone_too"].map(String::from);
+        let (names, added) = ItemNames::new(&old, items).unwrap();
+        assert_eq!(added.len(), items.len() - 1);
+        assert_eq!(names.item(1), items.id("stone"));
+        let gone = [0, 2].map(|number| names.item(number).unwrap());
+        assert_ne!(gone[0], gone[1]);
+        for id in gone {
+            assert_eq!(items.get(id), None);
+        }
+        for number in 0..(old.len() + added.len()) as u16 {
+            let id = names.item(number).unwrap();
+            assert_eq!(names.number(id), Some(number));
+        }
+        assert_eq!(names.item(u16::MAX), None);
+        assert_eq!(names.number(ItemId(u16::MAX)), None);
     }
 }

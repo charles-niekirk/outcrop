@@ -71,6 +71,8 @@ fn fs_quad(in: Corner) -> @location(0) vec4<f32> {
     var colour: vec4<f32>;
     if in.sheet == 1u {
         colour = textureLoad(icon_sheet, texel, 0);
+        // Of a pixel that an icon covers in part, the sheet has only that part of the colour.
+        colour = vec4<f32>(colour.rgb / max(colour.a, 1.0 / 255.0), colour.a);
     } else {
         colour = textureLoad(interface_sheet, texel, 0);
     }

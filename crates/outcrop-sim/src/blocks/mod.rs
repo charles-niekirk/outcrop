@@ -16,8 +16,8 @@ mod spread;
 mod ticks;
 
 use bevy_ecs::prelude::*;
-use outcrop_content::{Behaviour as Named, BlockRegistry, Shape};
-use outcrop_types::{BlockPos, BlockState, Direction, WorldTime};
+use outcrop_content::{Behaviour as Named, BlockRegistry, Content, Shape};
+use outcrop_types::{BlockPos, BlockState, Direction, GameMode, WorldTime};
 use outcrop_world::PendingFall;
 
 use falling::Falling;
@@ -86,9 +86,12 @@ fn joins(blocks: &BlockRegistry, state: BlockState) -> bool {
 /// The world as a [`Behaviour`] sees and changes it.
 struct Surroundings<'a> {
     chunks: &'a mut Chunks,
+    content: &'a Content,
     blocks: &'a BlockRegistry,
     lighting: &'a Lighting,
     time: WorldTime,
+    /// Whether what breaks leaves something behind.
+    drops: bool,
     /// Blocks that began to fall.
     fallen: Vec<PendingFall>,
     /// How many more may.
@@ -170,9 +173,11 @@ pub(crate) fn update(
     let come = chunks.follow_columns();
     let mut world = Surroundings {
         chunks,
+        content: &content.0,
         blocks: &content.0.blocks,
         lighting: &lighting,
         time: info.0.time,
+        drops: info.0.game_mode != GameMode::Creative,
         fallen: come,
         room: 0,
         changes: 0,

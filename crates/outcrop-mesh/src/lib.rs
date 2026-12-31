@@ -14,6 +14,7 @@ mod mesher;
 mod models;
 mod neighbourhood;
 mod quad;
+mod single;
 mod tint;
 mod visibility;
 
@@ -23,4 +24,5 @@ pub use models::{
 };
 pub use neighbourhood::Neighbourhood;
 pub use quad::{Quad, QuadFields, layout};
+pub use single::{mesh_block, mesh_picture};
 pub use visibility::{FaceLinks, connectivity};

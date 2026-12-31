@@ -456,7 +456,7 @@ fn by_face(list: &[String]) -> [String; 6] {
 }
 
 /// Names become paths under `textures/`, so nothing that could leave that folder is allowed.
-fn is_texture_name(name: &str) -> bool {
+pub(crate) fn is_texture_name(name: &str) -> bool {
     name.len() <= MAX_TEXTURE_NAME_BYTES && name.split('/').all(crate::load::is_name)
 }
 

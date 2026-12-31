@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -12,10 +13,11 @@ use glam::{DVec3, Vec3};
 use outcrop_content::Content;
 use outcrop_jobs::JobPool;
 use outcrop_protocol::{
-    ClientMsg, ClientTransport, ColumnGenerator, MoveInput, PROTOCOL_VERSION, ServerMsg,
+    ClientMsg, ClientTransport, ColumnGenerator, InventoryAction, MoveInput, PROTOCOL_VERSION,
+    ServerMsg, Slot,
 };
 use outcrop_sim::{ServerConfig, Sim, TransportKind};
-use outcrop_types::{BlockPos, BlockState, ColumnPos, Error};
+use outcrop_types::{BlockPos, BlockState, ColumnPos, Error, ItemId, ItemStack};
 use outcrop_world::{Column, ColumnStage, light_column};
 
 pub const BOTH: [TransportKind; 2] = [TransportKind::Local, TransportKind::Serialized];
@@ -128,6 +130,8 @@ pub fn sim(transport: TransportKind) -> Sim {
 }
 
 pub struct TestClient {
+    /// No two are the same.
+    pub name: String,
     pub transport: Box<dyn ClientTransport>,
     /// What the client would show.
     pub columns: HashMap<ColumnPos, Arc<Column>>,
@@ -135,6 +139,10 @@ pub struct TestClient {
     pub loaded: Vec<ColumnPos>,
     pub unloaded: Vec<ColumnPos>,
     pub other: Vec<ServerMsg>,
+    /// What came about items, as most tests are about something else.
+    pub items: Vec<ServerMsg>,
+    /// What [`Self::send`] has put into the hand.
+    holds: Option<ItemId>,
     pub gone: bool,
     /// Whether the welcome has arrived.
     welcomed: bool,
@@ -143,12 +151,17 @@ pub struct TestClient {
 
 impl TestClient {
     pub fn new(transport: Box<dyn ClientTransport>) -> Self {
+        static CLIENTS: AtomicU32 = AtomicU32::new(0);
+        let number = CLIENTS.fetch_add(1, Ordering::Relaxed);
         Self {
+            name: format!("tester {number}"),
             transport,
             columns: HashMap::new(),
             loaded: Vec::new(),
             unloaded: Vec::new(),
             other: Vec::new(),
+            items: Vec::new(),
+            holds: None,
             gone: false,
             welcomed: false,
             seq: 0,
@@ -165,12 +178,27 @@ impl TestClient {
     pub fn hello(&mut self, view_distance: u8) {
         self.send(ClientMsg::Hello {
             protocol: PROTOCOL_VERSION,
-            name: "tester".into(),
+            name: self.name.clone(),
             view_distance,
         });
     }
 
+    /// Sends a message. Whoever places a block takes it in the hand first, which is free in
+    /// creative mode. In survival, or to place what is not in the hand, use the transport.
     pub fn send(&mut self, msg: ClientMsg) {
+        if let ClientMsg::PlaceBlock { state, .. } = msg {
+            let content = content();
+            let item = content.items.placing(content.blocks.block_of(state));
+            if item.is_some() && item != self.holds {
+                self.holds = item;
+                let action = InventoryAction::Create {
+                    to: Slot::own(0),
+                    stack: item.and_then(|item| ItemStack::new(item, 1)),
+                };
+                let take = ClientMsg::InventoryAction { seq: 0, action };
+                self.transport.send(take).unwrap();
+            }
+        }
         self.transport.send(msg).unwrap();
     }
 
@@ -214,6 +242,13 @@ impl TestClient {
                 }
                 // Comes every second, however many ticks a test takes. `time.rs` checks it.
                 Ok(Some(ServerMsg::Time(_))) => {}
+                Ok(Some(
+                    msg @ (ServerMsg::InventorySlots(_)
+                    | ServerMsg::HeldSlot(_)
+                    | ServerMsg::DroppedItems(_)
+                    | ServerMsg::ContainerOpened { .. }
+                    | ServerMsg::ContainerClosed(_)),
+                )) => self.items.push(msg),
                 Ok(Some(msg)) => {
                     self.welcomed |= matches!(msg, ServerMsg::Welcome { .. });
                     self.other.push(msg);
