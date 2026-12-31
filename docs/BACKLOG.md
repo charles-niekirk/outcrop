@@ -101,7 +101,7 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - Something thrown straight down lies within reach and comes back after two seconds (`outcrop-sim/src/inventory/dropped.rs`, PR-401).
 - A connection that is dead but not closed holds its player's name, so they cannot come back until it ends. The first network transport needs a timeout, or has to let the new connection take over (`receive` in `outcrop-sim/src/session.rs`, review of PR-401).
 - The inventory screen does not show the four armour slots, which take nothing yet (`outcrop-ui/src/screens/inventory/`, PR-402).
-- The name over the hotbar is partly behind the developer overlay for its two seconds in a window of 1280×720 (`app/outcrop/src/overlay.rs`, PR-402).
+- In a window of 1280×720 the developer overlay, which is shown from the start, lies over the health bar and part of the food bar, and over the name of the held item for its two seconds. It clears the hotbar (`app/outcrop/src/overlay.rs`, PR-402 and PR-406).
 - Stone drops itself. Whether it should leave cobble is one line in `assets/base/data/loot`, for PR-403 to decide (PR-404).
 - Grass blocks drop themselves and not dirt, and dead bushes themselves and not sticks (`assets/base/data/loot`, PR-404).
 - Only the digger hears the taps of digging, and no particles fly off (`outcrop-client/src/mining.rs`, PR-404).

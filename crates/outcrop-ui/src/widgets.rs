@@ -61,6 +61,9 @@ pub struct Slot {
     pub count: u32,
     /// Marked as the one that is in use, which is something else than the focus.
     pub selected: bool,
+    /// How much of a tool is used up, in parts of 255, which a bar shows. 0 for one that is as
+    /// new, and for what does not wear.
+    pub wear: u8,
 }
 
 impl Ui {
@@ -343,6 +346,24 @@ impl Ui {
             }
             self.draw_text(count, x, y, 1, Tone::Normal.colour(self.enabled), false);
         }
+        if slot.wear > 0 {
+            self.draw_wear(rect, slot.wear);
+        }
+    }
+
+    /// What is left of a worn tool: a bar along the foot of its slot that gets shorter, and turns
+    /// from green over amber to red.
+    fn draw_wear(&mut self, rect: Rect, wear: u8) {
+        let left = (WEAR * (255 - i32::from(wear)) / 255).max(1);
+        let colour = match wear {
+            ..128 => WEAR_GOOD,
+            128..192 => WEAR_LOW,
+            192.. => WEAR_LAST,
+        };
+        let back = Rect::new(rect.x + 2, rect.bottom() - 6, WEAR + 2, 4);
+        self.list.fill(back, WEAR_EDGE, self.clip);
+        let bar = Rect::new(back.x + 1, back.y + 1, left, 2);
+        self.list.fill(bar, colour, self.clip);
     }
 
     /// A thin line across, to keep things apart.
@@ -358,6 +379,12 @@ const FILLED: [u8; 4] = [0x4C, 0x41, 0x55, 0xFF];
 const FILLED_FOCUSED: [u8; 4] = [0x7A, 0x4C, 0x42, 0xFF];
 /// Around the number of a slot.
 const OUTLINE: [u8; 4] = [0x17, 0x10, 0x1C, 0xFF];
+/// How long the bar of an unworn tool would be.
+const WEAR: i32 = 14;
+const WEAR_EDGE: [u8; 4] = [0x17, 0x10, 0x1C, 0xFF];
+const WEAR_GOOD: [u8; 4] = [0x8F, 0xC2, 0x5A, 0xFF];
+const WEAR_LOW: [u8; 4] = [0xF2, 0xB5, 0x30, 0xFF];
+const WEAR_LAST: [u8; 4] = [0xE0, 0x4A, 0x55, 0xFF];
 /// What a picture is multiplied with where it cannot be used.
 const FADED: [u8; 4] = [0xC0, 0xB8, 0xC4, 0x80];
 /// Behind the picture in the slot with the focus.

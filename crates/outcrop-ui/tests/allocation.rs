@@ -109,6 +109,7 @@ fn the_view_of_the_world_shows_nine_slots_and_allocates_nothing() {
                 icon: Some(ICON),
                 count: 64,
                 selected: i == held,
+                wear: 100,
             };
         }
         stack.frame(&mut ui, &mut ScreenCtx::default());

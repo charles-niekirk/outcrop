@@ -2,6 +2,7 @@
 
 use outcrop_types::ItemId;
 
+use super::vitals;
 use crate::{Anchor, Rect, Slot, Tone, Ui, Width, ui::LINE};
 
 /// Slots in the row at the bottom of the screen.
@@ -10,9 +11,9 @@ const SLOT: i32 = 20;
 /// Between two slots.
 const GAP: i32 = 4;
 const WIDTH: i32 = HOTBAR as i32 * (SLOT + GAP) - GAP;
-/// From the lower edge of the screen to that of the name: the slots, and room for what is shown
-/// just above them.
-const NAME_ABOVE: i32 = 4 + SLOT + 22;
+/// From the lower edge of the screen to that of the name: over the bars, which are over the slots.
+/// Creative mode has no bars, and the name stays where it is.
+const NAME_ABOVE: i32 = vitals::TOP + 1;
 /// Seconds that a name shows, of which the last ones are spent fading.
 const SHOWN: f32 = 2.0;
 const FADE: f32 = 0.4;

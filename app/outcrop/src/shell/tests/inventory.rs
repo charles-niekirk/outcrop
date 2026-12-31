@@ -1,7 +1,9 @@
 //! The hotbar and the inventory, played with the mouse and without it, against the server's own
 //! account of what the player has.
 
+use outcrop_protocol::{MAX_FOOD, MAX_HEALTH, Vitals};
 use outcrop_render::Terrain;
+use outcrop_sim::DamageSource;
 use outcrop_types::ItemId;
 use outcrop_ui::screens::inventory::{Catalog, Category, Inventory};
 
@@ -764,6 +766,170 @@ fn an_error_over_the_inventory_hears_the_keys_alone() {
         game.has(&[(0, "planks", 40), (1, "torch", 10), (2, "dirt", 64)]);
         game.shut(KeyCode::KeyE);
     });
+}
+
+fn is_dead(shell: &Shell) -> bool {
+    shell.running.as_ref().unwrap().game.client().is_dead()
+}
+
+#[test]
+fn dying_with_the_inventory_open_closes_it_and_the_stack_on_the_pointer_lies_there() {
+    survival(|game| {
+        game.open(KeyCode::KeyE);
+        game.left(at(0));
+        game.settle();
+        // A drag is under way, too.
+        game.press_at(MouseButton::Left, at(MAIN));
+        game.point(at(MAIN + 1));
+        game.shell.asked.clear();
+        assert!((game.sim()).damage("Player", MAX_HEALTH, DamageSource::Void));
+        game.until("the death screen", |shell| {
+            is_dead(shell) && shell.screens.len() == 1 && !shell.inventory
+        });
+        game.frame();
+        game.frame();
+
+        // What comes up now is no click, and the keys of the inventory do nothing.
+        game.shell.mouse_button(MouseButton::Left, false);
+        for key in [KeyCode::KeyE, KeyCode::KeyI, KeyCode::KeyQ, KeyCode::Escape] {
+            game.press(key);
+        }
+        assert_eq!(game.shell.asked, [InventoryAction::Close]);
+        assert!(is_dead(&game.shell) && !game.shell.inventory);
+        assert_eq!(game.shell.screens.len(), 1);
+        game.has(&[]);
+        let lost = [("dirt", 64), ("planks", 40), ("torch", 10)];
+        let lost = lost.map(|(name, count)| (name.to_owned(), count));
+        assert_eq!(game.dropped(), lost);
+
+        game.choose(0);
+        game.until("a new beginning", |shell| {
+            !is_dead(shell) && shell.state == State::Playing && shell.screens.is_empty()
+        });
+        game.open(KeyCode::KeyE);
+        game.shut(KeyCode::KeyE);
+    });
+}
+
+#[test]
+fn opening_the_inventory_ends_a_dig_and_a_meal() {
+    survival(|game| {
+        game.give("berries", 5);
+        // Hungry, from healing.
+        assert!((game.sim()).damage("Player", 10, DamageSource::Void));
+        for _ in 0..3000 {
+            game.sim().tick();
+            if game.sim().vitals("Player").unwrap().food < MAX_FOOD {
+                break;
+            }
+        }
+        game.until("hunger", |shell| {
+            let client = shell.running.as_ref().unwrap().game.client();
+            client.vitals().is_some_and(|vitals| vitals.food < MAX_FOOD)
+        });
+        let berries = (3, "berries", 5);
+        let all = [
+            (0, "planks", 40),
+            (1, "torch", 10),
+            (2, "dirt", 64),
+            berries,
+        ];
+        game.press(KeyCode::Digit4);
+        game.settle();
+
+        // Without the mouse, clicks in the world do nothing.
+        game.shell.set_captured(true);
+        game.shell.mouse_button(MouseButton::Right, true);
+        game.until("a meal under way", |shell| {
+            let client = shell.running.as_ref().unwrap().game.client();
+            client.eating().is_some_and(|share| share > 0.1)
+        });
+        game.open(KeyCode::KeyE);
+        assert_eq!(game.game().client().eating(), None);
+        for _ in 0..60 {
+            game.frame();
+        }
+        assert_eq!(game.game().client().eating(), None);
+        game.has(&all);
+        // The button that is still down does not begin again once the screen has gone.
+        game.shut(KeyCode::KeyE);
+        assert_eq!(game.game().client().eating(), None);
+        game.shell.mouse_button(MouseButton::Right, false);
+
+        // At the ground, with a bare hand.
+        game.press(KeyCode::Digit5);
+        game.settle();
+        (game.shell.running.as_mut().unwrap().game.client_mut())
+            .player
+            .pitch = -1.4;
+        game.frame();
+        game.shell.mouse_button(MouseButton::Left, true);
+        game.until("a dig under way", |shell| {
+            let client = shell.running.as_ref().unwrap().game.client();
+            client.digging().is_some_and(|(_, progress)| progress > 0.1)
+        });
+        let (pos, _) = game.game().client().digging().unwrap();
+        let block = game.game().client().world.block(pos);
+        game.open(KeyCode::KeyE);
+        assert_eq!(game.game().client().digging(), None);
+        for _ in 0..60 {
+            game.frame();
+        }
+        assert_eq!(game.game().client().world.block(pos), block);
+        assert_eq!(game.dropped(), []);
+        game.shut(KeyCode::KeyE);
+        assert_eq!(game.game().client().digging(), None);
+        game.shell.mouse_button(MouseButton::Left, false);
+        game.has(&all);
+    });
+}
+
+/// The bars with something gone of each, a meal, a name and tools in every state, without the
+/// pictures of items, which graphics cards draw each their own way.
+#[test]
+fn the_wear_of_tools_looks_as_it_did() {
+    let Some(gpu) = testing::gpu() else { return };
+    let packs = assets::packs(None).unwrap();
+    let art = Art::load(&packs).unwrap();
+    let mut ui = Ui::new(&art, Lang::load(&packs, "en").unwrap());
+    let mut hud = Hud::default();
+    hud.vitals = Some(Vitals {
+        health: 7,
+        food: 13,
+        air: 9,
+        burning: false,
+    });
+    hud.eating = Some(0.6);
+    for (i, wear) in [0, 1, 60, 127, 128, 191, 192, 254].into_iter().enumerate() {
+        hud.hotbar[i] = outcrop_ui::Slot {
+            selected: i == 1,
+            wear,
+            ..Default::default()
+        };
+    }
+    hud.held_name.update(0, None, "", 0.0);
+    hud.held_name
+        .update(1, Some(ItemId(1)), "Iron pickaxe", 0.0);
+    ui.resize(SIZE, None);
+    ScreenStack::new().frame(&mut ui, &mut ScreenCtx::default());
+    hud.draw(&mut ui);
+
+    let mut renderer = Renderer::new(&gpu, Offscreen::FORMAT, SIZE);
+    let mut pass = UiPass::new(&renderer.setup(), &art);
+    pass.show(ui.draw_list());
+    renderer.add(pass);
+    let mut input = FrameInput::new(Camera {
+        position: glam::DVec3::ZERO,
+        yaw: 0.0,
+        pitch: 0.0,
+        fov_y: 1.0,
+        aspect: renderer.aspect(),
+    });
+    input.fog.colour = glam::Vec3::new(0.25, 0.42, 0.62);
+    let target = Offscreen::new(&gpu, SIZE.0, SIZE.1);
+    renderer.render(target.view(), &input);
+    let image = target.read(&gpu).unwrap();
+    testing::assert_golden("hud_wear", &image, testing::Tolerance::default());
 }
 
 #[test]

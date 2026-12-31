@@ -54,9 +54,10 @@ impl Shell {
         let asked = self.state == State::Playing
             && self.screens.is_empty()
             && self.input.actions().pressed(Action::Inventory);
-        let joined = matches!(&self.running, Some(Running { game, title: false })
-            if game.client().has_joined());
-        if !(asked && joined) {
+        // The dead have nothing to look through.
+        let alive = matches!(&self.running, Some(Running { game, title: false })
+            if game.client().has_joined() && !game.client().is_dead());
+        if !(asked && alive) {
             return;
         }
         // Whatever the keys did in the world, they stop doing.
@@ -127,8 +128,12 @@ impl Shell {
         self.ctx.items.take_requests();
         if let Some(Running { game, title: false }) = &mut self.running {
             let client = game.client_mut();
-            if client.has_joined() && matches!(client.act(InventoryAction::Close), Ok(false)) {
-                return;
+            if client.has_joined() {
+                if matches!(client.act(InventoryAction::Close), Ok(false)) {
+                    return;
+                }
+                #[cfg(test)]
+                self.asked.push(InventoryAction::Close);
             }
         }
         self.inventory = false;

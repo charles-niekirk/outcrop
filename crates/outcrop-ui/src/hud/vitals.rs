@@ -23,6 +23,8 @@ const WIDTH: i32 = 212;
 const ABOVE: i32 = 26;
 /// Between the two rows.
 const BETWEEN: i32 = 1;
+/// From the lower edge of the screen to the top of the upper row, which is as high as they reach.
+pub(super) const TOP: i32 = ABOVE + MARK + BETWEEN + MARK;
 /// How wide the bar of a meal is, and how high.
 const MEAL: (i32, i32) = (48, 3);
 /// How far under the middle of the screen it is, where the eyes are.

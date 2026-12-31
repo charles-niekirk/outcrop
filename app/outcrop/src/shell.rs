@@ -529,6 +529,7 @@ impl Shell {
                 icon: stack.and_then(|stack| icons.get(stack.item)),
                 count: stack.map_or(0, |stack| stack.count.get().into()),
                 selected: i == own.held_slot(),
+                wear: self.ctx.items.catalog.wear(*stack),
             };
         }
         let item = own.held().map(|held| held.item);

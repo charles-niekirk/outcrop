@@ -40,6 +40,8 @@ struct Info {
     /// The name and the id in small letters, for the search.
     search: String,
     max_stack: u8,
+    /// Of a tool, how often it can be used before it is gone. 0 for what does not wear.
+    uses: u16,
     burns: bool,
     category: Category,
     offered: bool,
@@ -75,6 +77,7 @@ impl Catalog {
                 search: format!("{} {key}", name.to_lowercase()),
                 name,
                 max_stack: props.map_or(1, |props| props.max_stack.get()),
+                uses: content.tools.get(id).map_or(0, |tool| tool.uses),
                 burns: props.is_some_and(|props| props.burns > 0),
                 category,
                 offered: offered(id),
@@ -126,6 +129,19 @@ impl Catalog {
                 .and_then(|info| info.icon),
             count: stack.map_or(0, |stack| stack.count.get().into()),
             selected: false,
+            wear: self.wear(stack),
+        }
+    }
+
+    /// How much of a tool is used up, as [`Slot::wear`] has it.
+    pub fn wear(&self, stack: Option<ItemStack>) -> u8 {
+        let Some(stack) = stack.filter(|stack| stack.damage > 0) else {
+            return 0;
+        };
+        match self.info(stack.item).map_or(0, |info| info.uses) {
+            0 => 0,
+            // Worn at all shows, and so does what little is left of one that is nearly gone.
+            uses => (u32::from(stack.damage) * 255 / u32::from(uses)).clamp(1, 254) as u8,
         }
     }
 
