@@ -1,6 +1,6 @@
 # Content packs
 
-Blocks, items, biomes, ores, features and animations are data. `Content::load` reads them from packs; the
+Blocks, items, biomes, ores, features, food and animations are data. `Content::load` reads them from packs; the
 game asks the registries for properties and never names a block, item or biome. The shipped pack is `assets/base`.
 
 ## Layout
@@ -16,6 +16,7 @@ game asks the registries for properties and never names a block, item or biome. 
     features/*.ron
     tools/*.ron
     loot/*.ron
+    food/*.ron
   lang/*.ron
   textures/**/*.png
   sounds/*.wav
@@ -62,6 +63,7 @@ entry. `Some(...)` may be left out around optional values.
 | `dig` | `(tool: ..., tier: ...)`, both optional | nothing, `0` | What digs it fast, `Pickaxe`, `Axe` or `Shovel`, and the lowest tier of that which gets anything out of it. A `tier` needs a `tool`. See [Digging](#digging) |
 | `material` | `None`, `Stone`, `Dirt`, `Grass`, `Sand`, `Gravel`, `Wood`, `Leaves`, `Glass`, `Snow`, `Water` | `Stone` | Which sounds it makes. `None` is silent |
 | `behaviour` | `falls`, `fluid(...)`, `spreads(...)` | nothing | What the block does by itself. See below |
+| `hurts` | `(damage: ..., burns: ...)` | nothing | What touching the block, or being in it if it is a fluid, does to a body. `damage` is the health that one hit costs, and hits come about twice a second for as long as it goes on. `burns` is the ticks for which the body then goes on burning; a fluid without it puts fires out |
 | `placeholder` | `true`, `false` | `false` | This block stands in for blocks that a save names and no pack defines any more. At most one block in all packs |
 
 A block **occludes** (hides its neighbours' faces) when its shape is `Cube` and its render layer
@@ -265,6 +267,24 @@ entries, each drawn by itself. An empty list leaves nothing.
 
 The server draws them from a generator that it seeds itself, so a client cannot tell what will come.
 Whether a tool gets anything out of a block at all is the block's `dig.tier`, before any table.
+
+## Food
+
+An entry of `data/food` is either something to eat, named like its item, or the rules of going
+hungry, under any name and at most once. Without rules nobody goes hungry.
+
+```ron
+{
+    "berries": Food(points: 2, saturation: 1.2),
+    "hunger": Hunger(sprint: 0.1, swim: 0.01, jump: 0.05, sprint_jump: 0.2, mining: 0.005,
+        healing: 6.0, point: 4.0, heals_from: 18, heal_ticks: 80, starve_ticks: 80, eat_ticks: 32),
+}
+```
+
+`points` (1 to 20) is the food it gives, `saturation` what is used up before food is. The rules
+say how tiring work is: per block run or swum, per jump, per block dug that takes any time, and per
+point of health healed. Every `point` of tiredness costs a point of saturation, or of food once
+there is none.
 
 ## Biomes
 

@@ -19,10 +19,10 @@ mod tint;
 mod visibility;
 
 pub use mesher::{Scratch, SectionMesh, mesh_section};
-pub use models::{
-    FLUID_REACH, FluidSurface, ModelCorner, ModelFields, ModelQuad, fluid_surface, model_layout,
-};
+pub use models::{FLUID_REACH, ModelCorner, ModelFields, ModelQuad, model_layout};
 pub use neighbourhood::Neighbourhood;
+// The surface that the camera and the server go by.
+pub use outcrop_world::{FluidSurface, fluid_surface};
 pub use quad::{Quad, QuadFields, layout};
 pub use single::{mesh_block, mesh_picture};
 pub use visibility::{FaceLinks, connectivity};

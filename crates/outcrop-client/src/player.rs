@@ -179,6 +179,24 @@ impl Player {
         self.said = None;
     }
 
+    /// Takes in that the server has put the player somewhere else, standing still. What it says
+    /// about moves made before this is old news.
+    pub(crate) fn put(&mut self, position: DVec3, yaw: f32, pitch: f32) {
+        if self.flying {
+            self.land();
+        }
+        self.join(position, yaw, pitch);
+        self.stale = self.seq;
+    }
+
+    /// Throws a walker: along the ground at this speed, whatever it was, and up at least so fast.
+    pub(crate) fn shove(&mut self, velocity: DVec3) {
+        if !self.flying {
+            self.velocity = velocity.with_y(velocity.y.max(self.velocity.y));
+            self.on_ground = false;
+        }
+    }
+
     pub(crate) fn allow_flying(&mut self, allowed: bool) {
         self.may_fly = allowed;
         if !allowed && self.flying {

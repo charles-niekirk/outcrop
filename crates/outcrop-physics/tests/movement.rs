@@ -4,7 +4,7 @@ mod common;
 
 use common::{Block, EAST, World, player, run, standing, walk};
 use glam::DVec3;
-use outcrop_physics::{BodyState, MoveIntent, collides, step};
+use outcrop_physics::{BodyState, CURRENT_SPEED, MoveIntent, collides, step};
 use outcrop_types::TICK_SECONDS;
 
 const NEAR: f64 = 1.0e-6;
@@ -324,6 +324,35 @@ fn a_fall_into_water_is_slowed_and_the_body_swims() {
     run(&mut state, &walk(EAST), &world, 0.5);
     let speed = speed_along_the_ground(&state);
     assert!((speed - 2.15).abs() < 0.2, "{speed}");
+}
+
+#[test]
+fn flowing_water_takes_a_body_along() {
+    let mut world = World::flat();
+    world.fill([-4, 0, -4], [40, 0, 4], Block::Stream);
+    let mut drifting = player(0.5, 0.0, 0.5);
+    run(&mut drifting, &MoveIntent::default(), &world, 2.0);
+    let speed = speed_along_the_ground(&drifting);
+    assert!((speed - CURRENT_SPEED).abs() < 0.05, "{speed}");
+    assert!(drifting.position.x > 2.0, "{}", drifting.position);
+    // Wading against it is slower than wading in still water, and with it faster.
+    let pace = |yaw| {
+        let mut state = player(10.5, 0.0, 0.5);
+        run(&mut state, &walk(yaw), &world, 1.5);
+        speed_along_the_ground(&state)
+    };
+    assert!((pace(EAST) - 3.55).abs() < 0.1);
+    assert!((pace(-EAST) - 0.75).abs() < 0.1);
+}
+
+#[test]
+fn flowing_water_leaves_a_body_that_does_not_drift_where_it_is() {
+    let mut world = World::flat();
+    world.fill([-4, 0, -4], [40, 0, 4], Block::Stream);
+    let mut state = player(0.5, 0.0, 0.5);
+    state.body.drifts = false;
+    run(&mut state, &MoveIntent::default(), &world, 2.0);
+    assert_eq!((state.position.x, state.position.z), (0.5, 0.5));
 }
 
 #[test]

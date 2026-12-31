@@ -46,7 +46,7 @@
     "menu.create.seed_hint": "Empty for a random one",
     "menu.create.mode": "Game mode: {0}",
     "menu.create.creative_note": "Fly, and place any block.",
-    "menu.create.survival_note": "No flying. There is no gathering or crafting yet.",
+    "menu.create.survival_note": "Health and hunger. Falls, fire and water can kill.",
     "menu.create.cancel": "Cancel",
     "menu.create.create": "Create",
 
@@ -55,6 +55,10 @@
     "menu.delete.keep": "Keep it",
     "menu.delete.delete": "Delete",
 
+    "death.title": "You died",
+    "death.text": "What you carried lies where you fell.",
+    "death.respawn": "Respawn",
+    "death.leave": "Save and leave",
     "menu.pause.title": "Game menu",
     "menu.pause.back": "Back to the world",
     "menu.pause.settings": "Settings",

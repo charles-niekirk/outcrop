@@ -51,6 +51,8 @@ pub enum Request {
     ResetKeys,
     /// The player is done with the settings: write them down.
     SaveSettings,
+    /// A dead player begins again.
+    Respawn,
 }
 
 /// What the screens show, and what they ask for.

@@ -192,6 +192,65 @@ fn bad_values() {
 }
 
 #[test]
+fn food_and_what_hurts_are_checked() {
+    let message = refuse_block(r#"{ "thorn": (hurts: (damage: 0)) }"#);
+    assert_mentions(&message, &["block `thorn`", "damage"]);
+    let items = ("items/a.ron", r#"{ "bun": (texture: "item/bun") }"#);
+    let hunger = |point: &str, sprint: &str, eat: &str| {
+        format!(
+            "Hunger(sprint: {sprint}, swim: 0.0, jump: 0.0, sprint_jump: 0.0, mining: 0.0, \
+             healing: 0.0, point: {point}, heals_from: 18, heal_ticks: 1, starve_ticks: 1, \
+             eat_ticks: {eat})"
+        )
+    };
+    let twice = format!(
+        r#"{{ "a": {}, "b": {} }}"#,
+        hunger("4.0", "0.0", "1"),
+        hunger("4.0", "0.0", "1")
+    );
+    let cases = [
+        (
+            r#"{ "bun": Food(points: 0, saturation: 1.0) }"#.into(),
+            "points",
+        ),
+        (
+            r#"{ "bun": Food(points: 21, saturation: 1.0) }"#.into(),
+            "points",
+        ),
+        (
+            r#"{ "bun": Food(points: 1, saturation: -1.0) }"#.into(),
+            "saturation",
+        ),
+        (
+            r#"{ "bun": Food(points: 1, saturation: NaN) }"#.into(),
+            "saturation",
+        ),
+        (
+            r#"{ "pie": Food(points: 1, saturation: 1.0) }"#.into(),
+            "no such item",
+        ),
+        (
+            format!(r#"{{ "a": {} }}"#, hunger("0.0", "0.0", "1")),
+            "point",
+        ),
+        (
+            format!(r#"{{ "a": {} }}"#, hunger("4.0", "-1.0", "1")),
+            "work",
+        ),
+        (
+            format!(r#"{{ "a": {} }}"#, hunger("4.0", "0.0", "0")),
+            "eat_ticks",
+        ),
+        (twice, "rules already"),
+    ];
+    for (entry, part) in cases {
+        let entry: String = entry;
+        let message = refuse(&[items, ("food/a.ron", &entry)], "food/a.ron");
+        assert_mentions(&message, &[part]);
+    }
+}
+
+#[test]
 fn bad_names() {
     for name in ["", "Stone", "a b", "log[axis=x]", &"a".repeat(65)] {
         let message = refuse_block(&format!(r#"{{ {name:?}: () }}"#));

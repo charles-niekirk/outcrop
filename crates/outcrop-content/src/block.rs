@@ -90,6 +90,17 @@ pub enum Material {
     Water,
 }
 
+/// What a block does to a body that touches it, or is in it if it is a fluid.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Hurt {
+    /// Health that one touch costs. It hurts again and again as long as it goes on.
+    pub damage: u8,
+    /// Ticks for which the body burns after it has left. A fluid that sets nothing alight puts
+    /// the fire out.
+    pub burns: u16,
+}
+
 /// Something that tells the states of one block apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
 pub enum Property {
@@ -309,6 +320,7 @@ pub(crate) struct BlockDef {
     lit: Option<LitDef>,
     /// Which tool it wants.
     dig: Digging,
+    hurts: Option<Hurt>,
 }
 
 /// What the states of a block with [`Property::Lit`] differ in once they burn.
@@ -357,6 +369,7 @@ impl Default for BlockDef {
             behaviour: None,
             lit: None,
             dig: Digging::default(),
+            hurts: None,
         }
     }
 }
@@ -385,6 +398,9 @@ impl Definition for BlockDef {
             behaviour.check(self.shape, &self.properties)?;
         }
         self.dig.check()?;
+        if self.hurts.is_some_and(|hurt| hurt.damage == 0) {
+            return Err("hurts: `damage` of 0 hurts nobody".into());
+        }
         let has_lit = self.properties.contains(&Property::Lit);
         if has_lit != self.lit.is_some() {
             return Err("the property `lit` and `lit: (...)` belong together".into());
@@ -539,6 +555,8 @@ pub struct BlockRegistry {
     behaviours: Vec<Option<Behaviour>>,
     /// By block.
     pub(crate) digging: Vec<Digging>,
+    /// By block, apart from the states, which have to stay small.
+    hurts: Vec<Option<Hurt>>,
 }
 
 impl BlockRegistry {
@@ -573,6 +591,7 @@ impl BlockRegistry {
             placeholder: BlockState::AIR,
             behaviours: vec![None],
             digging: vec![Digging::default()],
+            hurts: vec![None],
         };
         let mut unresolved = Vec::new();
         for (name, file, def, faces, lit_faces) in defs {
@@ -657,6 +676,7 @@ impl BlockRegistry {
             });
             registry.behaviours.push(None);
             registry.digging.push(def.dig);
+            registry.hurts.push(def.hurts);
             if let Some(behaviour) = def.behaviour {
                 unresolved.push((id, file, name.clone(), behaviour));
             }
@@ -691,6 +711,12 @@ impl BlockRegistry {
     #[inline]
     pub fn behaviour(&self, state: BlockState) -> Option<&Behaviour> {
         self.behaviours.get(self.block_of(state).index())?.as_ref()
+    }
+
+    /// What a block does to a body, if it hurts.
+    #[inline]
+    pub fn hurts(&self, state: BlockState) -> Option<Hurt> {
+        *self.hurts.get(self.block_of(state).index())?
     }
 
     /// The state written as `stone` or `log[axis=x]`. Properties may come in any order, and

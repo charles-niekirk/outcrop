@@ -22,5 +22,6 @@
             ticks: 30,
             hardens: (by: "water", source: "stone", flowing: "cobble"),
         ),
+        hurts: (damage: 4, burns: 300),
     ),
 }

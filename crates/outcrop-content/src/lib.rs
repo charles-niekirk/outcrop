@@ -7,6 +7,7 @@ mod behaviour;
 mod biome;
 mod block;
 mod feature;
+mod food;
 mod item;
 mod load;
 mod loot;
@@ -26,10 +27,11 @@ pub use biome::{
     MAX_SHORE, MAX_SURFACE_DEPTH, PALETTE, Relief, Span, SurfaceRule,
 };
 pub use block::{
-    BlockRegistry, MAX_TEXTURES, Material, Property, RenderLayer, Shape, StateProps, TextureId,
-    Tint,
+    BlockRegistry, Hurt, MAX_TEXTURES, Material, Property, RenderLayer, Shape, StateProps,
+    TextureId, Tint,
 };
 pub use feature::{Crown, Extent, FeatureProps, FeatureRegistry, FeatureShape};
+pub use food::{Food, FoodRegistry, Hunger};
 pub use item::{ItemProps, ItemRegistry};
 pub use loot::{Dice, LootRegistry};
 pub use ore::{MAX_VEIN_SIZE, OreProps, OreRegistry, VeinHeight};
@@ -50,6 +52,7 @@ pub struct Content {
     pub features: FeatureRegistry,
     pub tools: ToolRegistry,
     pub loot: LootRegistry,
+    pub food: FoodRegistry,
     textures: Vec<String>,
     /// By [`TextureId`].
     animations: Vec<Option<Animation>>,
@@ -73,6 +76,7 @@ impl Content {
         let animations = texture::build(sources.animations, &textures)?;
         let tools = ToolRegistry::build(sources.tools, &items)?;
         let loot = LootRegistry::build(sources.loot, &blocks, &items)?;
+        let food = FoodRegistry::build(sources.food, &items)?;
         Ok(Arc::new(Self {
             blocks,
             items,
@@ -81,6 +85,7 @@ impl Content {
             features,
             tools,
             loot,
+            food,
             textures,
             animations,
         }))

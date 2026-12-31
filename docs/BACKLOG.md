@@ -23,9 +23,6 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - Single pixels show through hairline seams between quads of the terrain, with cave culling off too; with it on, such a pixel can show sky where it showed rock behind the seam (review of PR-208: 4 or 5 in 29,000 random poses). Between stairs too: 8 or 9 pixels of brick from inside the roof in `shapes_roof.png`, at other places on Ubuntu than on a Mac (PR-209).
 - An edit that opens or closes a very large space lights it on the sim thread: up to 3.9 ms for a void of 31×31 over the full height, the largest there can be (`LightUpdater`, PR-201). A flood over some number of voxels could go to a job and arrive a tick later.
 - A client that has stopped reading (512 or more unread messages) can keep old blocks and light for ever: `ColumnUnloaded` is held back (`UNREAD_UNLOADS` in `outcrop-sim/src/view.rs`), and if the server drops the column meanwhile, without a saved world, and the player returns, it still counts as sent. Hardly possible in process (PR-203).
-- PR-406: the client ignores `GameModeChanged` for anything but flying, and nothing sends it yet.
-- PR-406: the server judges each move of a walker by itself (`is_possible_move`), so a dishonest client can fly on foot. It has to know the velocity, or the time since the ground, before survival.
-- PR-406: a player whose flight is forbidden while inside a block stays stuck in it. The server has to put them somewhere free.
 - Saved worlds only grow: redb keeps freed pages for reuse, and nothing calls `Database::compact` (PR-207).
 - Dropping a `Sim` without `stop` saves nothing, so a panic in a tick loses up to 30 s of edits (PR-207).
 - While saves fail the player is told nothing until they leave the world, as the sim only logs it (PR-207, PR-306).
@@ -43,7 +40,7 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - A block that was falling when the world was saved, and that no pack defines any more, comes back as the placeholder and loses its name, which blocks in the grid keep (`outcrop-save/src/format.rs`, PR-206).
 - PR-501: falling blocks are sent as a complete list every tick, up to 1,024 of them (`ServerMsg::FallingBlocks`). As entities they need ids, and only what changes has to be sent (PR-206).
 - A flood that is too large for one tick goes on in the next, in order, so a player's own water waits behind a large one elsewhere (`outcrop-sim/src/blocks/mod.rs`, PR-206).
-- Nothing pushes players or falling blocks along in flowing water, and lava does no harm yet (PR-206, for PR-406).
+- Flowing water takes players along, but not falling blocks or dropped items (`outcrop-sim/src/blocks/`, `inventory/dropped.rs`, PR-206, PR-406).
 - An eye in lava sees as far as in water, and the ground under it is not lit from below: the fog of a fluid knows only its tint (`FLUID_DENSITY` in `outcrop-render/src/frame.rs`, PR-206).
 - After a crash, columns that were dropped are on the disk while their neighbours that stayed loaded may be up to 30 s older, so a flow across their border can stand still until something touches it (`save_left` in `outcrop-sim/src/persistence.rs`, from PR-207's design; review of PR-206).
 - A fluid looks up to 4 blocks away for a place to go down, but only the blocks next to a change hear of it. When a way down closes further off, water that ran only there does not turn to its other sides until something next to it changes: 26 blocks of air in 21 of 1,500 random worlds (`ways_down` in `outcrop-sim/src/blocks/fluid.rs`, PR-206). The levels of what has flowed are always right.
@@ -108,3 +105,7 @@ Ideas and small problems found along the way, one or two lines each. Nothing her
 - Only the digger hears the taps of digging, and no particles fly off (`outcrop-client/src/mining.rs`, PR-404).
 - Nothing shows how worn a tool is. PR-402 draws no bar, and it would go into `Ui::draw_stack` (`outcrop-ui/src/widgets.rs`, PR-404).
 - A slot changed and changed back within one tick, or a block broken and put back within one, does not begin a dig again on the server (`outcrop-sim/src/mining.rs`, PR-404).
+- No menu, key or command asks for another game mode, only `Client::request_game_mode` (PR-406).
+- A dishonest client can hang in the air for as long as it likes by sending the same position, float as far as a jump would carry it from an edge, go anywhere at a walker's speed for two seconds after it was thrown, and stay unhurt for 30 s after joining or beginning again by not saying `Ready` (`outcrop-sim/src/player_move.rs`, `survival/`, PR-406).
+- Being hurt, burning and eating are seen only by the bars: there is no sound, flash or shake, and no flames (PR-406).
+- Any client may change the game mode, for everyone (`live` in `outcrop-sim/src/survival/mod.rs`, PR-406). It needs a gate before there is a network transport.

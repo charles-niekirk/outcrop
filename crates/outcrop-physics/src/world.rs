@@ -13,6 +13,8 @@ pub struct Cell<'a> {
     /// block: collision only looks at the blocks that a body passes.
     pub solid: &'a [Aabb],
     pub fluid: bool,
+    /// Which way a fluid runs here, along x and z. Zero where it stands still.
+    pub flow: [i8; 2],
     /// False where nothing is loaded. Such a cell is solid, and a body in one does not move.
     pub known: bool,
 }
@@ -21,6 +23,7 @@ impl Cell<'_> {
     pub const EMPTY: Cell<'static> = Cell {
         solid: &[],
         fluid: false,
+        flow: [0; 2],
         known: true,
     };
     pub const SOLID: Cell<'static> = Cell {
@@ -157,10 +160,38 @@ impl<F: Fn(BlockPos) -> Option<BlockState>> CollisionWorld for Voxels<'_, F> {
             return Cell::EMPTY;
         }
         let props = self.blocks.props(state);
+        let fluid = props.shape == Shape::Fluid;
         Cell {
             solid: boxes_of(props),
-            fluid: props.shape == Shape::Fluid,
+            fluid,
+            flow: if fluid { self.flow(pos, props) } else { [0; 2] },
             known: true,
         }
+    }
+}
+
+impl<F: Fn(BlockPos) -> Option<BlockState>> Voxels<'_, F> {
+    /// A fluid runs towards where the same fluid stands lower, and away from where it stands
+    /// higher. Not into anything else.
+    fn flow(&self, pos: BlockPos, here: &StateProps) -> [i8; 2] {
+        let mut flow = [0i8; 2];
+        for (side, [x, z]) in [
+            (Direction::North, [0, -1]),
+            (Direction::South, [0, 1]),
+            (Direction::West, [-1, 0]),
+            (Direction::East, [1, 0]),
+        ] {
+            let Some(next) = (self.get)(pos.step(side)) else {
+                continue;
+            };
+            let next = self.blocks.props(next);
+            if next.block == here.block {
+                // At most seven each way.
+                let fall = next.level as i8 - here.level as i8;
+                flow[0] += x * fall;
+                flow[1] += z * fall;
+            }
+        }
+        flow
     }
 }
