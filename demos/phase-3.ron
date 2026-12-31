@@ -1,0 +1,60 @@
+// A walk through every biome, a ruin, a way into the caves and ore to dig there, and all of it
+// again after quitting, for the world with seed 1, which is the default:
+//
+//     cargo run --release -p outcrop -- --headless --script demos/phase-3.ron --screenshot out/
+//
+// Making a world in the menu is not part of it, as scripts begin in one: the test
+// `a_world_is_made_played_left_found_again_and_deleted` in `app/outcrop/src/shell/tests.rs` does
+// that by key presses.
+[
+    SetTime(3000),
+
+    // Each on foot, from where the player lands.
+    Teleport(944.0, 90.0, -1200.0), WaitLoaded,
+    Look(yaw: 200.0, pitch: -3.0), Walk(seconds: 4.0), WaitTicks(10),
+    Screenshot("plains"),
+    Teleport(-1150.0, 95.0, 330.0), WaitLoaded,
+    Look(yaw: 60.0, pitch: -3.0), Walk(seconds: 4.0), WaitTicks(10),
+    Screenshot("forest"),
+    Teleport(-784.0, 104.0, 208.0), WaitLoaded,
+    Look(yaw: 60.0, pitch: -3.0), Walk(seconds: 4.0), WaitTicks(10),
+    Screenshot("desert"),
+    Teleport(-80.0, 104.0, 784.0), WaitLoaded,
+    Look(yaw: 60.0, pitch: -3.0), Walk(seconds: 4.0), WaitTicks(10),
+    Screenshot("snowy-taiga"),
+    Teleport(60.0, 90.0, -210.0), WaitLoaded,
+    Look(yaw: 200.0, pitch: -3.0), Walk(seconds: 4.0), WaitTicks(10),
+    Screenshot("ocean"),
+    // Mountains are better seen from the air.
+    Teleport(-464.0, 140.0, 752.0), WaitLoaded,
+    Look(yaw: 20.0, pitch: -10.0), WaitTicks(10),
+    Screenshot("mountains"),
+
+    // What someone has left behind, and where the ground is open.
+    Teleport(-544.0, 84.0, -92.0), WaitLoaded,
+    Look(yaw: 0.0, pitch: -25.0), WaitTicks(10),
+    Screenshot("ruin"),
+    Teleport(-158.5, 98.0, 66.5), WaitLoaded,
+    Look(yaw: 180.0, pitch: -38.0), WaitTicks(10),
+    Screenshot("opening"),
+
+    // A tunnel with copper in it, dark until there is a torch.
+    Teleport(146.5, 17.0, -240.5), WaitLoaded,
+    Expect(Block(x: 144, y: 17, z: -240, is: "copper_ore")),
+    Take("torch"),
+    Look(yaw: 270.0, pitch: -52.0), Place, WaitTicks(2),
+    Look(yaw: 270.0, pitch: -6.0), WaitTicks(20),
+    Screenshot("ore"),
+    Look(yaw: 243.4, pitch: -15.5), Break, WaitTicks(2),
+    Expect(Block(x: 144, y: 17, z: -240, is: "air")),
+
+    Reload,
+    WaitLoaded,
+    Teleport(146.5, 17.0, -240.5), WaitLoaded,
+    Expect(Block(x: 144, y: 17, z: -240, is: "air")),
+    Expect(Block(x: 144, y: 17, z: -239, is: "copper_ore")),
+    Look(yaw: 270.0, pitch: -6.0), WaitTicks(20),
+    Screenshot("ore-again"),
+    Expect(Refused(0)),
+    Expect(Corrections(0)),
+]
