@@ -36,6 +36,28 @@ enum Land {
     Ledge { height: i32, water: bool },
     /// Low steps, slabs and ponds: nothing that anybody can be hurt on.
     Rough,
+    /// A ledge as high as [`CORNER_HEIGHT`], with a higher wall west of the way down, which
+    /// ends a little further on: whoever holds into it on the way down passes its corner.
+    Corner { water: bool },
+    /// Towers of all heights and ponds, three blocks square each, and a high one to begin on.
+    Crags,
+}
+
+const CORNER_HEIGHT: i32 = 20;
+const CRAGS_HEIGHT: i32 = 18;
+
+/// What a patch of crags is, by the same kind of mixing.
+fn crag(x: i32, z: i32) -> Patch {
+    let (i, k) = (x.div_euclid(3), z.div_euclid(3));
+    if i == 2 && k == 2 {
+        return Patch::Raised(CRAGS_HEIGHT);
+    }
+    let mixed = (i.wrapping_mul(73_856_093) ^ k.wrapping_mul(19_349_663)) as u32;
+    match (mixed >> 7) % 8 {
+        0 | 1 => Patch::Raised(0),
+        2 => Patch::Pond,
+        _ => Patch::Raised(3 + ((mixed >> 11) % 14) as i32),
+    }
 }
 
 /// What a patch of rough land is: blocks above the floor, or a pond, or a slab.
@@ -83,7 +105,22 @@ impl ColumnGenerator for Land {
                         set(FLOOR, water);
                     }
                 }
-                Self::Rough => match patch(x, z) {
+                Self::Corner { water: wet } => {
+                    let platform = (4..=12).contains(&x) && (6..=12).contains(&z);
+                    if platform {
+                        set(FLOOR + CORNER_HEIGHT, stone);
+                    } else if x < 4 && z >= 4 {
+                        (1..=2 * CORNER_HEIGHT).for_each(|y| set(FLOOR + y, stone));
+                    } else if wet && z < 6 {
+                        set(FLOOR - 1, water);
+                        set(FLOOR, water);
+                    }
+                }
+                Self::Rough | Self::Crags => match if matches!(self, Self::Crags) {
+                    crag(x, z)
+                } else {
+                    patch(x, z)
+                } {
                     Patch::Raised(by) => (1..=by).for_each(|y| set(FLOOR + y, stone)),
                     Patch::Pond => {
                         set(FLOOR - 1, water);
@@ -101,6 +138,8 @@ impl ColumnGenerator for Land {
         let height = match *self {
             Self::Ledge { height, .. } => height,
             Self::Rough => 0,
+            Self::Corner { .. } => CORNER_HEIGHT,
+            Self::Crags => CRAGS_HEIGHT,
         };
         BlockPos::new(8, FLOOR + 1 + height, 8)
     }
@@ -258,6 +297,72 @@ fn water_takes_all_of_a_fall() {
     });
 }
 
+/// The wall that is fallen past is no ledge, though a body that is put into it would rest on it.
+#[test]
+fn a_fall_past_the_corner_of_a_wall_costs_what_a_fall_costs() {
+    for water in [false, true] {
+        each(Land::Corner { water }, GameMode::Survival, |mut game| {
+            // To the wall, to the edge, and off it along the wall until past where it ends.
+            game.client.player.yaw = -std::f32::consts::FRAC_PI_2;
+            game.hold(&[Action::MoveForward], 30);
+            game.client.player.yaw = 0.0;
+            game.hold(&[Action::MoveForward], 14);
+            game.client.player.yaw = -std::f32::consts::FRAC_PI_4;
+            game.hold(&[Action::MoveForward], 30);
+            game.hold(&[], 30);
+            game.rest();
+            // Past the wall, and all the way down.
+            assert!(game.position().x < 3.0, "{}", game.position());
+            assert!(game.position().y < f64::from(FLOOR) + 1.01);
+            let hurt = if water { 0 } else { CORNER_HEIGHT as u8 - 3 };
+            assert_eq!(game.vitals().health, MAX_HEALTH - hurt);
+            assert_eq!(game.client.corrections(), 0);
+        });
+    }
+}
+
+/// Players who go about on high towers at random. What the server takes from them is what the
+/// landings of their own physics come to, no more and no less.
+#[test]
+fn an_honest_walker_who_falls_far_pays_what_the_falls_come_to() {
+    let (mut fell, mut furthest) = (0, 0.0f64);
+    for transport in BOTH {
+        for (delay, seed) in DELAYS.into_iter().zip(1..) {
+            let mut game = Game::new(Land::Crags, GameMode::Survival, transport, delay);
+            let mut peak = game.position().y;
+            let mut owed = 0u32;
+            wander_while(&mut game, seed * 7 + 1, 600, |game| {
+                let player = &game.client.player;
+                let y = player.position.y;
+                let body = player.bounds();
+                // Ponds are the only water, at and below the floor.
+                if body.min.y < f64::from(FLOOR) + 1.0 && !player.on_ground() {
+                    peak = y;
+                }
+                peak = peak.max(y);
+                if player.on_ground() {
+                    owed += (peak - y - 3.0 + 1.0e-3).max(0.0).floor() as u32;
+                    furthest = furthest.max(peak - y);
+                    peak = y;
+                }
+                // Until something is owed, so that nothing has been healed yet.
+                owed == 0
+            });
+            game.hold(&[], 40);
+            game.rest();
+            assert_eq!(game.client.corrections(), 0, "{transport:?} {delay}");
+            let health = u32::from(MAX_HEALTH).saturating_sub(owed);
+            assert_eq!(
+                u32::from(game.vitals().health),
+                health,
+                "{transport:?} {delay}"
+            );
+            fell += u32::from(owed > 0);
+        }
+    }
+    assert!(fell >= 3 && furthest > 8.0, "{fell} {furthest}");
+}
+
 #[test]
 fn the_dead_stand_still_until_they_begin_again_where_the_world_does() {
     let land = Land::Ledge {
@@ -289,12 +394,22 @@ fn the_dead_stand_still_until_they_begin_again_where_the_world_does() {
 
 /// Walks, runs, jumps, sneaks and swims about as the numbers of a simple generator say.
 fn wander(game: &mut Game, seed: u32, steps: u32) -> (u32, u32) {
+    let (mut low, mut high) = (0, 0);
+    wander_while(game, seed, steps, |game| {
+        low += u32::from(game.position().y < f64::from(FLOOR) + 0.9);
+        high += u32::from(game.position().y > f64::from(FLOOR) + 2.9);
+        true
+    });
+    (low, high)
+}
+
+/// The same for as long as `go_on`, which looks after every step.
+fn wander_while(game: &mut Game, seed: u32, steps: u32, mut go_on: impl FnMut(&Game) -> bool) {
     let mut state = seed;
     let mut next = move |below: u32| {
         state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         (state >> 16) % below
     };
-    let (mut low, mut high) = (0, 0);
     let mut actions = ActionState::default();
     let mut left = 0;
     for _ in 0..steps {
@@ -318,10 +433,10 @@ fn wander(game: &mut Game, seed: u32, steps: u32) -> (u32, u32) {
         game.step_with(&actions);
         actions.end_frame();
         std::thread::sleep(Duration::from_micros(200));
-        low += u32::from(game.position().y < f64::from(FLOOR) + 0.9);
-        high += u32::from(game.position().y > f64::from(FLOOR) + 2.9);
+        if !go_on(game) {
+            break;
+        }
     }
-    (low, high)
 }
 
 #[test]
