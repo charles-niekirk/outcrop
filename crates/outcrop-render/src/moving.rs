@@ -51,6 +51,36 @@ pub(crate) struct Resources {
     pub strips: wgpu::Buffer,
 }
 
+impl Resources {
+    /// Binds them with these in place of the quads and the origins of the terrain.
+    pub fn group(
+        &self,
+        device: &wgpu::Device,
+        label: &str,
+        layout: &wgpu::BindGroupLayout,
+        quads: &wgpu::Buffer,
+        origins: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        let resources = [
+            quads.as_entire_binding(),
+            origins.as_entire_binding(),
+            wgpu::BindingResource::TextureView(&self.textures),
+            wgpu::BindingResource::Sampler(&self.sampler),
+            self.tints.as_entire_binding(),
+            self.strips.as_entire_binding(),
+        ];
+        let entries: Vec<_> = (0..)
+            .zip(resources)
+            .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
+            .collect();
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout,
+            entries: &entries,
+        })
+    }
+}
+
 #[derive(Debug)]
 struct Buffers {
     blocks: wgpu::Buffer,
@@ -117,29 +147,8 @@ impl MovingBlocks {
         };
         let blocks = buffer("moving blocks", size_of::<Moving>());
         let origins = buffer("moving block origins", size_of::<[i32; 4]>());
-        let Resources {
-            textures,
-            sampler,
-            tints,
-            strips,
-        } = &self.resources;
-        let resources = [
-            blocks.as_entire_binding(),
-            origins.as_entire_binding(),
-            wgpu::BindingResource::TextureView(textures),
-            wgpu::BindingResource::Sampler(sampler),
-            tints.as_entire_binding(),
-            strips.as_entire_binding(),
-        ];
-        let entries: Vec<_> = (0..)
-            .zip(resources)
-            .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
-            .collect();
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("moving blocks"),
-            layout: &self.layout,
-            entries: &entries,
-        });
+        let group =
+            (self.resources).group(device, "moving blocks", &self.layout, &blocks, &origins);
         Buffers {
             blocks,
             origins,

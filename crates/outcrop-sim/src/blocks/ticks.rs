@@ -17,6 +17,8 @@ use outcrop_types::{BlockPos, ColumnPos};
 use outcrop_world::{Pending, PendingFall, PendingTick};
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::inventory::Ground;
+
 #[derive(Default)]
 pub(crate) struct Updates {
     /// Ticks since the start.
@@ -30,7 +32,9 @@ pub(crate) struct Updates {
     columns: FxHashMap<ColumnPos, Waiting>,
     /// The blocks that are falling, as they are after this tick.
     pub falling: Vec<PendingFall>,
-    /// The order in which these move, empty between ticks.
+    /// All items on the ground.
+    pub items: Ground,
+    /// The order in which blocks fall, empty between ticks.
     pub order: Vec<(DVec3, Entity)>,
 }
 
@@ -146,6 +150,7 @@ impl Updates {
         let column = self.columns.entry(pos).or_default();
         if let Some(pending) = pending {
             column.stored = true;
+            self.items.load(&pending.items);
             column.changed.extend(&pending.changed);
             for tick in &pending.ticks {
                 let when = When {
@@ -207,6 +212,7 @@ impl Updates {
             changed,
             ticks: ticks.collect(),
             falling: falling.copied().collect(),
+            items: self.items.in_column(pos).collect(),
         };
         (!pending.is_empty()).then_some(pending)
     }
@@ -221,6 +227,7 @@ impl Updates {
             || !column.changed.is_empty()
             || self.changed.iter().any(|place| place.column() == pos)
             || self.falling.iter().any(|fall| column_of(fall) == pos)
+            || self.items.columns().any(|column| column == pos)
     }
 
     /// Calls `edited` with every column that [`is_unsaved`](Self::is_unsaved).
@@ -232,6 +239,7 @@ impl Updates {
         }
         self.changed.iter().for_each(|pos| edited(pos.column()));
         self.falling.iter().for_each(|fall| edited(column_of(fall)));
+        self.items.columns().for_each(edited);
     }
 
     /// The disk is about to get a snapshot of this column.
@@ -246,6 +254,7 @@ impl Updates {
         self.columns.remove(&pos);
         self.changed.retain(|place| place.column() != pos);
         self.falling.retain(|fall| column_of(fall) != pos);
+        self.items.put_away(pos);
     }
 
     #[cfg(test)]

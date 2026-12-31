@@ -14,15 +14,21 @@ use std::thread::JoinHandle;
 use bevy_ecs::prelude::*;
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use outcrop_protocol::{PlayerData, WorldMeta, WorldStore};
-use outcrop_types::{ColumnPos, Error, Result, TICKS_PER_SECOND};
+use outcrop_types::{ColumnPos, Error, GameMode, Result, TICKS_PER_SECOND};
 use outcrop_world::Column;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::chunks::{Chunks, Read};
+use crate::inventory::{Carrier, Hands, Viewing};
+use crate::player_move::Blocks;
 use crate::session::{Joining, Leaving, Player, Pose};
 
 /// How often changes are written while the server runs: every 30 seconds.
 const SAVE_TICKS: u32 = 30 * TICKS_PER_SECOND;
+
+/// Where items are not free, dropped columns are kept until the next save, but no more than this
+/// many. Only those with changes count.
+const MOST_LEFT: usize = 64;
 
 /// World-wide facts.
 #[derive(Resource)]
@@ -135,8 +141,9 @@ impl Unsaved {
         batch
     }
 
-    pub fn has_left(&self) -> bool {
-        !self.leaving.is_empty()
+    /// How many columns were dropped with changes since the last batch.
+    pub fn left(&self) -> usize {
+        self.leaving.len()
     }
 
     /// A batch was written, or could not be.
@@ -185,7 +192,7 @@ enum Answer {
         players: Vec<(String, PlayerData)>,
         ok: bool,
     },
-    Player(Entity, Option<PlayerData>),
+    Player(Entity, Option<Box<PlayerData>>),
     /// A player cannot be read now.
     Unreadable(Entity, String),
 }
@@ -298,9 +305,10 @@ impl Storage {
     }
 
     /// Keeps a player who is about to be gone, for the saves to come.
-    fn player_left(&mut self, name: &str, pose: &Pose) {
+    fn player_left(&mut self, name: &str, pose: &Pose, carrier: &Carrier) {
         if self.keeps() {
-            self.left.insert(name.to_owned(), player_data(pose));
+            self.left
+                .insert(name.to_owned(), player_data(pose, carrier));
         }
     }
 
@@ -338,7 +346,7 @@ impl Storage {
         &mut self,
         due: Due,
         meta: &WorldMeta,
-        players: impl IntoIterator<Item = (&'a Player, &'a Pose)>,
+        players: impl IntoIterator<Item = (&'a Player, &'a Pose, &'a Carrier)>,
         chunks: &mut Chunks,
     ) {
         self.ticks = 0;
@@ -358,7 +366,7 @@ impl Storage {
         }
         let mut saved: Vec<(String, PlayerData)> = players
             .into_iter()
-            .map(|(player, pose)| (player.name.clone(), player_data(pose)))
+            .map(|(player, pose, carrier)| (player.name.clone(), player_data(pose, carrier)))
             .collect();
         let here = saved.len();
         for (name, &data) in &self.left {
@@ -421,6 +429,10 @@ fn serve(
     closing: &AtomicBool,
 ) -> Result<()> {
     let mut last = Ok(());
+    // Columns of saves that failed. The next save may be on its way already, with players who
+    // have what was taken out of these, so they go with that one. The server hears of the failure
+    // and sends them once more, which does no harm.
+    let mut owed: Vec<Arc<Column>> = Vec::new();
     for request in requests {
         // Answers to a server that is gone already go nowhere.
         match request {
@@ -429,8 +441,13 @@ fn serve(
                 players,
                 columns,
             } => {
-                last = store.save_together(&meta, &players, &columns);
+                owed.retain(|old| !columns.iter().any(|column| column.pos == old.pos));
+                owed.extend(columns.iter().cloned());
+                last = store.save_together(&meta, &players, &owed);
                 report(&last);
+                if last.is_ok() {
+                    owed.clear();
+                }
                 let _ = answers.send(Answer::Written {
                     columns,
                     players,
@@ -440,6 +457,11 @@ fn serve(
             Request::SaveColumns(columns) => {
                 last = store.save_columns(&columns);
                 report(&last);
+                // Not older ones after these.
+                owed.retain(|old| !columns.iter().any(|column| column.pos == old.pos));
+                if last.is_err() {
+                    owed.extend(columns.iter().cloned());
+                }
                 let _ = answers.send(Answer::Written {
                     columns,
                     players: Vec::new(),
@@ -458,7 +480,7 @@ fn serve(
             }
             Request::LoadPlayer(entity, name) => {
                 let answer = match store.load_player(&name) {
-                    Ok(player) => Answer::Player(entity, player),
+                    Ok(player) => Answer::Player(entity, player.map(Box::new)),
                     Err(error) => {
                         tracing::error!(name, "a player cannot be read: {error}");
                         match error {
@@ -484,9 +506,11 @@ fn report(written: &Result<()>) {
     }
 }
 
-fn player_data(pose: &Pose) -> PlayerData {
+fn player_data(pose: &Pose, carrier: &Carrier) -> PlayerData {
     let mut data = PlayerData::new(pose.position, pose.yaw, pose.pitch);
     data.flying = pose.flying;
+    data.items = *carrier.inventory.items();
+    data.held = carrier.inventory.held_slot();
     data
 }
 
@@ -511,7 +535,7 @@ pub(crate) fn receive(mut storage: ResMut<Storage>, mut chunks: ResMut<Chunks>) 
                 }
             }
             Answer::Player(entity, player) => {
-                storage.players.insert(entity, player);
+                storage.players.insert(entity, player.map(|player| *player));
             }
             Answer::Unreadable(entity, name) => {
                 let at = storage.clock + READ_AGAIN_TICKS;
@@ -521,6 +545,16 @@ pub(crate) fn receive(mut storage: ResMut<Storage>, mut chunks: ResMut<Chunks>) 
     }
 }
 
+/// A player with all that is saved of them, and whether they are on their way out.
+type Leaver = (
+    Entity,
+    &'static Player,
+    &'static Pose,
+    &'static mut Carrier,
+    &'static mut Viewing,
+    Has<Leaving>,
+);
+
 /// Saves what is due, sees players off, and hands the reads of this tick to the I/O thread. Runs
 /// last in a tick, when everything that changes the world has run.
 pub(crate) fn save(
@@ -528,28 +562,46 @@ pub(crate) fn save(
     mut storage: ResMut<Storage>,
     mut chunks: ResMut<Chunks>,
     info: Res<WorldInfo>,
-    players: Query<(Entity, &Player, &Pose, Has<Leaving>)>,
+    content: Res<Blocks>,
+    mut players: Query<Leaver>,
     joining: Query<(), With<Joining>>,
 ) {
     let mut left = false;
-    for (entity, player, pose, leaving) in &players {
+    for (entity, player, pose, mut carrier, mut viewing, leaving) in &mut players {
         if leaving {
-            storage.player_left(&player.name, pose);
+            // Nobody is left to do it.
+            let mut hands = Hands {
+                carrier: &mut carrier,
+                viewing: &mut viewing,
+                pose,
+                creative: false,
+            };
+            hands.close(&mut chunks, &content.0.items);
+            storage.player_left(&player.name, pose, &carrier);
             commands.entity(entity).despawn();
             left = true;
         }
     }
     storage.ticks += 1;
     storage.clock += 1;
+    let save_all = |storage: &mut Storage, chunks: &mut Chunks| {
+        let players = players.iter().filter(|(.., leaving)| !leaving);
+        let players = players.map(|(_, player, pose, carrier, ..)| (player, pose, carrier));
+        storage.save_all(Due::Changed, &info.0, players, chunks);
+    };
     // Someone who leaves is saved with all the blocks, so that what is kept of them is never
     // newer than the world around them.
     if storage.ticks >= SAVE_TICKS || (left && storage.keeps()) {
-        let players = players.iter().filter(|(.., leaving)| !leaving);
-        let players = players.map(|(_, player, pose, _)| (player, pose));
-        storage.save_all(Due::Changed, &info.0, players, &mut chunks);
+        save_all(&mut storage, &mut chunks);
     } else if !storage.keeps() {
         chunks.unsaved.forget();
-    } else if chunks.unsaved.has_left() {
+    } else if info.0.game_mode != GameMode::Creative {
+        // What was in such a column may be in a pocket by now, or the other way round. So either
+        // the disk gets both, or it gets neither and the column waits for the next save.
+        if chunks.unsaved.left() > MOST_LEFT {
+            save_all(&mut storage, &mut chunks);
+        }
+    } else if chunks.unsaved.left() > 0 {
         storage.save_left(&mut chunks);
     }
     for read in chunks.reads() {
@@ -564,7 +616,12 @@ pub(crate) fn save(
     }
     let mut wanted = std::mem::take(&mut storage.wanted);
     for (entity, name) in wanted.drain(..) {
-        storage.send(Request::LoadPlayer(entity, name));
+        // They may have left in this very tick, and the disk may fail.
+        if let Some(&data) = storage.left.get(&name) {
+            storage.players.insert(entity, Some(data));
+        } else {
+            storage.send(Request::LoadPlayer(entity, name));
+        }
     }
     storage.wanted = wanted;
 }
@@ -590,8 +647,10 @@ mod tests {
     };
     use outcrop_save::RedbStore;
     use outcrop_save::testing::{self, Faults};
-    use outcrop_types::{BiomeId, BlockPos, BlockState, Direction, LocalPos, WorldTime};
-    use outcrop_world::{ColumnStage, Section};
+    use outcrop_types::{
+        BiomeId, BlockPos, BlockState, Direction, ItemId, ItemStack, LocalPos, WorldTime,
+    };
+    use outcrop_world::{ColumnStage, PendingItem, Section};
     use proptest::prelude::*;
 
     use crate::{ServerConfig, Sim, TransportKind};
@@ -1006,6 +1065,121 @@ mod tests {
             assert_eq!(player.block(HERE), Some(state("bricks")));
             sim.stop().unwrap();
         }
+    }
+
+    /// An item can go from a column to a player and back. If the game crashed after one of them was
+    /// written and before the other, it would be there twice, or not at all.
+    #[test]
+    fn where_items_count_columns_are_only_written_with_the_players() {
+        for mode in [GameMode::Creative, GameMode::Survival] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut sim = sim(TransportKind::Local, open(dir.path()));
+            sim.world_mut().resource_mut::<WorldInfo>().0.game_mode = mode;
+            let mut player = Player::join(&mut sim);
+            settle(&mut sim, &mut player);
+            set_block(&mut sim, HERE, state("bricks"));
+            save_next_tick(&mut sim);
+            let unsaved = |sim: &mut Sim| {
+                let unsaved = &sim.world_mut().resource::<Chunks>().unsaved;
+                (unsaved.left(), unsaved.columns.len())
+            };
+            tick_until(&mut sim, &mut player, |_, _| true);
+            set_block(&mut sim, HERE, state("planks"));
+            // Nobody gets there so fast on foot.
+            let world = sim.world_mut();
+            let mut poses = world.query::<&mut Pose>();
+            poses.single_mut(world).unwrap().position = DVec3::new(2000.0, 90.0, 0.0);
+            tick_until(&mut sim, &mut player, |sim, player| {
+                !sim.is_busy() && player.block(HERE).is_none()
+            });
+            // As long as it takes to be sure that nothing is on its way to the disk.
+            (0..50).for_each(|_| sim.tick());
+            if mode == GameMode::Survival {
+                assert_eq!(unsaved(&mut sim), (1, 1));
+                save_next_tick(&mut sim);
+            }
+            tick_until(&mut sim, &mut player, |_, _| true);
+            let start = Instant::now();
+            while unsaved(&mut sim) != (0, 0) {
+                assert!(start.elapsed() < LONG, "{mode:?}: {:?}", unsaved(&mut sim));
+                sim.tick();
+            }
+            sim.stop().unwrap();
+            let mut store = open(dir.path());
+            let column = store.load_column(HERE.column()).unwrap().unwrap();
+            assert_eq!(column.get(HERE), state("planks"));
+        }
+    }
+
+    /// The players of the second save may have what was taken out of a column of the first.
+    #[test]
+    fn a_save_that_fails_goes_with_the_one_behind_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, saving, go_on) = slow(dir.path());
+        let mut sim = sim(TransportKind::Local, store);
+        let mut player = Player::join(&mut sim);
+        settle(&mut sim, &mut player);
+        set_block(&mut sim, HERE, state("clay"));
+        save_next_tick(&mut sim);
+        sim.tick();
+        assert_eq!(saving.recv_timeout(LONG).unwrap().len(), 1);
+        // The next one is on its way before anybody knows how the first ends.
+        set_block(&mut sim, THERE, state("bricks"));
+        save_next_tick(&mut sim);
+        sim.tick();
+        go_on.send(false).unwrap();
+        let mut both = saving.recv_timeout(LONG).unwrap();
+        both.sort_by_key(|column| column.pos != HERE.column());
+        assert_eq!(both.len(), 2);
+        assert_eq!(both[0].get(HERE), state("clay"));
+        assert_eq!(both[1].get(THERE), state("bricks"));
+        go_on.send(true).unwrap();
+        tick_until(&mut sim, &mut player, |sim, _| !sim.is_busy());
+        // Whatever comes now passes.
+        drop(go_on);
+        save_next_tick(&mut sim);
+        sim.tick();
+        tick_until(&mut sim, &mut player, |sim, _| !sim.is_busy());
+        assert_eq!(unsaved(&mut sim), 0);
+        sim.stop().unwrap();
+    }
+
+    /// The disk has nothing of them, as it fails, but the server does.
+    #[test]
+    fn who_comes_back_in_the_tick_they_leave_has_what_they_had() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, faults) = faulty(dir.path());
+        let mut sim = sim(TransportKind::Local, store);
+        let mut player = Player::join(&mut sim);
+        settle(&mut sim, &mut player);
+        faults.fail_writes(true);
+        let position = DVec3::new(6.5, 90.0, 7.5);
+        player.move_to(position, 0.5);
+        player.transport.send(ClientMsg::Goodbye).unwrap();
+        let mut again = Player::join(&mut sim);
+        settle(&mut sim, &mut again);
+        assert_eq!(again.welcome.map(|w| (w.0, w.1)), Some((position, 0.5)));
+        faults.fail_writes(false);
+        sim.stop().unwrap();
+    }
+
+    #[test]
+    fn items_that_nothing_is_known_about_wait_on_the_ground() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sim = sim(TransportKind::Local, open(dir.path()));
+        let mut player = Player::join(&mut sim);
+        settle(&mut sim, &mut player);
+        let coal = content().items.id("coal").unwrap();
+        let [strange, known] = [ItemId(60_000), coal].map(|item| PendingItem {
+            stack: ItemStack::new(item, 3).unwrap(),
+            position: HERE.min_corner(),
+            velocity: DVec3::ZERO,
+            left: 5,
+        });
+        let mut chunks = sim.world_mut().resource_mut::<Chunks>();
+        chunks.updates.items.load(&[strange, known]);
+        (0..10).for_each(|_| sim.tick());
+        assert_eq!(sim.dropped(), [strange.stack]);
     }
 
     /// Every block in the 3×3 columns around the origin that is not as the generator makes it.

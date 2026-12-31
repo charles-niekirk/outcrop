@@ -26,7 +26,8 @@ use outcrop_ui::screens::menu::{
     WorldRow, Worlds,
 };
 use outcrop_ui::{
-    Art, EditKey, Lang, PointerButton, ScreenCtx, ScreenStack, Ui, UiEvent, Way, scale_for,
+    Art, EditKey, Hud, Lang, PointerButton, ScreenCtx, ScreenStack, Slot, Ui, UiEvent, Way,
+    scale_for,
 };
 use winit::{event::MouseButton, keyboard::KeyCode};
 
@@ -126,6 +127,7 @@ pub struct Shell {
     art: Art,
     ui: Ui,
     screens: ScreenStack,
+    hud: Hud,
     ctx: ScreenCtx,
     /// Draws the menus while there is no world.
     bare: Renderer,
@@ -208,6 +210,7 @@ impl Shell {
             art,
             ui,
             screens: ScreenStack::new(),
+            hud: Hud::default(),
             ctx: ScreenCtx::default(),
             bare,
             running: None,
@@ -466,6 +469,30 @@ impl Shell {
         if was_open && self.screens.is_empty() && self.state == State::Playing {
             self.wants_mouse = true;
         }
+        if self.screens.is_empty() && self.state == State::Playing {
+            self.show_hud();
+        }
+    }
+
+    /// What the player sees besides the world while they are in it.
+    fn show_hud(&mut self) {
+        let Some(Running { game, title: false }) = &mut self.running else {
+            return;
+        };
+        if !game.client().has_joined() {
+            return;
+        }
+        let icons = game.icons(self.ui.draw_list().scale());
+        let own = game.client().items().own();
+        let slots = self.hud.hotbar.iter_mut().zip(&own.items().hotbar);
+        for ((slot, stack), i) in slots.zip(0..) {
+            *slot = Slot {
+                icon: stack.and_then(|stack| icons.get(stack.item)),
+                count: stack.map_or(0, |stack| stack.count.get().into()),
+                selected: i == own.held_slot(),
+            };
+        }
+        self.hud.draw(&mut self.ui);
     }
 
     fn draw(&mut self, target: &wgpu::TextureView, dt: f64, scale: f32) {

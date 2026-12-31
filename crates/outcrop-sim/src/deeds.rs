@@ -1,4 +1,4 @@
-//! What players do in a tick: they move, and break and place blocks.
+//! What players do in a tick: they move, break and place blocks, and put items about.
 //!
 //! Each message is judged by the world and the place that the one before it left. A player steps
 //! into the gap that they have just opened, and builds where they have just stood, so neither all
@@ -12,15 +12,27 @@ use outcrop_protocol::ClientMsg;
 use outcrop_types::GameMode;
 
 use crate::chunks::Chunks;
-use crate::edit::{self, Editor};
+use crate::edit::{self, Builder, Editor};
+use crate::inventory::{Carrier, Containers, Hands, Viewing};
 use crate::persistence::WorldInfo;
 use crate::player_move::{Blocks, Judge, Lost, Steps};
 use crate::session::{Client, Pose};
 
+/// Everything about a player that their messages can change.
+type Doer = (
+    &'static mut Client,
+    &'static mut Pose,
+    &'static mut Steps,
+    &'static mut Editor,
+    &'static mut Carrier,
+    &'static mut Viewing,
+);
+
 /// Goes through the inboxes, one player after the other.
 pub(crate) fn apply(
-    mut players: Query<(&mut Client, &mut Pose, &mut Steps, &mut Editor)>,
+    mut players: Query<Doer>,
     mut chunks: ResMut<Chunks>,
+    mut containers: ResMut<Containers>,
     content: Res<Blocks>,
     info: Res<WorldInfo>,
     mut lost: ResMut<Lost>,
@@ -29,27 +41,47 @@ pub(crate) fn apply(
 ) {
     let content = &*content.0;
     let chunks = &mut *chunks;
-    let may_fly = info.0.game_mode == GameMode::Creative;
+    let creative = info.0.game_mode == GameMode::Creative;
     let lost = std::mem::take(&mut lost.0);
     feet.clear();
     feet.extend(players.iter().map(|(_, pose, ..)| pose.position));
-    for (i, (mut client, mut pose, mut steps, mut editor)) in players.iter_mut().enumerate() {
-        let mut judge = Judge::new(&mut steps, lost, may_fly);
+    for (i, player) in players.iter_mut().enumerate() {
+        let (mut client, mut pose, mut steps, mut editor, mut carrier, mut viewing) = player;
+        let mut judge = Judge::new(&mut steps, lost, creative);
         editor.rest();
+        carrier.rest();
         // Taken out, because corrections go to the same client.
         let inbox = std::mem::take(&mut client.inbox);
         for msg in &inbox {
-            if let ClientMsg::Move(input) = msg {
-                let world = Voxels::new(&content.blocks, |pos| {
-                    chunks.get(pos.column()).map(|column| column.get(pos))
-                });
-                let before = pose.position;
-                if judge.takes(input, &mut pose, &world) {
-                    editor.moved(before, &pose);
-                    feet[i] = pose.position;
+            match msg {
+                ClientMsg::Move(input) => {
+                    let world = Voxels::new(&content.blocks, |pos| {
+                        chunks.get(pos.column()).map(|column| column.get(pos))
+                    });
+                    let before = pose.position;
+                    if judge.takes(input, &mut pose, &world) {
+                        editor.moved(before, &pose);
+                        feet[i] = pose.position;
+                    }
                 }
-            } else {
-                edit::apply(msg, &mut editor, &pose, &feet, chunks, content);
+                ClientMsg::BreakBlock { .. } | ClientMsg::PlaceBlock { .. } => {
+                    let mut builder = Builder {
+                        editor: &mut editor,
+                        carrier: &mut carrier,
+                        pose: &pose,
+                        creative,
+                    };
+                    edit::apply(msg, &mut builder, &feet, chunks, content);
+                }
+                msg => {
+                    let mut hands = Hands {
+                        carrier: &mut carrier,
+                        viewing: &mut viewing,
+                        pose: &pose,
+                        creative,
+                    };
+                    hands.apply(msg, &mut containers, chunks, &content.items);
+                }
             }
         }
         client.inbox = inbox;

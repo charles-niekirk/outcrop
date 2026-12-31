@@ -22,7 +22,8 @@ mod store;
 mod tests;
 mod textures;
 
-pub(crate) use textures::linear_of;
+pub(crate) use animation::Strip;
+pub(crate) use textures::{linear_of, load_sprites, outline_of};
 
 use std::{
     path::PathBuf,
@@ -38,6 +39,7 @@ use wgpu::util::{DeviceExt as _, DrawIndexedIndirectArgs, StagingBelt};
 use crate::{
     Frustum, Pass, PassSetup, Prepare, Stage, depth_test,
     frame::{FLUID_DEEP, FLUID_DENSITY},
+    item::{Items, Parts},
     moving::{MovingBlocks, Resources},
     translucent::{Shared, Translucent, Visible, lock},
 };
@@ -49,6 +51,7 @@ use store::{LAYERS, Store, Transfer};
 const TERRAIN_WGSL: &str = include_str!("../shaders/terrain.wgsl");
 const MODEL_WGSL: &str = include_str!("../shaders/model.wgsl");
 const MOVING_WGSL: &str = include_str!("../shaders/moving.wgsl");
+const ITEM_WGSL: &str = include_str!("../shaders/item.wgsl");
 
 /// Lists of draws: one for each layer of block faces, and one for all other solid shapes.
 const LISTS: usize = LAYERS + 1;
@@ -272,13 +275,35 @@ impl Terrain {
         };
         let layout = self.group_layout.clone();
         let pipeline = pipeline(setup, &layout, &shader(setup), &kind);
-        let resources = Resources {
+        MovingBlocks::new(pipeline, layout, self.resources())
+    }
+
+    /// The pass that draws items on the ground, and icons. Add it to the same renderer, once and
+    /// after this one.
+    ///
+    /// # Errors
+    /// If the picture of an item is missing or damaged, as in [`Self::new`].
+    pub fn items(
+        &self,
+        setup: &PassSetup<'_>,
+        content: &Content,
+        packs: &[PathBuf],
+    ) -> Result<Items> {
+        let parts = Parts {
+            shader: shader(setup),
+            layout: self.group_layout.clone(),
+            resources: self.resources(),
+        };
+        Items::new(setup, parts, content, packs)
+    }
+
+    fn resources(&self) -> Resources {
+        Resources {
             textures: self.textures.clone(),
             sampler: self.sampler.clone(),
             tints: self.tints.clone(),
             strips: self.strips.clone(),
-        };
-        MovingBlocks::new(pipeline, layout, resources)
+        }
     }
 
     /// Shows a section with these quads from one of the next frames on. Until then it stays as
@@ -724,6 +749,7 @@ fn shader(setup: &PassSetup<'_>) -> wgpu::ShaderModule {
             &model_layout_wgsl(),
             MODEL_WGSL,
             MOVING_WGSL,
+            ITEM_WGSL,
         ]
         .concat(),
     )

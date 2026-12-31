@@ -23,6 +23,7 @@ mod font;
 mod frozen;
 mod furniture;
 mod glass;
+mod items;
 mod lava;
 mod leaves;
 mod noise;
@@ -53,9 +54,10 @@ use outcrop_content::Content;
 
 use canvas::{Canvas, SIZE};
 
-type Painter = fn() -> Canvas;
+pub type Painter = fn() -> Canvas;
 
 /// Every still block texture of the base pack, by name.
+/// Those of items are in [`items::PAINTERS`].
 /// Those of the interface have sizes of their own and are in [`ui::paint_all`].
 const PAINTERS: &[(&str, Painter)] = &[
     ("block/basalt_glass", crystal::basalt_glass),
@@ -177,7 +179,7 @@ pub struct Texture {
     pub frames: Vec<Canvas>,
 }
 
-/// All textures, by name.
+/// All block textures, by name.
 fn paint_all() -> Vec<Texture> {
     let still = PAINTERS.iter().map(|&(name, paint)| Texture {
         name,
@@ -192,11 +194,14 @@ fn paint_all() -> Vec<Texture> {
     all
 }
 
-/// The bytes of every file, by name: blocks and interface.
+/// The bytes of every file: blocks, items and interface.
 fn encode_all() -> Result<Vec<(&'static str, Vec<u8>)>> {
     let mut files = Vec::new();
     for Texture { name, frames } in paint_all() {
         files.push((name, encode(&frames)?));
+    }
+    for &(name, paint) in items::PAINTERS {
+        files.push((name, encode(&[paint()])?));
     }
     for (name, picture) in ui::paint_all() {
         let bytes = encode_pixels(picture.width, picture.height, picture.bytes())?;

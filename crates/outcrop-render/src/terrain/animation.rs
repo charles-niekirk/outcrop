@@ -7,7 +7,7 @@ use bytemuck::{Pod, Zeroable};
 /// Where the frames of one texture lie, by `TextureId`. `Strip` in `terrain.wgsl`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
 #[repr(C)]
-pub(super) struct Strip {
+pub(crate) struct Strip {
     /// 1 for a still texture.
     frames: u32,
     /// How long each frame shows. Never 0.

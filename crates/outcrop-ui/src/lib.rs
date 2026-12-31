@@ -38,7 +38,8 @@
 //!
 //! One [`Ui`] and one [`ScreenStack`] live as long as the game. While the stack is not empty,
 //! window events become [`UiEvent`]s; each frame runs [`ScreenStack::frame`] and gives
-//! [`Ui::draw_list`] to the renderer's `UiPass`.
+//! [`Ui::draw_list`] to the renderer's `UiPass`. While it is empty, [`Hud`] adds what is seen in the
+//! world.
 
 pub mod art;
 mod draw;
@@ -46,6 +47,7 @@ mod field;
 mod focus;
 pub mod gallery;
 mod geometry;
+pub mod hud;
 mod input;
 mod screen;
 pub mod screens;
@@ -57,6 +59,7 @@ pub use art::Art;
 pub use draw::{DrawList, Quad, Sheet};
 pub use field::FieldResponse;
 pub use geometry::{Anchor, Rect, Width};
+pub use hud::Hud;
 pub use input::{EditKey, PointerButton, UiEvent, Way};
 pub use screen::{Screen, ScreenAction, ScreenCtx, ScreenStack};
 pub use text::{Arg, Lang, Text, key, raw};

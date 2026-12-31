@@ -137,7 +137,8 @@ impl UiPass {
     }
 
     /// The texture that [`Icon`](outcrop_ui::Icon)s are parts of. It is read pixel by pixel, without
-    /// filtering, and its colours have to be linear, so its format has to be an sRGB one.
+    /// filtering, and its colours have to be linear, so its format has to be an sRGB one. They are
+    /// multiplied with their alpha, as those of [`Items::icons`](crate::Items::icons).
     pub fn set_icons(&mut self, device: &wgpu::Device, icons: &wgpu::TextureView) {
         self.group = group(device, &self.layout, &self.view, &self.interface, icons);
     }

@@ -1,17 +1,17 @@
 //! A stand-in for the terrain renderer, and meshes made the simple way to compare with.
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use glam::DVec3;
 use outcrop_client::{ClientWorld, MeshSink};
 use outcrop_content::Content;
 use outcrop_mesh::{FaceLinks, Neighbourhood, Scratch, SectionMesh, mesh_section};
-use outcrop_protocol::ColumnGenerator;
+use outcrop_protocol::{ClientMsg, ClientTransport, ColumnGenerator, ServerMsg};
 use outcrop_render::Camera;
-use outcrop_types::{BiomeId, BlockState, COLUMN_AREA, ColumnPos, SectionPos};
+use outcrop_types::{BiomeId, BlockState, COLUMN_AREA, ColumnPos, Result, SectionPos};
 use outcrop_world::{Column, ColumnStage};
 use outcrop_worldgen::TerrainGenerator;
 
@@ -124,4 +124,45 @@ pub fn expected(world: &ClientWorld, content: &Content, pos: SectionPos) -> Sect
     let mut mesh = SectionMesh::default();
     mesh_section(&around, &content.blocks, &mut Scratch::default(), &mut mesh);
     mesh
+}
+
+/// What is on its way, each with the step at which it arrives.
+#[derive(Default)]
+pub struct Wire {
+    pub now: u32,
+    /// Steps that a message needs, one way.
+    pub delay: u32,
+    /// Steps that light takes longer than all else, as if the client had no time left to read it.
+    /// What comes after it waits.
+    pub light_delay: u32,
+    pub up: VecDeque<(u32, ClientMsg)>,
+    pub down: VecDeque<(u32, ServerMsg)>,
+}
+
+impl Wire {
+    /// What the server sends in this step.
+    pub fn send_down(&mut self, msg: ServerMsg) {
+        let is_light = matches!(msg, ServerMsg::LightChanged { .. });
+        let late = if is_light { self.light_delay } else { 0 };
+        self.down.push_back((self.now + self.delay + late, msg));
+    }
+}
+
+/// The client's end of the wire.
+pub struct Delayed(pub Arc<Mutex<Wire>>);
+
+impl ClientTransport for Delayed {
+    fn send(&mut self, msg: ClientMsg) -> Result<()> {
+        let mut wire = self.0.lock().unwrap();
+        let at = wire.now + wire.delay;
+        wire.up.push_back((at, msg));
+        Ok(())
+    }
+
+    fn try_recv(&mut self) -> Result<Option<ServerMsg>> {
+        let mut wire = self.0.lock().unwrap();
+        let now = wire.now;
+        let arrived = wire.down.pop_front_if(|(at, _)| *at <= now);
+        Ok(arrived.map(|(_, msg)| msg))
+    }
 }

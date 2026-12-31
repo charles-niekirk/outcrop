@@ -18,8 +18,8 @@ use outcrop_jobs::JobPool;
 use outcrop_physics::{FULL, outline_of};
 use outcrop_protocol::{ColumnGenerator, WorldStore};
 use outcrop_render::{
-    Camera, CullingView, Fog, FrameInput, FrameStats, Gpu, MovingBlocks, Outline, OutlineBox,
-    OverlayInput, Renderer, Sky, SkyInput, Terrain, TerrainStats, UiPass, wgpu,
+    Camera, CullingView, Fog, FrameInput, FrameStats, Gpu, Icons, Items, MovingBlocks, Outline,
+    OutlineBox, OverlayInput, Renderer, Sky, SkyInput, Terrain, TerrainStats, UiPass, wgpu,
 };
 use outcrop_save::RedbStore;
 use outcrop_sim::{ServerConfig, TransportKind};
@@ -156,6 +156,8 @@ pub struct Game {
     vantage: Option<Vantage>,
     /// Whether a menu is over the picture.
     covered: bool,
+    /// Of items, and the scale of the interface that they are for.
+    icons: Option<(u32, Icons)>,
 }
 
 /// A view from somewhere above the player, for a picture that nobody plays.
@@ -227,8 +229,10 @@ impl Game {
         terrain.set_upload_budget(UPLOAD_BUDGET);
         let translucent = terrain.translucent(&renderer.setup());
         let moving = terrain.moving(&renderer.setup());
+        let items = terrain.items(&renderer.setup(), &content, &packs)?;
         renderer.add(terrain);
         renderer.add(moving);
+        renderer.add(items);
         renderer.add(translucent);
         renderer.add(Sky::new(&renderer.setup()));
         let outline = Outline::new(&renderer.setup());
@@ -267,6 +271,7 @@ impl Game {
             fov: FOV_Y,
             vantage: None,
             covered: false,
+            icons: None,
         })
     }
 
@@ -358,6 +363,7 @@ impl Game {
         outline.show(target_box);
         outline.show_cross(aim);
         moving(&mut self.renderer).show(self.client.falling());
+        items(&mut self.renderer).show(self.client.lying());
         let meshed = Instant::now();
         self.animation += dt;
         let mut input = FrameInput {
@@ -489,6 +495,20 @@ impl Game {
         self.renderer.add(pass);
     }
 
+    /// Where the icons of items are for an interface of this scale. Draws them if it is another
+    /// one than before.
+    pub fn icons(&mut self, scale: u32) -> Icons {
+        if self.icons.is_none_or(|(drawn, _)| drawn != scale) {
+            let gpu = self.renderer.setup().gpu.clone();
+            let (sheet, icons) = items(&mut self.renderer).icons(&gpu, scale);
+            if let Some(pass) = self.renderer.pass_mut::<UiPass>() {
+                pass.set_icons(&gpu.device, &sheet);
+            }
+            self.icons = Some((scale, icons));
+        }
+        self.icons.map(|(_, icons)| icons).unwrap_or_default()
+    }
+
     /// What is drawn over the picture from the next frame on.
     pub fn show_ui(&mut self, list: &DrawList) {
         if let Some(pass) = self.renderer.pass_mut::<UiPass>() {
@@ -556,6 +576,10 @@ fn outline(renderer: &mut Renderer) -> &mut Outline {
 }
 
 fn moving(renderer: &mut Renderer) -> &mut MovingBlocks {
+    renderer.pass_mut().expect("`open` added it")
+}
+
+fn items(renderer: &mut Renderer) -> &mut Items {
     renderer.pass_mut().expect("`open` added it")
 }
 
@@ -831,7 +855,7 @@ mod tests {
         game.client_mut().player.set_flying(true);
         game.client_mut().player.teleport(from);
         game.client_mut().player.look(0.3, -0.9);
-        assert!(game.client_mut().take("torch"));
+        assert!(game.client_mut().take("torch").unwrap());
         for _ in 0..10 {
             draw(&mut game, &target, &still, TICK_SECONDS).unwrap();
         }

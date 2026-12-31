@@ -16,6 +16,6 @@ mod wire;
 pub use column::{Column, ColumnStage};
 pub use light::{LightUpdater, LightWorld, light_column};
 pub use light_section::{Light, LightSection};
-pub use pending::{Pending, PendingFall, PendingTick};
+pub use pending::{Pending, PendingFall, PendingItem, PendingTick};
 pub use ray::{RayHit, raycast};
 pub use section::Section;

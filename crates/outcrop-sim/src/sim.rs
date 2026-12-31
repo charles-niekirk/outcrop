@@ -8,10 +8,11 @@ use crossbeam_channel::{Receiver, RecvError};
 use glam::DVec3;
 use outcrop_jobs::JobPool;
 use outcrop_protocol::{ClientTransport, ColumnGenerator, WorldMeta};
-use outcrop_types::{BlockPos, BlockState, Error, Result, SEA_LEVEL, WorldTime};
+use outcrop_types::{BlockPos, BlockState, Error, ItemId, ItemStack, Result, SEA_LEVEL, WorldTime};
 
 use crate::chunks::{Chunks, generate_kind};
 use crate::clock::{TickStats, TickTimes};
+use crate::inventory::{Carrier, Container, ContainerKey, Containers, Inventory, Viewing};
 use crate::light::Lighting;
 use crate::persistence::{Due, Storage, Unsaved, WorldInfo};
 use crate::server::ServerConfig;
@@ -96,6 +97,7 @@ impl Sim {
         world.insert_resource(LastPlayer::default());
         world.insert_resource(player_move::Blocks(Arc::clone(&content)));
         world.insert_resource(player_move::Lost::default());
+        world.insert_resource(Containers::default());
         world.insert_resource(storage);
         let unsaved = Unsaved::new(found.columns);
         world.insert_resource(Chunks::new(Arc::clone(&jobs), generator, unsaved));
@@ -137,6 +139,58 @@ impl Sim {
     /// there is no such place. For those who drive a `Sim` by hand.
     pub fn set_block(&mut self, pos: BlockPos, state: BlockState) -> Option<BlockState> {
         self.world.resource_mut::<Chunks>().set_block(pos, state)
+    }
+
+    /// Puts a container into the world, to be [opened](Self::open_container). For those who drive
+    /// a `Sim` by hand.
+    pub fn add_container(&mut self, container: Box<dyn Container>) -> ContainerKey {
+        self.world.resource_mut::<Containers>().add(container)
+    }
+
+    /// Takes a container out of the world, with all that is in it.
+    pub fn remove_container(&mut self, key: ContainerKey) -> Option<Box<dyn Container>> {
+        self.world.resource_mut::<Containers>().remove(key)
+    }
+
+    /// Lets the player of this name look into a container. Returns false if there is no such
+    /// player.
+    pub fn open_container(&mut self, name: &str, key: ContainerKey) -> bool {
+        let mut players = self.world.query::<(&Player, &mut Viewing)>();
+        let mut players = players.iter_mut(&mut self.world);
+        let found = players.find(|(player, _)| player.name == name);
+        found.map(|(_, mut viewing)| viewing.open(key)).is_some()
+    }
+
+    /// What the player of this name carries, `None` if there is no such player.
+    pub fn inventory(&mut self, name: &str) -> Option<Inventory> {
+        let mut players = self.world.query::<(&Player, &Carrier)>();
+        let mut players = players.iter(&self.world);
+        let found = players.find(|(player, _)| player.name == name);
+        found.map(|(_, carrier)| carrier.inventory)
+    }
+
+    /// Gives something to the player of this name and returns what they have no room for. For
+    /// those who drive a `Sim` by hand.
+    pub fn give(&mut self, name: &str, stack: ItemStack) -> Option<ItemStack> {
+        let content = Arc::clone(&self.world.resource::<player_move::Blocks>().0);
+        let mut players = self.world.query::<(&Player, &mut Carrier)>();
+        let mut players = players.iter_mut(&mut self.world);
+        match players.find(|(player, _)| player.name == name) {
+            Some((_, mut carrier)) => carrier.inventory.add(stack, &content.items),
+            None => Some(stack),
+        }
+    }
+
+    /// How many items of this kind lie on the ground of the loaded world.
+    pub fn count_dropped(&self, item: ItemId) -> u64 {
+        let chunks = self.world.resource::<Chunks>();
+        chunks.updates.items.count(|stack| stack.item == item)
+    }
+
+    /// Everything that lies on the ground of the loaded world.
+    pub fn dropped(&self) -> Vec<ItemStack> {
+        let chunks = self.world.resource::<Chunks>();
+        chunks.updates.items.stacks().collect()
     }
 
     /// The world's time.
@@ -198,7 +252,7 @@ impl Sim {
         for mut client in clients.iter_mut(&mut self.world) {
             client.dismiss(STOPPED);
         }
-        let mut players = self.world.query::<(&Player, &Pose)>();
+        let mut players = self.world.query::<(&Player, &Pose, &Carrier)>();
         let mut storage = self.world.remove_resource::<Storage>().unwrap_or_default();
         if let Some(mut chunks) = self.world.remove_resource::<Chunks>() {
             let meta = &self.world.resource::<WorldInfo>().0;

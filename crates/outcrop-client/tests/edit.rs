@@ -3,11 +3,11 @@
 
 mod common;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{Screen, content, expected};
+use common::{Delayed, Screen, Wire, content, expected};
 use glam::{DVec3, Vec3};
 use outcrop_client::{Action, ActionState, Client, ViewDistance};
 use outcrop_content::{Content, Corner, Shape};
@@ -15,16 +15,17 @@ use outcrop_jobs::JobPool;
 use outcrop_mesh::{Neighbourhood, Scratch, SectionMesh, mesh_section};
 use outcrop_physics::outline_of;
 use outcrop_protocol::{
-    ClientMsg, ClientTransport, ColumnGenerator, MoveInput, PROTOCOL_VERSION, ServerMsg,
+    ClientMsg, ClientTransport, ColumnGenerator, InventoryAction, MoveInput, PROTOCOL_VERSION,
+    ServerMsg, Slot,
 };
 use outcrop_sim::{ServerConfig, Sim, TransportKind};
 use outcrop_types::{
-    BlockPos, BlockState, ColumnPos, Direction, Result, SECTION_VOLUME, SectionPos, TICK_SECONDS,
+    BlockPos, BlockState, ColumnPos, Direction, ItemStack, SECTION_VOLUME, SectionPos, TICK_SECONDS,
 };
 use outcrop_world::{Column, ColumnStage, Light};
 
 const BOTH: [TransportKind; 2] = [TransportKind::Local, TransportKind::Serialized];
-/// Steps that a message needs, one way.
+/// See [`Wire`].
 const DELAYS: [u32; 3] = [0, 1, 4];
 
 /// The highest block of the floor. The one at `x = z = 0` is in the corner of its section.
@@ -116,56 +117,17 @@ impl ColumnGenerator for Floor {
     }
 }
 
-/// What is on its way, each with the step at which it arrives.
-#[derive(Default)]
-struct Wire {
-    now: u32,
-    delay: u32,
-    /// Steps that light takes longer than all else, as if the client had no time left to read it.
-    /// What comes after it waits.
-    light_delay: u32,
-    up: VecDeque<(u32, ClientMsg)>,
-    down: VecDeque<(u32, ServerMsg)>,
-}
-
-impl Wire {
-    /// What the server sends in this step.
-    fn send_down(&mut self, msg: ServerMsg) {
-        let is_light = matches!(msg, ServerMsg::LightChanged { .. });
-        let late = if is_light { self.light_delay } else { 0 };
-        self.down.push_back((self.now + self.delay + late, msg));
-    }
-}
-
-/// The client's end of the wire.
-struct Delayed(Arc<Mutex<Wire>>);
-
-impl ClientTransport for Delayed {
-    fn send(&mut self, msg: ClientMsg) -> Result<()> {
-        let mut wire = self.0.lock().unwrap();
-        let at = wire.now + wire.delay;
-        wire.up.push_back((at, msg));
-        Ok(())
-    }
-
-    fn try_recv(&mut self) -> Result<Option<ServerMsg>> {
-        let mut wire = self.0.lock().unwrap();
-        let now = wire.now;
-        let arrived = wire.down.pop_front_if(|(at, _)| *at <= now);
-        Ok(arrived.map(|(_, msg)| msg))
-    }
-}
-
 /// Another player, who believes what the server says and nothing else.
 struct Other {
     transport: Box<dyn ClientTransport>,
+    content: Arc<Content>,
     columns: HashMap<ColumnPos, Arc<Column>>,
     seq: u32,
     refused: u32,
 }
 
 impl Other {
-    fn join(sim: &mut Sim) -> Self {
+    fn join(sim: &mut Sim, content: &Arc<Content>) -> Self {
         let mut transport = sim.connect();
         let hello = ClientMsg::Hello {
             protocol: PROTOCOL_VERSION,
@@ -175,6 +137,7 @@ impl Other {
         transport.send(hello).unwrap();
         Self {
             transport,
+            content: Arc::clone(content),
             columns: HashMap::new(),
             seq: 0,
             refused: 0,
@@ -229,6 +192,17 @@ impl Other {
     }
 
     fn put(&mut self, against: BlockPos, face: Direction, state: BlockState) {
+        // It has to be in the hand.
+        let block = self.content.blocks.block_of(state);
+        let item = self.content.items.placing(block).unwrap();
+        self.seq += 1;
+        let action = InventoryAction::Create {
+            to: Slot::own(0),
+            stack: ItemStack::new(item, 1),
+        };
+        let seq = self.seq;
+        let msg = ClientMsg::InventoryAction { seq, action };
+        self.transport.send(msg).unwrap();
         self.seq += 1;
         let msg = ClientMsg::PlaceBlock {
             seq: self.seq,
@@ -273,7 +247,7 @@ impl Game {
         config.transport = transport;
         let mut sim = Sim::new(config).unwrap();
         // First, so that what they do in a tick comes before what the client does.
-        let other = Other::join(&mut sim);
+        let other = Other::join(&mut sim, &content);
         let server = sim.connect();
         let wire = Arc::new(Mutex::new(Wire {
             delay,
@@ -458,7 +432,7 @@ fn each(test: impl Fn(Game, u32)) {
 fn an_edit_is_seen_at_once_and_the_server_agrees() {
     each(|mut game, delay| {
         let planks = game.state("planks");
-        assert!(game.client.take("planks"));
+        assert!(game.client.take("planks").unwrap());
         let pos = BlockPos::new(3, FLOOR, 1);
         game.look_on(pos);
         for (action, there) in [(Action::Break, BlockState::AIR), (Action::Place, planks)] {
@@ -511,7 +485,7 @@ fn what_is_placed_turns_as_the_player_looks_and_the_server_takes_it() {
                 "cobble_slab[half=top]",
             ),
         ] {
-            assert!(game.client.take(item));
+            assert!(game.client.take(item).unwrap());
             game.look_at(at);
             game.click(Action::Place);
             assert_eq!(game.seen(pos), game.state(placed), "{placed}");
@@ -529,7 +503,7 @@ fn what_is_placed_turns_as_the_player_looks_and_the_server_takes_it() {
 fn a_block_placed_deep_in_water_changes_the_surface_over_it() {
     for transport in BOTH {
         let mut game = Game::with(Hollow::Pool, 3, transport, 1);
-        assert!(game.client.take("planks"));
+        assert!(game.client.take("planks").unwrap());
         let pos = BlockPos::new(4, POOL[0].y, 2);
         let surface = BlockPos::new(4, POOL[1].y, 2).section();
         assert_ne!(pos.section(), surface);
@@ -564,7 +538,7 @@ fn what_gives_way_is_replaced() {
         ] {
             game.other.put(floor, Direction::Up, grass);
             game.rest();
-            assert!(game.client.take(item));
+            assert!(game.client.take(item).unwrap());
             game.look_at(tuft.min_corner() + DVec3::new(0.8, 0.7, 0.5));
             let hit = game.client.target().unwrap();
             assert_eq!(hit.pos, tuft);
@@ -581,7 +555,7 @@ fn what_gives_way_is_replaced() {
         // On the bottom of the pool, through the water.
         let pos = BlockPos::new(4, POOL[0].y, 2);
         game.look_on(pos.step(Direction::Down));
-        assert!(game.client.take("torch"));
+        assert!(game.client.take("torch").unwrap());
         game.click(Action::Place);
         assert_eq!(game.seen(pos), game.state("torch[mount=floor]"));
         game.rest();
@@ -717,7 +691,7 @@ fn the_light_of_a_torch_only_goes_one_way() {
                     .map(|pos| world.light(pos).unwrap().block())
                     .collect()
             };
-            assert!(game.client.take("torch"));
+            assert!(game.client.take("torch").unwrap());
             for action in [Action::Place, Action::Break] {
                 let at = pos.min_corner() + DVec3::new(0.5, 0.3, 0.5);
                 match action {
@@ -751,7 +725,7 @@ fn the_light_of_a_torch_only_goes_one_way() {
 #[test]
 fn a_refused_edit_leaves_no_trace() {
     each(|mut game, delay| {
-        assert!(game.client.take("bricks"));
+        assert!(game.client.take("bricks").unwrap());
         // The client is not told where others are, so it cannot know that somebody stands here.
         let floor = BlockPos::new(4, FLOOR, 4);
         let pos = floor.step(Direction::Up);
@@ -778,7 +752,7 @@ fn a_refused_edit_leaves_no_trace() {
 #[test]
 fn two_quick_edits_of_one_block_both_count() {
     each(|mut game, delay| {
-        assert!(game.client.take("glass"));
+        assert!(game.client.take("glass").unwrap());
         let glass = game.state("glass");
         let pos = BlockPos::new(3, FLOOR, 1);
         game.look_on(pos);
@@ -882,7 +856,7 @@ fn a_column_that_comes_again_does_not_undo_an_edit() {
 #[test]
 fn nobody_builds_into_themselves() {
     each(|mut game, _| {
-        assert!(game.client.take("stone"));
+        assert!(game.client.take("stone").unwrap());
         let feet = BlockPos::containing(game.client.player.position);
         let under = feet.step(Direction::Down);
         game.look_on(under);
@@ -972,7 +946,7 @@ fn random_edits(names: &[&str; 5]) {
                     }
                 }
                 let item = names[random(4) as usize].split('[').next().unwrap();
-                assert!(game.client.take(item));
+                assert!(game.client.take(item).unwrap());
                 match random(5) {
                     0 => game.step(&ActionState::default()),
                     1 => game.click(Action::Place),
@@ -1084,7 +1058,7 @@ fn a_block_placed_where_sand_lands_is_there_or_leaves_no_trace() {
         let pos = floor.step(Direction::Up);
         let above = pos.step(Direction::Up);
         let (sand, bricks) = (game.state("sand"), game.state("bricks"));
-        assert!(game.client.take("bricks"));
+        assert!(game.client.take("bricks").unwrap());
         game.look_on(floor);
         let high = BlockPos::new(pos.x, pos.y + 3, pos.z);
         let race = Race {
@@ -1125,7 +1099,7 @@ fn an_edit_where_water_flows_is_done_or_leaves_no_trace() {
         let over = middle.min_corner() + DVec3::new(0.5, 2.0, 0.5);
         game.client.player.teleport(over);
         game.rest();
-        assert!(game.client.take("bricks"));
+        assert!(game.client.take("bricks").unwrap());
 
         // A block is put where the water comes to: it takes the place of that too.
         game.look_on(middle.step(Direction::Down));
@@ -1179,7 +1153,7 @@ fn on_foot(test: impl Fn(Game, &dyn Fn(u32) -> (bool, bool), u32)) {
 fn who_digs_and_builds_on_foot_is_never_put_back() {
     on_foot(|mut game, clocks, _| {
         use Action::{Break, Jump, MoveForward, Place};
-        assert!(game.client.take("stone"));
+        assert!(game.client.take("stone").unwrap());
         let mut frame = 0;
         let mut hold = |game: &mut Game, held: &[Action], pitches: [f32; 2], frames: u32| {
             let from = game.client.player.position;
@@ -1214,7 +1188,7 @@ fn who_digs_and_builds_on_foot_is_never_put_back() {
 #[test]
 fn clicks_in_a_fast_fall_count() {
     on_foot(|mut game, clocks, seed| {
-        assert!(game.client.take("planks"));
+        assert!(game.client.take("planks").unwrap());
         game.client.player.set_flying(true);
         let height = 110.0 + f64::from(seed) * 0.7;
         game.client.player.teleport(DVec3::new(2.5, height, 2.5));
@@ -1256,7 +1230,7 @@ fn whatever_one_player_does_on_foot_is_believed() {
             seed ^= seed << 17;
             (seed >> 16) % end
         };
-        assert!(game.client.take("glass"));
+        assert!(game.client.take("glass").unwrap());
         let mut actions = ActionState::default();
         for frame in 0..400 {
             if frame % 8 == 0 {
@@ -1421,7 +1395,7 @@ const BESIDE: [&[(Direction, Direction)]; 8] = [
 #[test]
 fn stairs_join_and_let_go_in_the_frame_of_the_edit() {
     each(|mut game, delay| {
-        assert!(game.client.take("planks_stairs"));
+        assert!(game.client.take("planks_stairs").unwrap());
         for spot in &SPOTS {
             spot.go(&mut game);
             let mut bent = 0;
@@ -1466,7 +1440,7 @@ fn stairs_join_and_let_go_in_the_frame_of_the_edit() {
 #[test]
 fn quick_edits_of_stairs_all_count() {
     each(|mut game, delay| {
-        assert!(game.client.take("planks_stairs"));
+        assert!(game.client.take("planks_stairs").unwrap());
         for spot in &SPOTS {
             spot.go(&mut game);
             for (side, facing) in BESIDE[..4].iter().map(|beside| beside[0]) {
@@ -1505,7 +1479,7 @@ fn quick_edits_of_stairs_all_count() {
 #[test]
 fn refused_stairs_leave_no_trace_on_those_beside() {
     each(|mut game, delay| {
-        assert!(game.client.take("planks_stairs"));
+        assert!(game.client.take("planks_stairs").unwrap());
         for spot in &SPOTS {
             spot.go(&mut game);
             // Two that the new one bends, in both ways.
@@ -1551,7 +1525,7 @@ fn what_others_do_to_stairs_beside_open_edits_is_seen_at_once() {
     // An edit every so many steps, or only one.
     for every in [1, 2, 4, 100] {
         each(|mut game, delay| {
-            assert!(game.client.take("planks_stairs"));
+            assert!(game.client.take("planks_stairs").unwrap());
             for spot in &SPOTS {
                 spot.go(&mut game);
                 game.other
@@ -1631,7 +1605,7 @@ fn what_others_do_to_stairs_beside_open_edits_is_seen_at_once() {
 #[test]
 fn refused_stairs_go_at_once_while_others_beside_them_are_open() {
     each(|mut game, delay| {
-        assert!(game.client.take("planks_stairs"));
+        assert!(game.client.take("planks_stairs").unwrap());
         for spot in &SPOTS {
             // The player is over the place beside it, or under it.
             let beside = spot.pos.step(Direction::North);
@@ -1689,7 +1663,7 @@ fn stairs_accepted_beside_an_open_edit_stay_dark() {
     for (refuses, light_delay) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
         each(|mut game, delay| {
             game.wire.lock().unwrap().light_delay = light_delay;
-            assert!(game.client.take("planks_stairs"));
+            assert!(game.client.take("planks_stairs").unwrap());
             for spot in &SPOTS {
                 // The player is over the place beside it, or under it.
                 let beside = spot.pos.step(Direction::North);
@@ -1760,7 +1734,7 @@ fn stairs_accepted_beside_an_open_edit_stay_dark() {
 fn stairs_that_come_back_join_what_is_still_open() {
     for (transport, delay) in BOTH.into_iter().flat_map(|t| [1, 2, 4].map(|d| (t, d))) {
         let mut game = Game::new(transport, delay);
-        assert!(game.client.take("planks_stairs"));
+        assert!(game.client.take("planks_stairs").unwrap());
         for spot in &SPOTS {
             spot.go(&mut game);
             let broken = spot.pos.step(Direction::North);
