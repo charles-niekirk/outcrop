@@ -55,7 +55,7 @@ impl ServerConfig {
             transport: TransportKind::default(),
             new_world_time: WorldTime::default(),
             new_world_name: "New World".into(),
-            // There is nothing to survive on before Phase 4.
+            // Whoever wants to survive says so, as the menu does. Tests build in peace.
             new_world_mode: GameMode::Creative,
         }
     }

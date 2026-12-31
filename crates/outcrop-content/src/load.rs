@@ -18,6 +18,7 @@ use serde::de::{DeserializeOwned, Deserializer, MapAccess, Visitor};
 use crate::biome::BiomeDef;
 use crate::block::BlockDef;
 use crate::feature::FeatureDef;
+use crate::food::FoodDef;
 use crate::item::ItemDef;
 use crate::ore::OreDef;
 use crate::texture::AnimationDef;
@@ -29,11 +30,12 @@ const MAX_ENTRIES: usize = 1 << 16;
 const MAX_NAME_BYTES: usize = 64;
 
 /// The folders `data` may hold. Anything else is taken to be a typo.
-const FOLDERS: [&str; 6] = [
+const FOLDERS: [&str; 7] = [
     "animations",
     "biomes",
     "blocks",
     "features",
+    "food",
     "items",
     "ores",
 ];
@@ -63,6 +65,7 @@ pub(crate) struct PackSources {
     pub ores: Sources<OreDef>,
     pub features: Sources<FeatureDef>,
     pub animations: Sources<AnimationDef>,
+    pub food: Sources<FoodDef>,
 }
 
 pub(crate) fn content_error(file: &Path, message: impl Into<String>) -> Error {
@@ -87,6 +90,7 @@ pub(crate) fn read(packs: &[PathBuf]) -> Result<PackSources> {
         ores: BTreeMap::new(),
         features: BTreeMap::new(),
         animations: BTreeMap::new(),
+        food: BTreeMap::new(),
     };
     for pack in packs {
         let data = pack.join("data");
@@ -105,6 +109,7 @@ pub(crate) fn read(packs: &[PathBuf]) -> Result<PackSources> {
         read_folder(&data.join("features"), "feature", &mut sources.features)?;
         let animations = data.join("animations");
         read_folder(&animations, "animation", &mut sources.animations)?;
+        read_folder(&data.join("food"), "food", &mut sources.food)?;
     }
     Ok(sources)
 }

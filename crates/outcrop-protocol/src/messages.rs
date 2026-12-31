@@ -8,6 +8,7 @@ use outcrop_world::{Column, LightSection};
 use serde::{Deserialize, Serialize};
 
 use crate::inventory::{ContainerId, DroppedItems, InventoryAction, InventorySlots, SlotRule};
+use crate::vitals::Vitals;
 
 /// Raised by any change that an older peer would misread.
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -71,6 +72,15 @@ pub enum ClientMsg {
     /// The player holds what is in this slot of the hotbar from now on. That is theirs to say, so
     /// there is no answer. What they place after this comes out of it.
     HeldSlot(u8),
+    /// The player has eaten one of what they hold, which takes a while that the client counts.
+    /// The client already shows one less. Answered with [`ServerMsg::InventorySlots`].
+    Eat {
+        /// Counted together with the numbers of edits, as both use up items.
+        seq: u32,
+    },
+    /// A dead player wants to begin again. Answered with [`ServerMsg::Teleported`] and
+    /// [`ServerMsg::Vitals`].
+    Respawn,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -142,6 +152,18 @@ pub enum ServerMsg {
     /// Items on the ground that came into sight, moved, changed or went away. Shared, so that the
     /// server can use the lists again once the client is done with them.
     DroppedItems(Arc<DroppedItems>),
+    /// How the player is. Sent when it changes, and at the start.
+    Vitals(Vitals),
+    /// The server has put the player somewhere else: not a disagreement about a move, so
+    /// nothing is replayed. What the client did before this is old news.
+    Teleported {
+        /// Centre of the feet.
+        position: DVec3,
+        yaw: f32,
+        pitch: f32,
+    },
+    /// Something has struck the player and throws them this way, in blocks per second.
+    Knockback(Vec3),
 }
 
 /// A block on its way down.

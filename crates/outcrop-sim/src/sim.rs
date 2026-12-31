@@ -7,7 +7,7 @@ use bevy_ecs::prelude::*;
 use crossbeam_channel::{Receiver, RecvError};
 use glam::DVec3;
 use outcrop_jobs::JobPool;
-use outcrop_protocol::{ClientTransport, ColumnGenerator, WorldMeta};
+use outcrop_protocol::{ClientTransport, ColumnGenerator, PlayerVitals, WorldMeta};
 use outcrop_types::{BlockPos, BlockState, Error, ItemId, ItemStack, Result, SEA_LEVEL, WorldTime};
 
 use crate::chunks::{Chunks, generate_kind};
@@ -17,6 +17,7 @@ use crate::light::Lighting;
 use crate::persistence::{Due, Storage, Unsaved, WorldInfo};
 use crate::server::ServerConfig;
 use crate::session::{Client, LastPlayer, Player, Pose};
+use crate::survival::{self, DamageSource, Harm, Living};
 use crate::transport::{ServerEnd, TransportKind, pair};
 use crate::{player_move, schedule};
 
@@ -98,6 +99,7 @@ impl Sim {
         world.insert_resource(player_move::Blocks(Arc::clone(&content)));
         world.insert_resource(player_move::Lost::default());
         world.insert_resource(Containers::default());
+        world.insert_resource(Harm::default());
         world.insert_resource(storage);
         let unsaved = Unsaved::new(found.columns);
         world.insert_resource(Chunks::new(Arc::clone(&jobs), generator, unsaved));
@@ -181,6 +183,30 @@ impl Sim {
         }
     }
 
+    /// The body of the player of this name as it would be saved, `None` if there is no such
+    /// player.
+    pub fn vitals(&mut self, name: &str) -> Option<PlayerVitals> {
+        let mut players = self.world.query::<(&Player, &Pose, Living)>();
+        let mut players = players.iter(&self.world);
+        let found = players.find(|(player, ..)| player.name == name);
+        found.map(|(_, pose, body)| survival::saved(body, pose))
+    }
+
+    /// Hurts the player of this name, at the next tick, as anything in the world would. Returns
+    /// false if there is no such player. For those who drive a `Sim` by hand.
+    pub fn damage(&mut self, name: &str, amount: u8, source: DamageSource) -> bool {
+        let mut players = self.world.query::<(Entity, &Player)>();
+        let mut players = players.iter(&self.world);
+        let found = players.find(|(_, player)| player.name == name);
+        let Some((entity, _)) = found else {
+            return false;
+        };
+        self.world
+            .resource_mut::<Harm>()
+            .damage(entity, amount, source);
+        true
+    }
+
     /// How many items of this kind lie on the ground of the loaded world.
     pub fn count_dropped(&self, item: ItemId) -> u64 {
         let chunks = self.world.resource::<Chunks>();
@@ -252,11 +278,15 @@ impl Sim {
         for mut client in clients.iter_mut(&mut self.world) {
             client.dismiss(STOPPED);
         }
-        let mut players = self.world.query::<(&Player, &Pose, &Carrier)>();
+        let mut players = self.world.query::<(&Player, &Pose, &Carrier, Living)>();
         let mut storage = self.world.remove_resource::<Storage>().unwrap_or_default();
         if let Some(mut chunks) = self.world.remove_resource::<Chunks>() {
             let meta = &self.world.resource::<WorldInfo>().0;
-            let players = players.iter(&self.world);
+            let players = players
+                .iter(&self.world)
+                .map(|(player, pose, carrier, body)| {
+                    (player, pose, carrier, survival::saved(body, pose))
+                });
             storage.save_all(Due::Everything, meta, players, &mut chunks);
         }
         // `chunks` and this cancel what is still being made, before waiting for the disk.

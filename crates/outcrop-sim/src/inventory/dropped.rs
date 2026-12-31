@@ -23,6 +23,7 @@ use super::{Carrier, more};
 use crate::chunks::Chunks;
 use crate::player_move::Blocks;
 use crate::session::{Client, Pose};
+use crate::survival::Dead;
 use crate::view::View;
 
 /// How long items lie before they vanish: 5 minutes.
@@ -284,7 +285,7 @@ impl Chunks {
 pub(crate) fn update(
     mut chunks: ResMut<Chunks>,
     content: Res<Blocks>,
-    mut players: Query<(&Pose, &mut Carrier)>,
+    mut players: Query<(&Pose, &mut Carrier), Without<Dead>>,
 ) {
     if chunks.updates.items.items.is_empty() {
         return;
@@ -343,7 +344,7 @@ fn be_drawn(
     chunks: &Chunks,
     blocks: &BlockRegistry,
     items: &ItemRegistry,
-    players: &mut Query<(&Pose, &mut Carrier)>,
+    players: &mut Query<(&Pose, &mut Carrier), Without<Dead>>,
 ) -> bool {
     let middle = |pose: &Pose| pose.position + DVec3::Y * (Body::PLAYER.height / 2.0);
     let here = item.body.position;

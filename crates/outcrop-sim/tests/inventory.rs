@@ -13,7 +13,7 @@ use outcrop_protocol::{
 };
 use outcrop_save::RedbStore;
 use outcrop_sim::inventory::{Container, Inventory, Reach, SLOTS, Slots, transact};
-use outcrop_sim::{Sim, TransportKind};
+use outcrop_sim::{DamageSource, Sim, TransportKind};
 use outcrop_types::{
     BlockPos, BlockState, ColumnPos, Direction, GameMode, ItemId, ItemStack, TICKS_PER_SECOND,
 };
@@ -256,6 +256,8 @@ enum Event {
     Hold(usize, u8),
     /// One of the two chests.
     Open(usize, usize),
+    Die(usize),
+    Respawn(usize),
     Tick,
 }
 
@@ -264,7 +266,9 @@ fn event() -> impl Strategy<Value = Event> {
     prop_oneof![
         16 => (who.clone(), action()).prop_map(|(who, action)| Event::Act(who, action)),
         1 => (who.clone(), any::<u8>()).prop_map(|(who, slot)| Event::Hold(who, slot)),
-        2 => (who, 0_usize..2).prop_map(|(who, chest)| Event::Open(who, chest)),
+        2 => (who.clone(), 0_usize..2).prop_map(|(who, chest)| Event::Open(who, chest)),
+        1 => who.clone().prop_map(Event::Die),
+        2 => who.prop_map(Event::Respawn),
         8 => Just(Event::Tick),
     ]
 }
@@ -330,6 +334,10 @@ fn play(
             Event::Open(who, chest) => {
                 assert!(sim.open_container(&clients[*who].name, keys[*chest]));
             }
+            Event::Die(who) => {
+                sim.damage(&clients[*who].name, u8::MAX, DamageSource::Drowning);
+            }
+            Event::Respawn(who) => clients[*who].send(ClientMsg::Respawn),
             Event::Tick => sim.tick(),
         }
     }

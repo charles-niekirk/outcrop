@@ -1,6 +1,10 @@
 //! What is on the screen while the player is in the world. It only shows: nothing here has the
 //! focus or hears what the player does.
 
+mod vitals;
+
+use outcrop_protocol::Vitals;
+
 use crate::focus::Memory;
 use crate::{Anchor, Slot, Ui, Width};
 
@@ -16,6 +20,10 @@ const WIDTH: i32 = HOTBAR as i32 * (SLOT + GAP) - GAP;
 pub struct Hud {
     /// What the player can hold, with the one that they do marked.
     pub hotbar: [Slot; HOTBAR],
+    /// How the player is, if that is something to show.
+    pub vitals: Option<Vitals>,
+    /// How far they are with what they eat, from 0 to 1.
+    pub eating: Option<f32>,
     memory: Memory,
 }
 
@@ -26,6 +34,9 @@ impl Hud {
         // The first widget of a screen begins with the focus, and a slot with that glows.
         self.memory.focus = None;
         ui.begin(&mut self.memory, false);
+        if let Some(shown) = self.vitals {
+            vitals::draw(ui, shown, self.eating);
+        }
         ui.place(Anchor::Bottom, WIDTH, |ui| {
             ui.row(&[Width::Px(SLOT); HOTBAR], |ui| {
                 for (i, slot) in self.hotbar.iter().enumerate() {

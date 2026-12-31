@@ -1,0 +1,27 @@
+// What is eaten, by the name of its item, and the rules of going hungry.
+//
+// Work tires a body. Each `point` of tiredness costs one of saturation, or one of food when
+// there is no saturation left. Ticks are 20 to a second.
+{
+    "berries": Food(points: 2, saturation: 1.2),
+    "hunger": Hunger(
+        // Per block run or swum.
+        sprint: 0.1,
+        swim: 0.01,
+        // Per jump, standing or running.
+        jump: 0.05,
+        sprint_jump: 0.2,
+        // Per block broken.
+        mining: 0.005,
+        // Per point of health that comes back.
+        healing: 6.0,
+        point: 4.0,
+        // Health comes back with this much food or more, a point every 4 seconds.
+        heals_from: 18,
+        heal_ticks: 80,
+        // With no food left, a point of health goes every 4 seconds, but never the last one.
+        starve_ticks: 80,
+        // 1.6 seconds.
+        eat_ticks: 32,
+    ),
+}

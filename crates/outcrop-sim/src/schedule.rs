@@ -3,7 +3,9 @@
 use bevy_ecs::prelude::*;
 use bevy_ecs::schedule::{ScheduleLabel, SingleThreadedExecutor};
 
-use crate::{blocks, chunks, deeds, edit, inventory, light, persistence, session, time, view};
+use crate::{
+    blocks, chunks, deeds, edit, inventory, light, persistence, session, survival, time, view,
+};
 
 #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
 struct Tick;
@@ -19,6 +21,9 @@ pub(crate) fn build() -> Schedule {
         session::receive,
         time::advance,
         deeds::apply,
+        survival::live,
+        survival::apply,
+        survival::fates,
         view::follow,
     )
         .chain();

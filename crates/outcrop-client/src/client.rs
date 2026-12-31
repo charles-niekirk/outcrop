@@ -8,7 +8,7 @@ use outcrop_content::Content;
 use outcrop_jobs::JobPool;
 use outcrop_physics::Voxels;
 use outcrop_protocol::{
-    ClientMsg, ClientTransport, HOTBAR_SLOTS, InventoryAction, PROTOCOL_VERSION, ServerMsg,
+    ClientMsg, ClientTransport, HOTBAR_SLOTS, InventoryAction, PROTOCOL_VERSION, ServerMsg, Vitals,
 };
 use outcrop_render::{Camera, LyingItem, MovingBlock};
 use outcrop_types::{BlockPos, Error, GameMode, Result, WorldTime};
@@ -20,6 +20,7 @@ use crate::falling::Falling;
 use crate::inventory::{Carried, Take};
 use crate::items::Lying;
 use crate::sound::Noises;
+use crate::vitals::Body;
 use crate::{Action, ActionState, ClientWorld, MeshSink, Player, ViewDistance};
 
 /// The player, the world around them, and the connection to the server that both come from.
@@ -35,6 +36,7 @@ pub struct Client {
     edits: Edits,
     falling: Falling,
     lying: Lying,
+    body: Body,
     /// Of the player's edits, for [`Soundscape`](crate::Soundscape).
     pub(crate) noises: Noises,
     content: Arc<Content>,
@@ -72,6 +74,7 @@ impl Client {
             edits: Edits::default(),
             falling: Falling::default(),
             lying: Lying::default(),
+            body: Body::default(),
             noises: Noises::default(),
             content,
             view,
@@ -133,6 +136,51 @@ impl Client {
     /// How many edits the server has refused. Their blocks are back as they were.
     pub fn refused_edits(&self) -> u32 {
         self.edits.refused()
+    }
+
+    /// How the player is, `None` until the server has said.
+    pub fn vitals(&self) -> Option<Vitals> {
+        self.body.vitals()
+    }
+
+    /// Dead players do nothing until they [respawn](Self::respawn).
+    pub fn is_dead(&self) -> bool {
+        self.body.is_dead()
+    }
+
+    /// How far the player is with what they eat, from 0 to 1.
+    pub fn eating(&self) -> Option<f32> {
+        self.body.eating()
+    }
+
+    /// Asks to begin again after dying. Returns false if the server cannot be told now.
+    ///
+    /// # Errors
+    /// As [`Self::take`].
+    pub fn respawn(&mut self) -> Result<bool> {
+        self.tell(ClientMsg::Respawn)
+    }
+
+    /// Asks for the world to be of this mode from now on. Returns false if the server cannot be
+    /// told now.
+    ///
+    /// # Errors
+    /// As [`Self::take`].
+    pub fn request_game_mode(&mut self, mode: GameMode) -> Result<bool> {
+        self.tell(ClientMsg::RequestGameMode(mode))
+    }
+
+    /// Eats what is in the hand while the button for it is held.
+    fn eat(&mut self, actions: &ActionState, dt: f64) -> Result<()> {
+        let tries = actions.held(Action::Place) && !self.items.is_creative();
+        if self.body.chew(tries, dt, self.items.held(), &self.content) {
+            let seq = self.edits.next();
+            if self.tell(ClientMsg::Eat { seq })? {
+                self.edits.count();
+                self.items.place(seq, &self.content);
+            }
+        }
+        Ok(())
     }
 
     /// What the player has, as they see it.
@@ -332,6 +380,19 @@ impl Client {
                 self.farewell = Some(reason);
                 return Err(Error::Disconnected);
             }
+            ServerMsg::Vitals(vitals) => self.body.hear(vitals),
+            ServerMsg::Teleported {
+                position,
+                yaw,
+                pitch,
+            } => {
+                numbers(position.is_finite() && yaw.is_finite() && pitch.is_finite())?;
+                self.player.put(position, yaw, pitch);
+            }
+            ServerMsg::Knockback(velocity) => {
+                numbers(velocity.is_finite())?;
+                self.player.shove(velocity.as_dvec3());
+            }
             // Nothing sends or shows these yet.
             other => tracing::debug!(?other, "ignored"),
         }
@@ -341,7 +402,7 @@ impl Client {
     /// Moves the player as the actions say. Does nothing before the server has said where they
     /// are.
     pub fn steer(&mut self, actions: &ActionState, dt: f64) {
-        if self.joined {
+        if self.joined && !self.is_dead() {
             let world = Voxels::new(&self.content.blocks, |pos| self.world.block(pos));
             self.player.update(actions, dt, &world);
         }
@@ -373,7 +434,11 @@ impl Client {
             return Ok(());
         }
         self.edits.settle(&mut self.world, dt);
+        if self.is_dead() {
+            return Ok(());
+        }
         self.choose(actions)?;
+        self.eat(actions, dt)?;
         for tool in Tool::ALL {
             if !self.buttons.wants(tool, actions, dt) {
                 continue;

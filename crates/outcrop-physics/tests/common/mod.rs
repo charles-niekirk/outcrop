@@ -27,6 +27,8 @@ pub enum Block {
     UpperSlab,
     Stairs,
     Water,
+    /// Water that runs east.
+    Stream,
     Unknown,
 }
 
@@ -73,6 +75,11 @@ impl CollisionWorld for World {
             Some(Block::Stairs) => solid(&STAIRS),
             Some(Block::Water) => Cell {
                 fluid: true,
+                ..Cell::EMPTY
+            },
+            Some(Block::Stream) => Cell {
+                fluid: true,
+                flow: [1, 0],
                 ..Cell::EMPTY
             },
             Some(Block::Unknown) => Cell::UNKNOWN,
